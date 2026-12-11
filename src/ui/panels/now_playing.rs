@@ -42,6 +42,8 @@ pub struct NowPlayingProps<'a> {
     pub lyrics: Option<&'a LyricsData>,
     pub details_loading: bool,
     pub liked: bool,
+    pub downloaded: bool,
+    pub downloading: bool,
     pub autoplay: bool,
     pub locale: Locale,
 }
@@ -50,6 +52,7 @@ pub enum RightPanelAction {
     Close,
     ExpandFull,
     ToggleLike,
+    ToggleDownload,
     Seek(Duration),
     JumpQueue(usize),
     RemoveQueue(usize),
@@ -192,10 +195,10 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
             }
             ui.add_space(14.0);
 
-            // Title + Artist + Like heart
+            // Title + Artist + Download + Like heart
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.set_max_width((ui.available_width() - 42.0).max(80.0));
+                    ui.set_max_width((ui.available_width() - 80.0).max(80.0));
                     ui.add(egui::Label::new(bold_text(&cur.title, 17.5, TEXT)).truncate());
                     ui.add(
                         egui::Label::new(RichText::new(&cur.artists).size(13.0).color(DIM))
@@ -203,6 +206,7 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
                     let (col, tip) = if props.liked {
                         (ACCENT, tr(locale, Text::UnlikeTip))
                     } else {
@@ -215,6 +219,29 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
                     };
                     if icon_button(ui, glyph, tip, 20.0, col, props.liked).clicked() {
                         action = Some(RightPanelAction::ToggleLike);
+                    }
+                    if props.downloading {
+                        ui.add(egui::Spinner::new().size(16.0))
+                            .on_hover_text(tr(locale, Text::DownloadingTip));
+                    } else {
+                        let (dl_glyph, dl_col, dl_tip, dl_fill) = if props.downloaded {
+                            (
+                                fill::CHECK_CIRCLE,
+                                ACCENT,
+                                tr(locale, Text::DownloadedTip),
+                                true,
+                            )
+                        } else {
+                            (
+                                regular::DOWNLOAD_SIMPLE,
+                                DIM,
+                                tr(locale, Text::DownloadTip),
+                                false,
+                            )
+                        };
+                        if icon_button(ui, dl_glyph, dl_tip, 19.0, dl_col, dl_fill).clicked() {
+                            action = Some(RightPanelAction::ToggleDownload);
+                        }
                     }
                 });
             });

@@ -22,8 +22,17 @@ vector icons: no embedded browser, so it starts fast and stays light. Inspired b
 - Queue with shuffle, repeat (off / all / one), play next, add to queue, jump, remove, clear
 - Autoplay radio when the queue ends, with next-song prefetching
 - Upgraded player bar: full-width top seek strip with buffering shimmer and hover timestamp preview, centered controls with active dots, clickable mute/unmute + slim volume slider (saved between runs)
+- **Real-time 6-band Parametric Equalizer**:
+  - Live biquad DSP (`60 Hz`, `230 Hz`, `910 Hz`, `3.6 kHz`, `7.5 kHz`, `14 kHz`) with presets (`Flat`, `Bass Boost`, `Vocal`, `Electronic`, `Rock`, `Pop`, `Acoustic`, `Late Night`), live frequency-response curve, and instant zero-restart updates
+- **Audio Quality & Offline Downloads**:
+  - Choose `High`, `Medium`, or `Data saver` AAC stream quality in Settings
+  - Save any playing track for offline listening (`~/.local/share/cobham-music/downloads/`) and manage/play it from the **Downloads** library with zero network latency
+- **Mini Player mode** (`Ctrl+M` or player bar button):
+  - Compact Always-On-Top floating window with dual-tone cover backdrop, live synced lyric line, top seek strip, and transport controls
+- **Linux MPRIS2 & system media keys**:
+  - Native pure-Rust D-Bus MPRIS2 (`org.mpris.MediaPlayer2.cobham_music`) integration for KDE Plasma / GNOME media widgets, lock-screen controls, and hardware Play/Pause/Next/Prev keys
 - Bilingual UI: English and Vietnamese (`System default`, `English`, `Tiếng Việt` in Settings)
-- Keyboard: `Space` play/pause · `←/→` seek 5 s · `Shift+←/→` previous/next · `Ctrl+F` search · `F11` fullscreen player · `Esc` exit fullscreen / collapse player
+- Keyboard: `Space` play/pause · `←/→` seek 5 s · `Shift+←/→` previous/next · `Ctrl+F` search · `F11` fullscreen player · `Ctrl+M` mini player · `Esc` exit / collapse
 
 ## How it works
 
@@ -68,6 +77,9 @@ It is saved to `~/.config/cobham-music/config.json`, readable only by you (`0600
 | `src/player.rs` | Playback controller (`AudioOutput`, `TrackLoader`, `RadioSource`) |
 | `src/stream.rs` | `yt-dlp` resolver and ranged downloader |
 | `src/decode.rs` | `symphonia` AAC/DASH decoder |
+| `src/eq.rs` | Real-time 6-band RBJ biquad equalizer DSP |
+| `src/downloads.rs` | Local offline track store (`~/.local/share/cobham-music/downloads/`) |
+| `src/mpris.rs` | Pure-Rust Linux MPRIS2 D-Bus media controls |
 | `src/audio.rs` | `AudioOutput` trait and `rodio` thread |
 | `src/ui/` | Minimal theme, presentational widgets, pages and panels |
 

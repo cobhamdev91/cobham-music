@@ -25,6 +25,7 @@ pub struct PlayerBarProps<'a> {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub liked: bool,
+    pub eq_enabled: bool,
     pub right_panel_open: bool,
     pub expanded_open: bool,
     pub seek_drag: &'a mut Option<f32>,
@@ -41,9 +42,11 @@ pub enum PlayerBarAction {
     ToggleShuffle,
     CycleRepeat,
     ToggleLike,
+    OpenEq,
     OpenLyrics,
     OpenQueue,
     ToggleRightPanel,
+    ToggleMiniPlayer,
     ToggleExpanded,
 }
 
@@ -273,6 +276,33 @@ pub fn show(ui: &mut Ui, props: PlayerBarProps<'_>) -> Vec<PlayerBarAction> {
                 {
                     actions.push(PlayerBarAction::ToggleRightPanel);
                 }
+            }
+            if icon_button(
+                ui,
+                regular::PICTURE_IN_PICTURE,
+                tr(locale, Text::MiniPlayerTip),
+                17.5,
+                DIM,
+                false,
+            )
+            .clicked()
+            {
+                actions.push(PlayerBarAction::ToggleMiniPlayer);
+            }
+            let eq_col = if props.eq_enabled { ACCENT } else { DIM };
+            let eq_resp = icon_button(
+                ui,
+                regular::SLIDERS_HORIZONTAL,
+                tr(locale, Text::EqBtnTip),
+                17.5,
+                eq_col,
+                false,
+            );
+            if props.eq_enabled {
+                active_dot(ui, eq_resp.rect);
+            }
+            if eq_resp.clicked() {
+                actions.push(PlayerBarAction::OpenEq);
             }
             if icon_button(
                 ui,

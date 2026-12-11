@@ -3,13 +3,19 @@
 use egui::{CornerRadius, RichText, Ui, vec2};
 
 use crate::config::Config;
-use crate::i18n::{Language, Locale, Text, format_cookie_help, format_ytdlp_help, tr, tr_language};
+use crate::i18n::{
+    Language, Locale, Text, format_cookie_help, format_ytdlp_help, tr, tr_language, tr_quality,
+};
+use crate::stream::AudioQuality;
 use crate::ui::theme::{CARD, DIM, TEXT, bold_text, hairline_stroke, semibold_text};
 use crate::ui::widgets::{chip, pill_button};
+use egui_phosphor::regular;
 
 pub struct SettingsState<'a> {
     pub signed_in: bool,
     pub language: &'a mut Language,
+    pub quality: &'a mut AudioQuality,
+    pub eq_enabled: bool,
     pub cookie_edit: &'a mut String,
     pub args_edit: &'a mut String,
     pub save_msg: &'a str,
@@ -19,6 +25,8 @@ pub struct SettingsState<'a> {
 pub enum SettingsAction {
     Save,
     LanguageChanged,
+    QualityChanged,
+    OpenEq,
     OpenSignIn,
     SignOut,
 }
@@ -64,6 +72,38 @@ pub fn show(ui: &mut Ui, st: SettingsState<'_>) -> Option<SettingsAction> {
                 }
             }
         });
+        ui.add_space(20.0);
+
+        ui.label(semibold_text(
+            tr(locale, Text::AudioQualityLabel),
+            14.5,
+            TEXT,
+        ));
+        ui.label(
+            RichText::new(tr(locale, Text::QualityHint))
+                .color(DIM)
+                .size(12.5),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for q in AudioQuality::ALL {
+                if chip(ui, tr_quality(locale, q), *st.quality == q).clicked() && *st.quality != q {
+                    *st.quality = q;
+                    action = Some(SettingsAction::QualityChanged);
+                }
+            }
+        });
+        ui.add_space(12.0);
+        if pill_button(
+            ui,
+            tr(locale, Text::OpenEqualizerBtn),
+            Some(regular::SLIDERS_HORIZONTAL),
+            st.eq_enabled,
+        )
+        .clicked()
+        {
+            action = Some(SettingsAction::OpenEq);
+        }
         ui.add_space(20.0);
 
         ui.label(semibold_text(tr(locale, Text::CookieLabel), 14.5, TEXT));

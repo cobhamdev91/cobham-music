@@ -8,7 +8,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::api::Filter;
+use crate::eq::EqPreset;
 use crate::error::{ApiError, AudioError, AuthError, PlayerError, StreamError};
+use crate::stream::AudioQuality;
 
 /// Language preference stored in configuration.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -71,6 +73,7 @@ pub enum Text {
     NavHome,
     NavExplore,
     NavLiked,
+    NavDownloads,
     NavQueue,
     NavSettings,
 
@@ -129,6 +132,39 @@ pub enum Text {
     MuteTip,
     UnmuteTip,
     PlayingFromPrefix,
+    EqBtnTip,
+    MiniPlayerTip,
+    ExitMiniPlayerTip,
+    DownloadTip,
+    DownloadedTip,
+    DownloadingTip,
+    RemoveDownloadTip,
+
+    EqTitle,
+    EqEnable,
+    EqReset,
+    EqPresetFlat,
+    EqPresetBass,
+    EqPresetVocal,
+    EqPresetElectronic,
+    EqPresetRock,
+    EqPresetPop,
+    EqPresetAcoustic,
+    EqPresetLateNight,
+    EqPresetCustom,
+
+    AudioQualityLabel,
+    QualityHigh,
+    QualityMedium,
+    QualityLow,
+    QualityHint,
+    OpenEqualizerBtn,
+
+    DownloadsTitle,
+    DownloadsEmpty,
+    OfflineBadge,
+    DownloadSavedNotice,
+    DownloadFailedPrefix,
 
     PanelNowPlaying,
     PanelUpNext,
@@ -178,6 +214,8 @@ pub fn tr(locale: Locale, text: Text) -> &'static str {
         (Locale::Vi, NavExplore) => "Khám phá",
         (Locale::En, NavLiked) => "Liked songs",
         (Locale::Vi, NavLiked) => "Bài đã thích",
+        (Locale::En, NavDownloads) => "Downloads",
+        (Locale::Vi, NavDownloads) => "Đã tải xuống",
         (Locale::En, NavQueue) => "Queue",
         (Locale::Vi, NavQueue) => "Hàng đợi",
         (Locale::En, NavSettings) => "Settings",
@@ -296,6 +334,77 @@ pub fn tr(locale: Locale, text: Text) -> &'static str {
         (Locale::Vi, UnmuteTip) => "Bật tiếng",
         (Locale::En, PlayingFromPrefix) => "Playing from",
         (Locale::Vi, PlayingFromPrefix) => "Đang phát từ",
+        (Locale::En, EqBtnTip) => "Equalizer",
+        (Locale::Vi, EqBtnTip) => "Bộ chỉnh âm (EQ)",
+        (Locale::En, MiniPlayerTip) => "Mini player (Ctrl+M)",
+        (Locale::Vi, MiniPlayerTip) => "Trình phát thu nhỏ (Ctrl+M)",
+        (Locale::En, ExitMiniPlayerTip) => "Return to full window (Ctrl+M)",
+        (Locale::Vi, ExitMiniPlayerTip) => "Quay lại cửa sổ đầy đủ (Ctrl+M)",
+        (Locale::En, DownloadTip) => "Download for offline listening",
+        (Locale::Vi, DownloadTip) => "Tải xuống nghe ngoại tuyến",
+        (Locale::En, DownloadedTip) => "Saved offline (click to remove)",
+        (Locale::Vi, DownloadedTip) => "Đã lưu ngoại tuyến (bấm để xóa)",
+        (Locale::En, DownloadingTip) => "Downloading…",
+        (Locale::Vi, DownloadingTip) => "Đang tải xuống…",
+        (Locale::En, RemoveDownloadTip) => "Delete offline file",
+        (Locale::Vi, RemoveDownloadTip) => "Xóa bản tải xuống",
+
+        (Locale::En, EqTitle) => "Equalizer",
+        (Locale::Vi, EqTitle) => "Bộ chỉnh âm (Equalizer)",
+        (Locale::En, EqEnable) => "Enable equalizer",
+        (Locale::Vi, EqEnable) => "Bật bộ chỉnh âm",
+        (Locale::En, EqReset) => "Reset",
+        (Locale::Vi, EqReset) => "Đặt lại",
+        (Locale::En, EqPresetFlat) => "Flat",
+        (Locale::Vi, EqPresetFlat) => "Mặc định",
+        (Locale::En, EqPresetBass) => "Bass Boost",
+        (Locale::Vi, EqPresetBass) => "Tăng Bass",
+        (Locale::En, EqPresetVocal) => "Vocal",
+        (Locale::Vi, EqPresetVocal) => "Giọng hát",
+        (Locale::En, EqPresetElectronic) => "Electronic",
+        (Locale::Vi, EqPresetElectronic) => "Điện tử",
+        (Locale::En, EqPresetRock) => "Rock",
+        (Locale::Vi, EqPresetRock) => "Rock",
+        (Locale::En, EqPresetPop) => "Pop",
+        (Locale::Vi, EqPresetPop) => "Pop",
+        (Locale::En, EqPresetAcoustic) => "Acoustic",
+        (Locale::Vi, EqPresetAcoustic) => "Acoustic",
+        (Locale::En, EqPresetLateNight) => "Late Night",
+        (Locale::Vi, EqPresetLateNight) => "Đêm khuya",
+        (Locale::En, EqPresetCustom) => "Custom",
+        (Locale::Vi, EqPresetCustom) => "Tùy chỉnh",
+
+        (Locale::En, AudioQualityLabel) => "Audio quality",
+        (Locale::Vi, AudioQualityLabel) => "Chất lượng âm thanh",
+        (Locale::En, QualityHigh) => "High (best AAC)",
+        (Locale::Vi, QualityHigh) => "Cao (AAC tốt nhất)",
+        (Locale::En, QualityMedium) => "Medium (128 kbps)",
+        (Locale::Vi, QualityMedium) => "Trung bình (128 kbps)",
+        (Locale::En, QualityLow) => "Data saver (~48 kbps)",
+        (Locale::Vi, QualityLow) => "Tiết kiệm dữ liệu (~48 kbps)",
+        (Locale::En, QualityHint) => {
+            "Applies to new streams and downloads. Downloaded songs always play straight from disk."
+        }
+        (Locale::Vi, QualityHint) => {
+            "Áp dụng cho luồng phát và bản tải mới. Bài đã tải luôn phát trực tiếp từ máy không cần mạng."
+        }
+        (Locale::En, OpenEqualizerBtn) => "Open Equalizer",
+        (Locale::Vi, OpenEqualizerBtn) => "Mở bộ chỉnh âm (EQ)",
+
+        (Locale::En, DownloadsTitle) => "Downloads",
+        (Locale::Vi, DownloadsTitle) => "Nhạc đã tải xuống",
+        (Locale::En, DownloadsEmpty) => {
+            "No offline tracks yet. Click the download icon on any playing song to save it for offline playback."
+        }
+        (Locale::Vi, DownloadsEmpty) => {
+            "Chưa có bài nhạc ngoại tuyến nào. Bấm biểu tượng tải xuống trên bài đang phát để lưu nghe không cần mạng."
+        }
+        (Locale::En, OfflineBadge) => "Offline",
+        (Locale::Vi, OfflineBadge) => "Ngoại tuyến",
+        (Locale::En, DownloadSavedNotice) => "Saved for offline playback.",
+        (Locale::Vi, DownloadSavedNotice) => "Đã lưu để nghe ngoại tuyến.",
+        (Locale::En, DownloadFailedPrefix) => "Download failed",
+        (Locale::Vi, DownloadFailedPrefix) => "Tải xuống thất bại",
 
         (Locale::En, PanelNowPlaying) => "Now playing",
         (Locale::Vi, PanelNowPlaying) => "Đang phát",
@@ -360,10 +469,10 @@ pub fn tr(locale: Locale, text: Text) -> &'static str {
         (Locale::Vi, SavedSignedOut) => "Đã lưu. Đang dùng không cần tài khoản.",
 
         (Locale::En, ShortcutsHint) => {
-            "Space  play / pause\nLeft / Right  seek 5 s\nShift + Left / Right  prev / next\nCtrl + F  search"
+            "Space  play / pause\nLeft / Right  seek 5 s\nShift + Left / Right  prev / next\nCtrl + F  search\nF11  fullscreen player\nCtrl + M  mini player\nEsc  exit fullscreen / collapse"
         }
         (Locale::Vi, ShortcutsHint) => {
-            "Space  phát / tạm dừng\nTrái / Phải  tua 5 giây\nShift + Trái / Phải  trước / tiếp\nCtrl + F  tìm kiếm"
+            "Space  phát / tạm dừng\nTrái / Phải  tua 5 giây\nShift + Trái / Phải  trước / tiếp\nCtrl + F  tìm kiếm\nF11  toàn màn hình\nCtrl + M  trình phát thu nhỏ\nEsc  thoát toàn màn hình / thu gọn"
         }
         (Locale::En, AudioUnavailablePrefix) => "Audio unavailable",
         (Locale::Vi, AudioUnavailablePrefix) => "Không thể mở âm thanh",
@@ -390,6 +499,39 @@ pub fn tr_language(locale: Locale, lang: Language) -> &'static str {
         Language::Auto => tr(locale, Text::LangAuto),
         Language::En => tr(locale, Text::LangEn),
         Language::Vi => tr(locale, Text::LangVi),
+    }
+}
+
+pub fn tr_quality(locale: Locale, q: AudioQuality) -> &'static str {
+    match q {
+        AudioQuality::High => tr(locale, Text::QualityHigh),
+        AudioQuality::Medium => tr(locale, Text::QualityMedium),
+        AudioQuality::Low => tr(locale, Text::QualityLow),
+    }
+}
+
+pub fn tr_eq_preset(locale: Locale, preset: EqPreset) -> &'static str {
+    let key = match preset {
+        EqPreset::Flat => Text::EqPresetFlat,
+        EqPreset::BassBoost => Text::EqPresetBass,
+        EqPreset::Vocal => Text::EqPresetVocal,
+        EqPreset::Electronic => Text::EqPresetElectronic,
+        EqPreset::Rock => Text::EqPresetRock,
+        EqPreset::Pop => Text::EqPresetPop,
+        EqPreset::Acoustic => Text::EqPresetAcoustic,
+        EqPreset::LateNight => Text::EqPresetLateNight,
+        EqPreset::Custom => Text::EqPresetCustom,
+    };
+    tr(locale, key)
+}
+
+pub fn format_downloads_summary(locale: Locale, count: usize, size: &str) -> String {
+    match locale {
+        Locale::En => format!(
+            "{count} {} • {size} on disk",
+            if count == 1 { "track" } else { "tracks" }
+        ),
+        Locale::Vi => format!("{count} bài hát • {size} trên máy"),
     }
 }
 
@@ -603,6 +745,7 @@ mod tests {
             Text::NavHome,
             Text::NavExplore,
             Text::NavLiked,
+            Text::NavDownloads,
             Text::NavQueue,
             Text::NavSettings,
             Text::RefreshTip,
@@ -657,6 +800,36 @@ mod tests {
             Text::MuteTip,
             Text::UnmuteTip,
             Text::PlayingFromPrefix,
+            Text::EqBtnTip,
+            Text::MiniPlayerTip,
+            Text::ExitMiniPlayerTip,
+            Text::DownloadTip,
+            Text::DownloadedTip,
+            Text::DownloadingTip,
+            Text::RemoveDownloadTip,
+            Text::EqTitle,
+            Text::EqEnable,
+            Text::EqReset,
+            Text::EqPresetFlat,
+            Text::EqPresetBass,
+            Text::EqPresetVocal,
+            Text::EqPresetElectronic,
+            Text::EqPresetRock,
+            Text::EqPresetPop,
+            Text::EqPresetAcoustic,
+            Text::EqPresetLateNight,
+            Text::EqPresetCustom,
+            Text::AudioQualityLabel,
+            Text::QualityHigh,
+            Text::QualityMedium,
+            Text::QualityLow,
+            Text::QualityHint,
+            Text::OpenEqualizerBtn,
+            Text::DownloadsTitle,
+            Text::DownloadsEmpty,
+            Text::OfflineBadge,
+            Text::DownloadSavedNotice,
+            Text::DownloadFailedPrefix,
             Text::PanelNowPlaying,
             Text::PanelUpNext,
             Text::PanelLyrics,

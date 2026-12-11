@@ -3,9 +3,10 @@
 //! The responses change shape often, so instead of fixed paths to the lists
 //! we walk the whole tree looking for the renderers we know.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Kind {
     #[default]
     Song,
@@ -16,7 +17,8 @@ pub enum Kind {
 }
 
 /// One row of a list: something to play (song/video) or open (album/artist/playlist).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Item {
     pub kind: Kind,
     pub title: String,

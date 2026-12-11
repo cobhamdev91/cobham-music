@@ -10,9 +10,11 @@ use std::time::Duration;
 
 use crate::api::{Client, Item};
 use crate::audio::{Audio, AudioOutput, Status};
+use crate::downloads::DownloadStore;
+use crate::eq::EqSettings;
 use crate::error::{ApiError, AudioError, PlayerError, StreamError};
 use crate::queue::{Queue, RepeatMode};
-use crate::stream::{self, Track};
+use crate::stream::{self, AudioQuality, Track};
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -29,11 +31,16 @@ pub trait RadioSource: Send + Sync {
 struct StreamLoader {
     http: reqwest::blocking::Client,
     ytdlp_args: Vec<String>,
+    quality: AudioQuality,
+    downloads: DownloadStore,
 }
 
 impl TrackLoader for StreamLoader {
     fn fetch(&self, video_id: &str) -> Result<Track, StreamError> {
-        stream::fetch(&self.http, video_id, &self.ytdlp_args)
+        if let Some(local) = self.downloads.load_track(video_id) {
+            return Ok(local);
+        }
+        stream::fetch(&self.http, video_id, &self.ytdlp_args, self.quality)
     }
 }
 
@@ -86,12 +93,14 @@ impl Cache {
 }
 
 /// Initial playback preferences restored from config.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct PlayerPrefs {
     pub volume: f32,
     pub autoplay: bool,
     pub shuffle: bool,
     pub repeat: RepeatMode,
+    pub quality: AudioQuality,
+    pub eq: EqSettings,
 }
 
 pub struct Player {
@@ -121,15 +130,24 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(api: Client, ytdlp_args: Vec<String>, prefs: PlayerPrefs, wake: Wake) -> Self {
+    pub fn new(
+        api: Client,
+        ytdlp_args: Vec<String>,
+        downloads: DownloadStore,
+        prefs: PlayerPrefs,
+        wake: Wake,
+    ) -> Self {
         let audio = {
             let wake = wake.clone();
-            Audio::new(move || wake()).map(|a| Box::new(a) as Box<dyn AudioOutput>)
+            Audio::new(prefs.eq.clone(), move || wake())
+                .map(|a| Box::new(a) as Box<dyn AudioOutput>)
         };
         let http = stream::http_client();
         let loader: Arc<dyn TrackLoader> = Arc::new(StreamLoader {
             http: http.clone(),
             ytdlp_args,
+            quality: prefs.quality,
+            downloads,
         });
         Self::with_deps(
             audio,
@@ -183,12 +201,46 @@ impl Player {
         }
     }
 
-    pub fn set_api(&mut self, api: Client, ytdlp_args: Vec<String>) {
+    pub fn set_api(
+        &mut self,
+        api: Client,
+        ytdlp_args: Vec<String>,
+        quality: AudioQuality,
+        downloads: DownloadStore,
+    ) {
         self.radio = Arc::new(api);
         self.loader = Arc::new(StreamLoader {
             http: self.http.clone(),
             ytdlp_args,
+            quality,
+            downloads,
         });
+    }
+
+    pub fn set_eq(&self, eq: EqSettings) {
+        if let Ok(a) = &self.audio {
+            a.set_eq(eq);
+        }
+    }
+
+    /// Returns the already-downloaded audio buffer if `video_id` is in RAM cache.
+    pub fn cached_track(&self, video_id: &str) -> Option<Track> {
+        self.cache
+            .get(video_id)
+            .map(|(bytes, duration)| Track { bytes, duration })
+    }
+
+    pub fn set_playing(&mut self, play: bool) {
+        let Ok(audio) = &self.audio else { return };
+        match self.status() {
+            Some(s) if play && s.finished => self.seek(Duration::ZERO),
+            Some(_) if play => audio.play(),
+            Some(_) => audio.pause(),
+            None if play && self.want.is_none() && self.queue.current().is_some() => {
+                self.load_current()
+            }
+            None => {}
+        }
     }
 
     // ---- state for the UI ------------------------------------------------------
@@ -312,7 +364,10 @@ impl Player {
     }
 
     pub fn toggle_shuffle(&mut self) {
-        let on = !self.queue.shuffle();
+        self.set_shuffle(!self.queue.shuffle());
+    }
+
+    pub fn set_shuffle(&mut self, on: bool) {
         self.queue.set_shuffle(on);
         self.prefetch_next();
     }
@@ -320,6 +375,10 @@ impl Player {
     pub fn cycle_repeat(&mut self) {
         let next = self.queue.repeat().next();
         self.queue.set_repeat(next);
+    }
+
+    pub fn set_repeat(&mut self, mode: RepeatMode) {
+        self.queue.set_repeat(mode);
     }
 
     // ---- transport ------------------------------------------------------------------
@@ -548,6 +607,7 @@ mod tests {
             st.finished = false;
         }
         fn set_volume(&self, _v: f32) {}
+        fn set_eq(&self, _eq: EqSettings) {}
         fn stop(&self) {
             let mut st = self.state.lock().unwrap();
             st.loaded = false;
@@ -628,6 +688,9 @@ mod tests {
             fn set_volume(&self, v: f32) {
                 self.0.set_volume(v);
             }
+            fn set_eq(&self, eq: EqSettings) {
+                self.0.set_eq(eq);
+            }
             fn stop(&self) {
                 self.0.stop();
             }
@@ -644,6 +707,8 @@ mod tests {
             autoplay: false,
             shuffle: false,
             repeat: RepeatMode::Off,
+            quality: AudioQuality::High,
+            eq: EqSettings::default(),
         };
         let mut p = Player::with_deps(
             Ok(Box::new(SharedAudio(audio.clone()))),
@@ -675,6 +740,8 @@ mod tests {
             autoplay: true,
             shuffle: false,
             repeat: RepeatMode::Off,
+            quality: AudioQuality::High,
+            eq: EqSettings::default(),
         };
         let mut p = Player::with_deps(
             Ok(Box::new(FakeAudio::new())),

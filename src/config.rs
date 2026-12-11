@@ -4,8 +4,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::eq::EqSettings;
 use crate::i18n::Language;
 use crate::queue::RepeatMode;
+use crate::stream::AudioQuality;
 
 pub const DEFAULT_RIGHT_PANEL_WIDTH: f32 = 340.0;
 
@@ -23,6 +25,8 @@ pub struct Config {
     pub right_panel_open: bool,
     pub right_panel_width: f32,
     pub language: Language,
+    pub audio_quality: AudioQuality,
+    pub eq: EqSettings,
 }
 
 impl Default for Config {
@@ -37,6 +41,8 @@ impl Default for Config {
             right_panel_open: true,
             right_panel_width: DEFAULT_RIGHT_PANEL_WIDTH,
             language: Language::Auto,
+            audio_quality: AudioQuality::High,
+            eq: EqSettings::default(),
         }
     }
 }

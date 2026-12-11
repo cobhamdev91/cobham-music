@@ -7,9 +7,31 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::StreamError;
+
+/// Preferred AAC stream bitrate tier passed to `yt-dlp`.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum AudioQuality {
+    #[default]
+    High,
+    Medium,
+    Low,
+}
+
+impl AudioQuality {
+    pub const ALL: [Self; 3] = [Self::High, Self::Medium, Self::Low];
+
+    /// Format selector for `yt-dlp` that stays within AAC/m4a for `symphonia`.
+    pub const fn ytdlp_format(self) -> &'static str {
+        match self {
+            Self::High => "bestaudio[ext=m4a]/140",
+            Self::Medium => "140/bestaudio[ext=m4a]",
+            Self::Low => "139/bestaudio[abr<=64][ext=m4a]/140",
+        }
+    }
+}
 
 /// Downloaded audio buffer and its duration.
 #[derive(Clone)]
@@ -45,7 +67,11 @@ fn which(bin: &str) -> Option<std::path::PathBuf> {
         .find(|p| p.is_file())
 }
 
-fn resolve(video_id: &str, extra_args: &[String]) -> Result<Info, StreamError> {
+fn resolve(
+    video_id: &str,
+    extra_args: &[String],
+    quality: AudioQuality,
+) -> Result<Info, StreamError> {
     if !is_valid_video_id(video_id) {
         return Err(StreamError::InvalidVideoId);
     }
@@ -53,7 +79,7 @@ fn resolve(video_id: &str, extra_args: &[String]) -> Result<Info, StreamError> {
     // AAC in MP4: the format symphonia can decode.
     cmd.args([
         "-f",
-        "bestaudio[ext=m4a]/140",
+        quality.ytdlp_format(),
         "-j",
         "--no-playlist",
         "--no-warnings",
@@ -141,10 +167,11 @@ pub fn fetch(
     http: &reqwest::blocking::Client,
     video_id: &str,
     extra_args: &[String],
+    quality: AudioQuality,
 ) -> Result<Track, StreamError> {
     let mut last_err = None;
     for attempt in 1..=3 {
-        let info = resolve(video_id, extra_args)?;
+        let info = resolve(video_id, extra_args, quality)?;
         match download(http, &info) {
             Ok(bytes) => {
                 return Ok(Track {
@@ -210,7 +237,13 @@ mod live_tests {
         println!("{} - {} [{}]", song.title, song.artists, song.duration);
 
         let started = std::time::Instant::now();
-        let track = super::fetch(&super::http_client(), &song.video_id, &[]).unwrap();
+        let track = super::fetch(
+            &super::http_client(),
+            &song.video_id,
+            &[],
+            super::AudioQuality::High,
+        )
+        .unwrap();
         println!(
             "{} KB in {:?}, duration {:?}",
             track.bytes.len() / 1024,

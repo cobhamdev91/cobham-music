@@ -21,11 +21,14 @@ A lightweight native YouTube Music desktop client written in Rust from scratch (
 - `src/api/`: InnerTube client (`mod.rs`: home, explore, search, browse, radio, synced+fallback lyrics, artist, playlists, account, like) and JSON parsers (`parse.rs`).
 - `src/queue.rs`: pure queue rules, repeat modes (`Off`, `All`, `One`), deterministic shuffle + history.
 - `src/player.rs`: playback controller depending on `AudioOutput`, `TrackLoader`, and `RadioSource` traits.
-- `src/stream.rs`: validated `yt-dlp` resolver and ranged audio downloader.
+- `src/stream.rs`: validated `yt-dlp` resolver with selectable `AudioQuality` (`High`, `Medium`, `Low`) and ranged audio downloader.
+- `src/downloads.rs`: local offline `.m4a` store + `index.json` manifest with video-ID path-traversal validation; consulted before network streaming.
 - `src/decode.rs`: `symphonia` AAC/DASH decoder implementing `rodio::Source`.
-- `src/audio.rs`: `AudioOutput` trait and `rodio` audio thread.
-- `src/config.rs`: `~/.config/cobham-music/config.json` (mode 0600), storing cookie, volume, playback modes, language, and right-panel state.
-- `src/ui/`: `theme.rs` (SSOT for colors, Noto Sans Regular/SemiBold/Bold fonts, metrics), `ambient.rs` (dual-tone `AmbientPalette` extraction and GPU backdrops for both browse and immersive Now Playing views), `input_filter.rs` (`ImeDedup` for Wayland), `widgets.rs` (presentational components: top seek bar with shimmer & hover timestamp tooltip, slim volume slider, equalizer bars, shadowed covers, overlaid artist banner, shared click-to-seek synced lyrics view, Quick Picks cells, borderless media cards), `pages/` (`feed`, `search`, `queue`, `settings`, `now_playing_full`), `panels/` (`top_bar`, `sidebar`, `player_bar`, `now_playing`, `sign_in_modal`), `mod.rs` (`App` coordinator).
+- `src/eq.rs`: real-time 6-band RBJ biquad equalizer (`EqSource<S>`) with atomic generation live updates, presets, soft limiter and response-curve evaluator.
+- `src/mpris.rs`: pure-Rust `zbus` MPRIS2 D-Bus server (`org.mpris.MediaPlayer2.cobham_music`) for desktop media widgets & hardware media keys on Linux.
+- `src/audio.rs`: `AudioOutput` trait and `rodio` audio thread wiring `EqSource<AacSource>`.
+- `src/config.rs`: `~/.config/cobham-music/config.json` (mode 0600), storing cookie, volume, playback modes, audio quality, equalizer settings, language, and right-panel state.
+- `src/ui/`: `theme.rs`, `ambient.rs`, `input_filter.rs`, `widgets.rs`, `pages/` (`feed`, `search`, `downloads`, `queue`, `settings`, `now_playing_full`, `mini_player`), `panels/` (`top_bar`, `sidebar`, `player_bar`, `now_playing`, `sign_in_modal`, `eq_modal`), `mod.rs` (`App` coordinator).
 
 ## Decisions
 

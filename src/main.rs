@@ -7,9 +7,12 @@ mod audio;
 mod auth;
 mod config;
 mod decode;
+mod downloads;
+mod eq;
 mod error;
 mod i18n;
 mod lyrics;
+mod mpris;
 mod player;
 mod queue;
 mod stream;
@@ -25,7 +28,7 @@ fn main() -> eframe::Result {
             .with_title(title)
             .with_app_id("cobham-music")
             .with_inner_size([1240.0, 760.0])
-            .with_min_inner_size([760.0, 480.0]),
+            .with_min_inner_size([340.0, 148.0]),
         ..Default::default()
     };
     eframe::run_native(

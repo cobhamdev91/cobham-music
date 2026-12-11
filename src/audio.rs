@@ -12,6 +12,7 @@ use std::time::Duration;
 use rodio::{OutputStream, Sink};
 
 use crate::decode::AacSource;
+use crate::eq::{EqHandle, EqSettings, EqSource};
 use crate::error::AudioError;
 
 /// Snapshot of the audio device's playback state.
@@ -32,6 +33,7 @@ pub trait AudioOutput {
     fn pause(&self);
     fn seek(&self, to: Duration);
     fn set_volume(&self, v: f32);
+    fn set_eq(&self, eq: EqSettings);
     fn stop(&self);
     fn status(&self) -> Status;
     fn take_error(&self) -> Option<AudioError>;
@@ -51,18 +53,21 @@ pub struct Audio {
     tx: Sender<Cmd>,
     status: Arc<Mutex<Status>>,
     error: Arc<Mutex<Option<AudioError>>>,
+    eq: EqHandle,
 }
 
 impl Audio {
     /// Opens the default output device and calls `wake` when a track loads or ends.
-    pub fn new(wake: impl Fn() + Send + 'static) -> Result<Self, AudioError> {
+    pub fn new(eq: EqSettings, wake: impl Fn() + Send + 'static) -> Result<Self, AudioError> {
         let (tx, rx) = mpsc::channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let error = Arc::new(Mutex::new(None));
+        let eq_handle = EqHandle::new(eq);
         let (ready_tx, ready_rx) = mpsc::channel();
         {
             let status = status.clone();
             let error = error.clone();
+            let eq_handle = eq_handle.clone();
             thread::Builder::new()
                 .name("audio".into())
                 .spawn(move || {
@@ -75,13 +80,18 @@ impl Audio {
                         }
                     };
                     let _ = ready_tx.send(Ok(()));
-                    run(rx, &handle, &status, &error, &wake);
+                    run(rx, &handle, &status, &error, &eq_handle, &wake);
                     drop(stream);
                 })
                 .map_err(|e| AudioError::DeviceUnavailable(e.to_string()))?;
         }
         ready_rx.recv().map_err(|_| AudioError::ThreadDied)??;
-        Ok(Self { tx, status, error })
+        Ok(Self {
+            tx,
+            status,
+            error,
+            eq: eq_handle,
+        })
     }
 
     fn send(&self, cmd: Cmd) {
@@ -105,6 +115,9 @@ impl AudioOutput for Audio {
     fn set_volume(&self, v: f32) {
         self.send(Cmd::Volume(v));
     }
+    fn set_eq(&self, eq: EqSettings) {
+        self.eq.update(eq);
+    }
     fn stop(&self) {
         self.send(Cmd::Stop);
     }
@@ -123,6 +136,7 @@ fn run(
     handle: &rodio::OutputStreamHandle,
     status: &Mutex<Status>,
     error: &Mutex<Option<AudioError>>,
+    eq: &EqHandle,
     wake: &dyn Fn(),
 ) {
     let mut sink: Option<Sink> = None;
@@ -138,7 +152,7 @@ fn run(
                     }
                     tag = t;
                     finished_reported = false;
-                    match new_sink(handle, bytes, volume) {
+                    match new_sink(handle, bytes, volume, eq.clone()) {
                         Ok(s) => sink = Some(s),
                         Err(e) => *error.lock().unwrap() = Some(e),
                     }
@@ -193,9 +207,10 @@ fn new_sink(
     handle: &rodio::OutputStreamHandle,
     bytes: Arc<[u8]>,
     volume: f32,
+    eq: EqHandle,
 ) -> Result<Sink, AudioError> {
     let sink = Sink::try_new(handle).map_err(|e| AudioError::DeviceUnavailable(e.to_string()))?;
     sink.set_volume(volume);
-    sink.append(AacSource::new(bytes)?);
+    sink.append(EqSource::new(AacSource::new(bytes)?, eq));
     Ok(sink)
 }

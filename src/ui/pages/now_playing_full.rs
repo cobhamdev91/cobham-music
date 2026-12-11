@@ -31,6 +31,8 @@ pub struct FullNowPlayingProps<'a> {
     pub position: Duration,
     pub is_fullscreen: bool,
     pub liked: bool,
+    pub downloaded: bool,
+    pub downloading: bool,
     pub autoplay: bool,
     pub queue: &'a [Item],
     pub current_index: Option<usize>,
@@ -44,6 +46,7 @@ pub enum FullNowPlayingAction {
     Collapse,
     ToggleFullscreen,
     ToggleLike,
+    ToggleDownload,
     Seek(Duration),
     JumpQueue(usize),
     RemoveQueue(usize),
@@ -139,7 +142,7 @@ pub fn show(ui: &mut Ui, props: FullNowPlayingProps<'_>) -> Option<FullNowPlayin
             ui.allocate_ui(vec2(art_size, 64.0), |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_max_width((art_size - 44.0).max(120.0));
+                        ui.set_max_width((art_size - 84.0).max(120.0));
                         ui.spacing_mut().item_spacing.y = 3.0;
                         ui.add(
                             egui::Label::new(bold_text(&props.current.title, 23.0, Color32::WHITE))
@@ -162,6 +165,7 @@ pub fn show(ui: &mut Ui, props: FullNowPlayingProps<'_>) -> Option<FullNowPlayin
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
                         let (col, tip) = if props.liked {
                             (ACCENT, tr(locale, Text::UnlikeTip))
                         } else {
@@ -177,6 +181,29 @@ pub fn show(ui: &mut Ui, props: FullNowPlayingProps<'_>) -> Option<FullNowPlayin
                         };
                         if icon_button(ui, glyph, tip, 22.0, col, props.liked).clicked() {
                             action = Some(FullNowPlayingAction::ToggleLike);
+                        }
+                        if props.downloading {
+                            ui.add(egui::Spinner::new().size(18.0))
+                                .on_hover_text(tr(locale, Text::DownloadingTip));
+                        } else {
+                            let (dl_glyph, dl_col, dl_tip, dl_fill) = if props.downloaded {
+                                (
+                                    fill::CHECK_CIRCLE,
+                                    ACCENT,
+                                    tr(locale, Text::DownloadedTip),
+                                    true,
+                                )
+                            } else {
+                                (
+                                    regular::DOWNLOAD_SIMPLE,
+                                    Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0xc8),
+                                    tr(locale, Text::DownloadTip),
+                                    false,
+                                )
+                            };
+                            if icon_button(ui, dl_glyph, dl_tip, 20.5, dl_col, dl_fill).clicked() {
+                                action = Some(FullNowPlayingAction::ToggleDownload);
+                            }
                         }
                     });
                 });
