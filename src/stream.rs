@@ -1,0 +1,206 @@
+//! Getting a song's audio: yt-dlp finds the AAC stream URL, then we download
+//! the whole file (a few MB) so seeking is instant and needs no ffmpeg.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use serde::Deserialize;
+
+pub struct Track {
+    pub bytes: Arc<[u8]>,
+    pub duration: Duration,
+}
+
+#[derive(Deserialize)]
+struct Info {
+    url: String,
+    #[serde(default)]
+    duration: f64,
+    #[serde(default)]
+    http_headers: HashMap<String, String>,
+    #[serde(default)]
+    filesize: Option<u64>,
+}
+
+fn which(bin: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os("PATH")?
+        .to_str()?
+        .split(':')
+        .map(|d| std::path::Path::new(d).join(bin))
+        .find(|p| p.is_file())
+}
+
+fn resolve(video_id: &str, extra_args: &[String]) -> Result<Info> {
+    let mut cmd = Command::new("yt-dlp");
+    // AAC in MP4: the format symphonia can decode.
+    cmd.args([
+        "-f",
+        "bestaudio[ext=m4a]/140",
+        "-j",
+        "--no-playlist",
+        "--no-warnings",
+    ]);
+    if which("deno").is_none()
+        && let Some(node) = which("node")
+    {
+        cmd.arg("--js-runtimes")
+            .arg(format!("node:{}", node.display()));
+    }
+    cmd.args(extra_args);
+    cmd.arg(format!("https://music.youtube.com/watch?v={video_id}"));
+    let out = match cmd.output() {
+        Ok(o) => o,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("yt-dlp is not installed"),
+        Err(e) => return Err(e.into()),
+    };
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let last = err
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("failed");
+        bail!("yt-dlp: {last}");
+    }
+    serde_json::from_slice(&out.stdout).context("unexpected yt-dlp output")
+}
+
+/// YouTube throttles large single requests; fetch in ranged chunks.
+const CHUNK: u64 = 4 * 1024 * 1024;
+
+fn download(http: &reqwest::blocking::Client, info: &Info) -> Result<Vec<u8>> {
+    let mut data = Vec::with_capacity(info.filesize.unwrap_or(4 << 20) as usize);
+    loop {
+        let from = data.len() as u64;
+        let mut req = http
+            .get(&info.url)
+            .header("Range", format!("bytes={from}-{}", from + CHUNK - 1));
+        for (k, v) in &info.http_headers {
+            req = req.header(k, v);
+        }
+        let mut resp = req.send()?.error_for_status()?;
+        let total = resp
+            .headers()
+            .get("Content-Range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit('/').next())
+            .and_then(|v| v.parse::<u64>().ok());
+        let before = data.len();
+        resp.read_to_end(&mut data)?;
+        if data.len() == before {
+            break;
+        }
+        match total {
+            Some(t) if (data.len() as u64) < t => continue,
+            _ => break,
+        }
+    }
+    if data.is_empty() {
+        return Err(anyhow!("empty audio stream"));
+    }
+    Ok(data)
+}
+
+pub fn fetch(
+    http: &reqwest::blocking::Client,
+    video_id: &str,
+    extra_args: &[String],
+) -> Result<Track> {
+    // Some stream URLs YouTube hands out are refused (403) from the start;
+    // asking yt-dlp again usually gives a working one.
+    let mut last_err = None;
+    for attempt in 1..=3 {
+        let info = resolve(video_id, extra_args)?;
+        match download(http, &info) {
+            Ok(bytes) => {
+                return Ok(Track {
+                    bytes: bytes.into(),
+                    duration: Duration::from_secs_f64(info.duration.max(0.0)),
+                });
+            }
+            Err(e) => {
+                let forbidden = e
+                    .downcast_ref::<reqwest::Error>()
+                    .and_then(reqwest::Error::status)
+                    .is_some_and(|s| s == reqwest::StatusCode::FORBIDDEN);
+                log::info!("download attempt {attempt} for {video_id} failed: {e}");
+                last_err = Some(e);
+                if !forbidden {
+                    break;
+                }
+            }
+        }
+    }
+    Err(last_err
+        .expect("at least one attempt")
+        .context("downloading audio"))
+}
+
+pub fn http_client() -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .expect("http client")
+}
+
+/// Network tests: `cargo test -- --ignored`.
+#[cfg(test)]
+mod live_tests {
+    use rodio::Source;
+
+    use crate::api::{Client, Filter};
+
+    #[test]
+    #[ignore]
+    fn search_fetch_and_decode() {
+        let api = Client::new("");
+        let songs = api
+            .search("Son Tung M-TP Noi nay co anh", Filter::Songs)
+            .unwrap();
+        let song = songs.iter().find(|s| s.playable()).expect("a song");
+        println!("{} - {} [{}]", song.title, song.artists, song.duration);
+
+        let started = std::time::Instant::now();
+        let track = super::fetch(&super::http_client(), &song.video_id, &[]).unwrap();
+        println!(
+            "{} KB in {:?}, duration {:?}",
+            track.bytes.len() / 1024,
+            started.elapsed(),
+            track.duration
+        );
+
+        let mut dec = crate::decode::AacSource::new(track.bytes).unwrap();
+        assert_eq!(
+            dec.total_duration().map(|d| d.as_secs()),
+            Some(track.duration.as_secs())
+        );
+        println!("{} Hz, {} ch", dec.sample_rate(), dec.channels());
+        dec.try_seek(std::time::Duration::from_secs(60)).unwrap();
+        let samples: Vec<f32> = dec.by_ref().take(48_000).collect();
+        assert_eq!(samples.len(), 48_000);
+        assert!(
+            samples.iter().any(|s| s.abs() > 0.01),
+            "decoded audio is silent"
+        );
+        let rest = dec.count() as f64 / 2.0 / 44_100.0;
+        println!("{rest:.1}s left after seeking to 60s");
+        assert!((rest - (track.duration.as_secs_f64() - 60.5)).abs() < 2.0);
+    }
+
+    #[test]
+    #[ignore]
+    fn browse_album_and_radio() {
+        let api = Client::new("");
+        let albums = api.search("Sky Decade", Filter::Albums).unwrap();
+        let page = api.browse(&albums[0].browse_id).unwrap();
+        println!("album {} with {} tracks", page.title, page.items.len());
+        assert!(!page.items.is_empty());
+        let radio = api.radio(&page.items[0].video_id).unwrap();
+        println!("radio: {} songs", radio.len());
+        assert!(radio.len() > 5);
+    }
+}

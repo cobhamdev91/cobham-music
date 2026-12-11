@@ -1,71 +1,59 @@
 # Cobham Music
 
-A lightweight native YouTube Music client written in Go, inspired by
-[ytm-rs](https://github.com/cobhamdev91/ytm-rs). The UI is drawn with
-[Gio](https://gioui.org) (immediate mode, no embedded browser).
+A lightweight native YouTube Music client written in Rust. The UI is drawn
+with [egui](https://github.com/emilk/egui): no embedded browser, so it starts
+fast and stays light. Inspired by
+[ytm-rs](https://github.com/cobhamdev91/ytm-rs), but written from scratch.
 
-## Features (MVP)
+## Features
 
-- Search songs, videos, albums, artists, playlists
-- Open albums / artist pages / playlists, "Play all"
+- Search songs, videos, albums, artists and playlists
+- Open albums, artist pages and playlists; "Play all"
 - Queue: play next, add to queue, jump, remove, clear
-- Autoplay: when the queue ends, YouTube's "Up next" radio is appended
-- Play / pause / previous / next, seek bar, volume
-- Optional sign-in by pasting your browser cookie → Liked songs
+- Autoplay: when the queue runs out, YouTube's "Up next" radio is appended
+- The next song is prefetched, so skipping is instant
+- Play/pause, previous/next, seek bar, volume (saved between runs)
+- Optional sign-in with your browser cookie → Liked songs
+- Keyboard: `Space` play/pause · `←/→` seek 5 s · `Shift+←/→` previous/next · `Ctrl+F` search
 
 ## How it works
 
 ```
-Gio UI ──► internal/ytm (InnerTube JSON API: search, browse, next)
-       └─► internal/player
-              yt-dlp -j  → audio stream URL (cached ~3 h, reused for seeking)
-              ffmpeg     → decode to 48 kHz s16le PCM (seek = restart with -ss)
-              oto        → sound card
+egui UI ──► api      InnerTube JSON API (search, browse, next)
+        └─► player   queue + prefetch cache + autoplay
+                ├─► stream  yt-dlp → AAC/m4a URL → ranged download into memory
+                └─► audio   own thread: rodio + symphonia decode → speakers
 ```
+
+No ffmpeg needed: YouTube's AAC stream (format 140) is decoded in Rust.
 
 ## Requirements
 
-- Go 1.24+
-- `yt-dlp` and `ffmpeg` on `PATH` (yt-dlp works best with a JS runtime: deno or node)
-- Linux build deps for Gio + oto. Fedora:
-
-  ```sh
-  sudo dnf install gcc pkg-config wayland-devel libX11-devel libxkbcommon-x11-devel \
-      mesa-libGLES-devel mesa-libEGL-devel libXcursor-devel libXfixes-devel \
-      vulkan-headers alsa-lib-devel
-  ```
-
-  Debian/Ubuntu:
-
-  ```sh
-  sudo apt install gcc pkg-config libwayland-dev libx11-dev libx11-xcb-dev \
-      libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev libffi-dev \
-      libxcursor-dev libvulkan-dev libasound2-dev
-  ```
+- Rust (stable), `yt-dlp` on `PATH` (works best with a JS runtime: deno or node)
+- Linux: ALSA headers (`sudo dnf install alsa-lib-devel` / `sudo apt install libasound2-dev`)
 
 ## Build & run
 
 ```sh
-go build -o cobham-music . && ./cobham-music
-# Windows (cross-compile, no cgo needed):
-GOOS=windows go build -ldflags="-H windowsgui -s -w" -o dist/cobham-music.exe .
-```
-
-Debug CLI for the API layer:
-
-```sh
-go run ./cmd/ytmcli search "query" albums
-go run ./cmd/ytmcli browse MPREb_xxx
-go run ./cmd/ytmcli radio VIDEO_ID
+cargo run --release
+cargo test        # API parsing and queue rules
 ```
 
 ## Signing in
 
 Settings → paste the `Cookie` request header from a signed-in
 music.youtube.com tab (DevTools › Network). It is saved to
-`~/.config/cobham-music/config.json` with mode 0600.
+`~/.config/cobham-music/config.json`, readable only by you.
 
-## Roadmap
+## Project layout
 
-Library pages (playlists, albums, history), lyrics, MPRIS / media keys,
-system tray, downloads, gapless/crossfade, themes.
+| Path | Role |
+| --- | --- |
+| `src/api/` | InnerTube client and JSON parsing |
+| `src/queue.rs` | Queue rules (pure, unit-tested) |
+| `src/player.rs` | Playback controller: queue, prefetch, autoplay |
+| `src/stream.rs` | yt-dlp + download |
+| `src/audio.rs` | Audio output thread |
+| `src/ui/` | Window, pages, widgets, theme |
+
+The earlier Go/Gio prototype is kept at the `go-prototype` tag.
