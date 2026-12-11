@@ -214,6 +214,8 @@ impl Client {
     }
 
     /// Loads the Home music feed (`FEmusic_home`), optionally filtered by a mood chip.
+    /// When signed out and Home has only a couple of shelves, appends Explore's
+    /// visual shelves so the landing page feels populated right away.
     pub fn home(&self, mood_params: Option<&str>) -> Result<Feed, ApiError> {
         let mut body = json!({ "browseId": "FEmusic_home" });
         if let Some(params) = mood_params
@@ -222,7 +224,19 @@ impl Client {
             body["params"] = json!(params);
         }
         let root = self.call("browse", body)?;
-        Ok(parse::feed(&root))
+        let mut feed = parse::feed(&root);
+        if mood_params.is_none()
+            && !self.signed_in()
+            && feed.shelves.len() <= 2
+            && let Ok(ex) = self.explore()
+        {
+            for sh in ex.shelves {
+                if !feed.shelves.iter().any(|s| s.title == sh.title) {
+                    feed.shelves.push(sh);
+                }
+            }
+        }
+        Ok(feed)
     }
 
     /// Loads the Explore feed (`FEmusic_explore`: Trending, New music videos…).

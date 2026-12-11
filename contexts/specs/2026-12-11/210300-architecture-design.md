@@ -24,7 +24,7 @@ A lightweight native YouTube Music desktop client written in Rust from scratch (
 - `src/decode.rs`: `symphonia` AAC/DASH decoder implementing `rodio::Source`.
 - `src/audio.rs`: `AudioOutput` trait and `rodio` audio thread.
 - `src/config.rs`: `~/.config/cobham-music/config.json` (mode 0600), storing cookie, volume, playback modes, language, and right-panel state.
-- `src/ui/`: `theme.rs` (SSOT for Minimal palette/metrics/fonts), `input_filter.rs` (`ImeDedup` for Wayland), `widgets.rs` (presentational components), `pages/` (`search`, `queue`, `settings`), `panels/` (`sidebar`, `player_bar`, `now_playing`), `mod.rs` (`App` coordinator).
+- `src/ui/`: `theme.rs` (SSOT for colors, Noto Sans Regular/SemiBold/Bold fonts, metrics), `ambient.rs` (cover-art color extraction and GPU gradient backdrop), `input_filter.rs` (`ImeDedup` for Wayland), `widgets.rs` (presentational components including custom top seek bar, slim volume slider, Quick Picks cells, borderless media cards), `pages/` (`feed`, `search`, `queue`, `settings`), `panels/` (`top_bar`, `sidebar`, `player_bar`, `now_playing`, `sign_in_modal`), `mod.rs` (`App` coordinator).
 
 ## Decisions
 

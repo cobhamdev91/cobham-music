@@ -70,13 +70,10 @@ pub enum Text {
     AppTitle,
     NavHome,
     NavExplore,
-    NavSearch,
     NavLiked,
     NavQueue,
     NavSettings,
 
-    HomeTitle,
-    ExploreTitle,
     RefreshTip,
     YourPlaylists,
     SignInButton,
@@ -86,8 +83,7 @@ pub enum Text {
     SignInManualCookie,
     SignInBrowserHint,
     SignInImporting,
-    SignInBannerTitle,
-    SignInBannerDesc,
+    SignInToSeePlaylists,
     SignOutTip,
     OpenYtmTip,
 
@@ -98,7 +94,6 @@ pub enum Text {
     FilterPlaylists,
 
     SearchPlaceholder,
-    SearchButtonTip,
     SearchEmptyHint,
     LikedTitle,
     PlayAll,
@@ -173,8 +168,6 @@ pub fn tr(locale: Locale, text: Text) -> &'static str {
         (Locale::Vi, NavHome) => "Trang chủ",
         (Locale::En, NavExplore) => "Explore",
         (Locale::Vi, NavExplore) => "Khám phá",
-        (Locale::En, NavSearch) => "Search",
-        (Locale::Vi, NavSearch) => "Tìm kiếm",
         (Locale::En, NavLiked) => "Liked songs",
         (Locale::Vi, NavLiked) => "Bài đã thích",
         (Locale::En, NavQueue) => "Queue",
@@ -182,10 +175,6 @@ pub fn tr(locale: Locale, text: Text) -> &'static str {
         (Locale::En, NavSettings) => "Settings",
         (Locale::Vi, NavSettings) => "Cài đặt",
 
-        (Locale::En, HomeTitle) => "Home",
-        (Locale::Vi, HomeTitle) => "Trang chủ",
-        (Locale::En, ExploreTitle) => "Explore",
-        (Locale::Vi, ExploreTitle) => "Khám phá",
         (Locale::En, RefreshTip) => "Refresh",
         (Locale::Vi, RefreshTip) => "Làm mới",
         (Locale::En, YourPlaylists) => "YOUR PLAYLISTS",
@@ -210,14 +199,8 @@ pub fn tr(locale: Locale, text: Text) -> &'static str {
         }
         (Locale::En, SignInImporting) => "Importing session from browser…",
         (Locale::Vi, SignInImporting) => "Đang nhập phiên đăng nhập từ trình duyệt…",
-        (Locale::En, SignInBannerTitle) => "Sign in for your personal mixes & playlists",
-        (Locale::Vi, SignInBannerTitle) => "Đăng nhập để xem bản phối & playlist của bạn",
-        (Locale::En, SignInBannerDesc) => {
-            "Import your YouTube Music session in one click from Firefox, Cốc Cốc, Brave or Chrome."
-        }
-        (Locale::Vi, SignInBannerDesc) => {
-            "Nhập phiên YouTube Music bằng 1 chạm từ Firefox, Cốc Cốc, Brave hoặc Chrome."
-        }
+        (Locale::En, SignInToSeePlaylists) => "Sign in to see your playlists",
+        (Locale::Vi, SignInToSeePlaylists) => "Đăng nhập để xem playlist của bạn",
         (Locale::En, SignOutTip) => "Sign out",
         (Locale::Vi, SignOutTip) => "Đăng xuất",
         (Locale::En, OpenYtmTip) => "Open music.youtube.com",
@@ -236,8 +219,6 @@ pub fn tr(locale: Locale, text: Text) -> &'static str {
 
         (Locale::En, SearchPlaceholder) => "Search songs, albums, artists…",
         (Locale::Vi, SearchPlaceholder) => "Tìm bài hát, album, nghệ sĩ…",
-        (Locale::En, SearchButtonTip) => "Search",
-        (Locale::Vi, SearchButtonTip) => "Tìm kiếm",
         (Locale::En, SearchEmptyHint) => "Search YouTube Music to start listening",
         (Locale::Vi, SearchEmptyHint) => "Tìm kiếm trên YouTube Music để bắt đầu nghe",
         (Locale::En, LikedTitle) => "Liked songs",
@@ -597,12 +578,9 @@ mod tests {
             Text::AppTitle,
             Text::NavHome,
             Text::NavExplore,
-            Text::NavSearch,
             Text::NavLiked,
             Text::NavQueue,
             Text::NavSettings,
-            Text::HomeTitle,
-            Text::ExploreTitle,
             Text::RefreshTip,
             Text::YourPlaylists,
             Text::SignInButton,
@@ -612,8 +590,7 @@ mod tests {
             Text::SignInManualCookie,
             Text::SignInBrowserHint,
             Text::SignInImporting,
-            Text::SignInBannerTitle,
-            Text::SignInBannerDesc,
+            Text::SignInToSeePlaylists,
             Text::SignOutTip,
             Text::OpenYtmTip,
             Text::FilterSongs,
@@ -622,7 +599,6 @@ mod tests {
             Text::FilterArtists,
             Text::FilterPlaylists,
             Text::SearchPlaceholder,
-            Text::SearchButtonTip,
             Text::SearchEmptyHint,
             Text::LikedTitle,
             Text::PlayAll,

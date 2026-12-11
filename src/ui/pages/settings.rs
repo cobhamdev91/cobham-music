@@ -4,7 +4,7 @@ use egui::{CornerRadius, RichText, Ui, vec2};
 
 use crate::config::Config;
 use crate::i18n::{Language, Locale, Text, format_cookie_help, format_ytdlp_help, tr, tr_language};
-use crate::ui::theme::{CARD, DIM, border_stroke};
+use crate::ui::theme::{CARD, DIM, TEXT, bold_text, hairline_stroke, semibold_text};
 use crate::ui::widgets::{chip, pill_button};
 
 pub struct SettingsState<'a> {
@@ -28,7 +28,7 @@ pub fn show(ui: &mut Ui, st: SettingsState<'_>) -> Option<SettingsAction> {
     let locale = st.locale;
 
     egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.heading(RichText::new(tr(locale, Text::SettingsTitle)).strong());
+        ui.label(bold_text(tr(locale, Text::SettingsTitle), 22.0, TEXT));
         ui.add_space(8.0);
         let status = if st.signed_in {
             tr(locale, Text::StatusSignedIn)
@@ -52,7 +52,7 @@ pub fn show(ui: &mut Ui, st: SettingsState<'_>) -> Option<SettingsAction> {
         });
         ui.add_space(18.0);
 
-        ui.label(RichText::new(tr(locale, Text::LanguageLabel)).strong());
+        ui.label(semibold_text(tr(locale, Text::LanguageLabel), 14.5, TEXT));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             for lang in Language::ALL {
@@ -66,7 +66,7 @@ pub fn show(ui: &mut Ui, st: SettingsState<'_>) -> Option<SettingsAction> {
         });
         ui.add_space(20.0);
 
-        ui.label(RichText::new(tr(locale, Text::CookieLabel)).strong());
+        ui.label(semibold_text(tr(locale, Text::CookieLabel), 14.5, TEXT));
         ui.label(
             RichText::new(format_cookie_help(locale, &Config::path()))
                 .color(DIM)
@@ -76,7 +76,7 @@ pub fn show(ui: &mut Ui, st: SettingsState<'_>) -> Option<SettingsAction> {
         styled_input(ui, st.cookie_edit, tr(locale, Text::CookieHint), true);
         ui.add_space(18.0);
 
-        ui.label(RichText::new(tr(locale, Text::YtdlpLabel)).strong());
+        ui.label(semibold_text(tr(locale, Text::YtdlpLabel), 14.5, TEXT));
         ui.label(
             RichText::new(format_ytdlp_help(locale))
                 .color(DIM)
@@ -95,6 +95,14 @@ pub fn show(ui: &mut Ui, st: SettingsState<'_>) -> Option<SettingsAction> {
                 ui.label(RichText::new(st.save_msg).color(DIM));
             }
         });
+        ui.add_space(24.0);
+        ui.separator();
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(tr(locale, Text::ShortcutsHint))
+                .size(12.0)
+                .color(DIM),
+        );
     });
     action
 }
@@ -102,7 +110,7 @@ pub fn show(ui: &mut Ui, st: SettingsState<'_>) -> Option<SettingsAction> {
 fn styled_input(ui: &mut Ui, buf: &mut String, hint: &str, secret: bool) {
     egui::Frame::new()
         .fill(CARD)
-        .stroke(border_stroke())
+        .stroke(hairline_stroke())
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {

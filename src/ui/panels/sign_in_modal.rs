@@ -6,7 +6,9 @@ use egui_phosphor::regular;
 use crate::auth::BrowserOption;
 use crate::config::Config;
 use crate::i18n::{Locale, Text, format_cookie_help, tr};
-use crate::ui::theme::{ACCENT, CARD, CARD_RADIUS, DIM, ERROR, SURFACE, TEXT, border_stroke};
+use crate::ui::theme::{
+    ACCENT, CARD_RADIUS, DIM, ERROR, MODAL_BG, SURFACE, TEXT, bold_text, hairline_stroke,
+};
 use crate::ui::widgets::{icon_button, icon_text, pill_button};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -59,19 +61,14 @@ pub fn show(ctx: &egui::Context, props: SignInModalProps<'_>) -> Option<SignInMo
         .fixed_size(vec2(460.0, 360.0))
         .frame(
             egui::Frame::new()
-                .fill(CARD)
-                .stroke(border_stroke())
+                .fill(MODAL_BG)
+                .stroke(hairline_stroke())
                 .corner_radius(CornerRadius::same(CARD_RADIUS))
                 .inner_margin(egui::Margin::same(20)),
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(tr(locale, Text::SignInDialogTitle))
-                        .size(18.0)
-                        .strong()
-                        .color(TEXT),
-                );
+                ui.label(bold_text(tr(locale, Text::SignInDialogTitle), 18.0, TEXT));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if !props.importing
                         && icon_button(
@@ -93,7 +90,7 @@ pub fn show(ctx: &egui::Context, props: SignInModalProps<'_>) -> Option<SignInMo
             // Segmented mode tabs
             egui::Frame::new()
                 .fill(crate::ui::theme::BG)
-                .stroke(border_stroke())
+                .stroke(hairline_stroke())
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(3))
                 .show(ui, |ui| {
@@ -188,7 +185,7 @@ fn show_browser_tab(
                         .color(if b.detected { TEXT } else { DIM }),
                 )
                 .fill(fill_col)
-                .stroke(border_stroke())
+                .stroke(hairline_stroke())
                 .corner_radius(CornerRadius::same(8))
                 .min_size(vec2(ui.available_width(), 38.0));
                 if ui.add(btn).clicked() {
@@ -227,7 +224,7 @@ fn show_manual_tab(
     ui.add_space(10.0);
     egui::Frame::new()
         .fill(crate::ui::theme::BG)
-        .stroke(border_stroke())
+        .stroke(hairline_stroke())
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {

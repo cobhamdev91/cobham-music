@@ -1,5 +1,6 @@
-//! Application shell: coordinates pages, panels, background requests and player.
+//! Application shell: coordinates ambient backdrop, pages, panels, background tasks and player.
 
+mod ambient;
 mod input_filter;
 mod pages;
 mod panels;
@@ -12,10 +13,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-use egui::Key;
+use egui::{Color32, Key};
 use egui_phosphor::regular;
 
-use crate::api::{AccountInfo, Client, Feed, Filter, Item, TrackDetails};
+use crate::api::{AccountInfo, Client, Feed, Filter, Item, TrackDetails, sized_thumbnail};
 use crate::auth::{self, BrowserOption};
 use crate::config::Config;
 use crate::error::{ApiError, AuthError};
@@ -32,9 +33,11 @@ use panels::now_playing::{NowPlayingProps, RightPanelAction, RightTab};
 use panels::player_bar::{PlayerBarAction, PlayerBarProps};
 use panels::sidebar::{Nav, SidebarAction, SidebarProps};
 use panels::sign_in_modal::{SignInModalAction, SignInModalProps, SignInTab};
+use panels::top_bar::{TopBarAction, TopBarProps};
 use theme::{
-    BAR, ERROR, PLAYER_BAR_HEIGHT, RIGHT_PANEL_AUTO_HIDE_BELOW, RIGHT_PANEL_MAX_WIDTH,
-    RIGHT_PANEL_MIN_WIDTH, SIDE, SIDEBAR_WIDTH, border_stroke,
+    BAR, DEFAULT_AMBIENT, ERROR, PLAYER_BAR_HEIGHT, RIGHT_PANEL_AUTO_HIDE_BELOW,
+    RIGHT_PANEL_MAX_WIDTH, RIGHT_PANEL_MIN_WIDTH, SIDE, SIDEBAR_WIDTH, TOP_BAR_HEIGHT,
+    hairline_stroke,
 };
 use widgets::{ListProps, RowAction, icon_button, list_page};
 
@@ -74,6 +77,10 @@ enum Reply {
         video_id: String,
         details: TrackDetails,
     },
+    AmbientTint {
+        video_id: String,
+        tint: Color32,
+    },
     Liked {
         video_id: String,
         liked: bool,
@@ -97,6 +104,7 @@ pub struct App {
     locale: Locale,
     api: Client,
     player: Player,
+    http_thumb: reqwest::blocking::Client,
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
     next_ticket: u64,
@@ -128,6 +136,8 @@ pub struct App {
     right_tab: RightTab,
     details_cache: HashMap<String, TrackDetails>,
     details_loading: Option<String>,
+    tint_cache: HashMap<String, Color32>,
+    tint_loading: Option<String>,
     liked_ids: HashSet<String>,
 
     ime_dedup: ImeDedup,
@@ -158,6 +168,10 @@ impl App {
             prefs,
             Arc::new(move || ctx.request_repaint()),
         );
+        let http_thumb = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("http client");
         let (tx, rx) = mpsc::channel();
         let args: Vec<String> = std::env::args().collect();
         let startup_query = args
@@ -179,6 +193,7 @@ impl App {
             cfg,
             api,
             player,
+            http_thumb,
             tx,
             rx,
             next_ticket: 0,
@@ -204,6 +219,8 @@ impl App {
             right_tab: RightTab::NowPlaying,
             details_cache: HashMap::new(),
             details_loading: None,
+            tint_cache: HashMap::new(),
+            tint_loading: None,
             liked_ids: HashSet::new(),
             ime_dedup: ImeDedup::default(),
             seek_drag: None,
@@ -266,6 +283,19 @@ impl App {
     fn load_explore(&mut self, ctx: &egui::Context) {
         let api = self.api.clone();
         self.request_feed(ctx, |s| &mut s.explore, move || api.explore());
+    }
+
+    fn refresh_active_page(&mut self, ctx: &egui::Context) {
+        if !self.pages.is_empty() {
+            return;
+        }
+        match self.nav {
+            Nav::Home => self.load_home(ctx, None),
+            Nav::Explore => self.load_explore(ctx),
+            Nav::Search => self.run_search(ctx),
+            Nav::Liked => self.load_liked(ctx),
+            Nav::Queue | Nav::Settings => {}
+        }
     }
 
     fn load_account_and_playlists(&mut self, ctx: &egui::Context) {
@@ -429,6 +459,12 @@ impl App {
                     theme::ensure_glyphs(ctx, text_samples);
                     self.details_cache.insert(video_id, details);
                 }
+                Reply::AmbientTint { video_id, tint } => {
+                    if self.tint_loading.as_deref() == Some(video_id.as_str()) {
+                        self.tint_loading = None;
+                    }
+                    self.tint_cache.insert(video_id, tint);
+                }
                 Reply::Liked {
                     video_id,
                     liked,
@@ -473,20 +509,39 @@ impl App {
             return;
         };
         let id = cur.video_id.clone();
-        if self.details_cache.contains_key(&id) || self.details_loading.as_deref() == Some(&id) {
-            return;
-        }
-        let artist_id = cur.artist_id.clone();
-        self.details_loading = Some(id.clone());
-        let (api, tx, ctx) = (self.api.clone(), self.tx.clone(), ctx.clone());
-        thread::spawn(move || {
-            let details = api.track_details(&id, &artist_id);
-            let _ = tx.send(Reply::TrackDetails {
-                video_id: id,
-                details,
+        if !self.details_cache.contains_key(&id) && self.details_loading.as_deref() != Some(&id) {
+            let artist_id = cur.artist_id.clone();
+            self.details_loading = Some(id.clone());
+            let (api, tx, ctx1) = (self.api.clone(), self.tx.clone(), ctx.clone());
+            let id1 = id.clone();
+            thread::spawn(move || {
+                let details = api.track_details(&id1, &artist_id);
+                let _ = tx.send(Reply::TrackDetails {
+                    video_id: id1,
+                    details,
+                });
+                ctx1.request_repaint();
             });
-            ctx.request_repaint();
-        });
+        }
+        if !self.tint_cache.contains_key(&id)
+            && self.tint_loading.as_deref() != Some(&id)
+            && !cur.thumbnail.is_empty()
+        {
+            self.tint_loading = Some(id.clone());
+            let url = sized_thumbnail(&cur.thumbnail, 64, 64);
+            let (http, tx, ctx2) = (self.http_thumb.clone(), self.tx.clone(), ctx.clone());
+            thread::spawn(move || {
+                let tint = http
+                    .get(&url)
+                    .send()
+                    .ok()
+                    .and_then(|r| r.bytes().ok())
+                    .and_then(|b| ambient::extract_tint_from_bytes(&b))
+                    .unwrap_or(DEFAULT_AMBIENT);
+                let _ = tx.send(Reply::AmbientTint { video_id: id, tint });
+                ctx2.request_repaint();
+            });
+        }
     }
 
     fn toggle_like_current(&mut self, ctx: &egui::Context) {
@@ -569,8 +624,6 @@ impl App {
         let typing = ctx.wants_keyboard_input();
         ctx.input_mut(|i| {
             if i.consume_key(egui::Modifiers::COMMAND, Key::F) {
-                self.nav = Nav::Search;
-                self.pages.clear();
                 self.focus_search = true;
             }
             if typing {
@@ -689,21 +742,10 @@ impl App {
 
     fn handle_feed_action(&mut self, ctx: &egui::Context, is_home: bool, action: FeedAction) {
         match action {
-            FeedAction::Refresh => {
-                if is_home {
-                    self.load_home(ctx, None);
-                } else {
-                    self.load_explore(ctx);
-                }
-            }
             FeedAction::SelectMood(params) => {
                 if is_home {
                     self.load_home(ctx, params);
                 }
-            }
-            FeedAction::OpenSignIn => {
-                self.sign_in_open = true;
-                self.sign_in_err = None;
             }
             FeedAction::Shelf { shelf, action } => {
                 let feed = if is_home {
@@ -727,7 +769,6 @@ impl App {
                 PlayerBarAction::Next => self.player.next(),
                 PlayerBarAction::Seek(to) => self.player.seek(to),
                 PlayerBarAction::SetVolume(v) => self.player.set_volume(v),
-                PlayerBarAction::SetAutoplay(on) => self.player.set_autoplay(on),
                 PlayerBarAction::ToggleShuffle => self.player.toggle_shuffle(),
                 PlayerBarAction::CycleRepeat => self.player.cycle_repeat(),
                 PlayerBarAction::ToggleLike => self.toggle_like_current(ctx),
@@ -780,21 +821,38 @@ impl eframe::App for App {
             .current()
             .is_some_and(|c| self.liked_ids.contains(&c.video_id));
         let player_err = self.player.error().map(|e| tr_player_error(locale, e));
-        let window_wide = ctx.input(|i| i.content_rect().width() >= RIGHT_PANEL_AUTO_HIDE_BELOW);
-        let show_right = self.cfg.right_panel_open && window_wide;
+        let screen_rect = ctx.input(|i| i.content_rect());
+        let window_wide = screen_rect.width() >= RIGHT_PANEL_AUTO_HIDE_BELOW;
+        // Auto-collapse right panel while nothing is playing so Home uses the full width.
+        let has_current = self.player.current().is_some();
+        let show_right = self.cfg.right_panel_open && window_wide && has_current;
+
+        // Paint the soft ambient gradient behind the whole window before panels render.
+        let ambient_tint = self
+            .player
+            .current()
+            .and_then(|c| self.tint_cache.get(&c.video_id).copied())
+            .unwrap_or(DEFAULT_AMBIENT);
+        ambient::paint_backdrop(
+            &ctx.layer_painter(egui::LayerId::background()),
+            screen_rect,
+            ambient_tint,
+        );
 
         let bar_actions = egui::TopBottomPanel::bottom("player")
             .exact_height(PLAYER_BAR_HEIGHT)
-            .frame(
-                egui::Frame::new()
-                    .fill(BAR)
-                    .stroke(border_stroke())
-                    .inner_margin(egui::Margin::symmetric(16, 10)),
-            )
+            .frame(egui::Frame::new().fill(BAR).inner_margin(egui::Margin {
+                left: 16,
+                right: 16,
+                top: 10,
+                bottom: 8,
+            }))
             .show(ctx, |ui| {
+                let bar_rect = ui.max_rect().expand2(egui::vec2(16.0, 10.0));
                 panels::player_bar::show(
                     ui,
                     PlayerBarProps {
+                        bar_rect,
                         current: self.player.current(),
                         playing: self.player.playing(),
                         loading: self.player.loading(),
@@ -802,7 +860,6 @@ impl eframe::App for App {
                         position: self.player.position(),
                         duration: self.player.duration(),
                         volume: self.player.volume(),
-                        autoplay: self.player.autoplay(),
                         shuffle: self.player.shuffle(),
                         repeat: self.player.repeat(),
                         liked: current_liked,
@@ -821,7 +878,7 @@ impl eframe::App for App {
             .frame(
                 egui::Frame::new()
                     .fill(SIDE)
-                    .stroke(border_stroke())
+                    .stroke(hairline_stroke())
                     .inner_margin(egui::Margin::same(10)),
             )
             .show(ctx, |ui| {
@@ -844,9 +901,6 @@ impl eframe::App for App {
                 SidebarAction::Navigate(nav) => {
                     self.nav = nav;
                     self.pages.clear();
-                    if nav == Nav::Search {
-                        self.focus_search = true;
-                    }
                     if nav == Nav::Explore && self.explore.ticket == 0 {
                         self.load_explore(ctx);
                     }
@@ -877,7 +931,7 @@ impl eframe::App for App {
                 .frame(
                     egui::Frame::new()
                         .fill(SIDE)
-                        .stroke(border_stroke())
+                        .stroke(hairline_stroke())
                         .inner_margin(egui::Margin::same(14)),
                 )
                 .show(ctx, |ui| {
@@ -894,6 +948,7 @@ impl eframe::App for App {
                             lyrics: details.and_then(|d| d.lyrics.as_ref()),
                             details_loading: loading_details,
                             liked: current_liked,
+                            autoplay: self.player.autoplay(),
                             locale,
                         },
                     )
@@ -915,22 +970,59 @@ impl eframe::App for App {
                         self.nav = Nav::Queue;
                         self.pages.clear();
                     }
+                    RightPanelAction::SetAutoplay(on) => self.player.set_autoplay(on),
                 }
             }
         }
 
+        // Transparent central area so the ambient gradient backdrop shows seamlessly.
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(theme::BG)
+                    .fill(Color32::TRANSPARENT)
                     .inner_margin(egui::Margin {
                         left: 24,
                         right: 24,
-                        top: 16,
+                        top: 8,
                         bottom: 0,
                     }),
             )
             .show(ctx, |ui| {
+                // Persistent global top bar (Back, Refresh, Search pill, Account)
+                let top_action = ui
+                    .allocate_ui(egui::vec2(ui.available_width(), TOP_BAR_HEIGHT), |ui| {
+                        panels::top_bar::show(
+                            ui,
+                            TopBarProps {
+                                can_go_back: !self.pages.is_empty(),
+                                query: &mut self.query,
+                                focus_search: &mut self.focus_search,
+                                signed_in: self.api.signed_in(),
+                                account: self.account.as_ref(),
+                                locale,
+                            },
+                        )
+                    })
+                    .inner;
+                if let Some(act) = top_action {
+                    match act {
+                        TopBarAction::Back => {
+                            self.pages.pop();
+                        }
+                        TopBarAction::Refresh => self.refresh_active_page(ctx),
+                        TopBarAction::SubmitSearch => self.run_search(ctx),
+                        TopBarAction::OpenSignIn => {
+                            self.sign_in_open = true;
+                            self.sign_in_err = None;
+                        }
+                        TopBarAction::OpenSettings => {
+                            self.nav = Nav::Settings;
+                            self.pages.clear();
+                        }
+                    }
+                }
+                ui.add_space(6.0);
+
                 if let Some(err) = self.player.audio_error() {
                     let msg = format!(
                         "{}: {}",
@@ -961,19 +1053,6 @@ impl eframe::App for App {
                     }
                 }
                 if !self.pages.is_empty() {
-                    if icon_button(
-                        ui,
-                        regular::ARROW_LEFT,
-                        tr(locale, Text::BackTip),
-                        18.0,
-                        theme::TEXT,
-                        false,
-                    )
-                    .clicked()
-                    {
-                        self.pages.pop();
-                        return;
-                    }
                     let page = self.pages.last().unwrap();
                     let err_txt = page.error.as_ref().map(|e| tr_api_error(locale, e));
                     let action = list_page(
@@ -997,12 +1076,10 @@ impl eframe::App for App {
                         let action = pages::feed::show(
                             ui,
                             FeedProps {
-                                title: tr(locale, Text::HomeTitle),
+                                id: "home_feed",
                                 feed: &self.home.feed,
                                 loading: self.home.loading,
                                 error: err_txt.as_deref(),
-                                signed_in: self.api.signed_in(),
-                                show_sign_in_banner: true,
                                 current_video_id: self
                                     .player
                                     .current()
@@ -1022,12 +1099,10 @@ impl eframe::App for App {
                         let action = pages::feed::show(
                             ui,
                             FeedProps {
-                                title: tr(locale, Text::ExploreTitle),
+                                id: "explore_feed",
                                 feed: &self.explore.feed,
                                 loading: self.explore.loading,
                                 error: err_txt.as_deref(),
-                                signed_in: self.api.signed_in(),
-                                show_sign_in_banner: false,
                                 current_video_id: self
                                     .player
                                     .current()
@@ -1043,9 +1118,7 @@ impl eframe::App for App {
                         let err_txt = self.search.error.as_ref().map(|e| tr_api_error(locale, e));
                         let out = pages::search::show(
                             ui,
-                            &mut self.query,
                             &mut self.filter,
-                            &mut self.focus_search,
                             self.search.ticket != 0,
                             &self.search.title,
                             &self.search.items,
@@ -1054,7 +1127,7 @@ impl eframe::App for App {
                             self.player.current().map(|c| c.video_id.as_str()),
                             locale,
                         );
-                        if out.submit {
+                        if out.filter_changed {
                             self.run_search(ctx);
                         }
                         self.apply_list_action(ctx, ListRef::Search, out.action);
@@ -1090,12 +1163,14 @@ impl eframe::App for App {
                             ui,
                             self.player.queue().items(),
                             self.player.queue().current_index(),
+                            self.player.autoplay(),
                             locale,
                         );
                         match action {
                             Some(QueueAction::Clear) => self.player.clear(),
                             Some(QueueAction::Jump(i)) => self.player.jump(i),
                             Some(QueueAction::Remove(i)) => self.player.remove(i),
+                            Some(QueueAction::SetAutoplay(on)) => self.player.set_autoplay(on),
                             None => {}
                         }
                     }

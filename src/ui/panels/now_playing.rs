@@ -5,7 +5,10 @@ use egui_phosphor::{fill, regular};
 
 use crate::api::{ArtistInfo, Item, Lyrics};
 use crate::i18n::{Locale, Text, tr};
-use crate::ui::theme::{ACCENT, ACTIVE, CARD, DIM, HOVER, MUTED, SURFACE, TEXT, border_stroke};
+use crate::ui::theme::{
+    ACCENT, ACTIVE, CARD, DIM, HOVER, MUTED, SURFACE, TEXT, bold_text, hairline_stroke,
+    semibold_text,
+};
 use crate::ui::widgets::{banner_image, card_frame, icon_button, pill_button, thumb};
 
 /// Active tab inside the right panel.
@@ -28,6 +31,7 @@ pub struct NowPlayingProps<'a> {
     pub lyrics: Option<&'a Lyrics>,
     pub details_loading: bool,
     pub liked: bool,
+    pub autoplay: bool,
     pub locale: Locale,
 }
 
@@ -37,6 +41,7 @@ pub enum RightPanelAction {
     JumpQueue(usize),
     RemoveQueue(usize),
     OpenQueuePage,
+    SetAutoplay(bool),
 }
 
 pub fn show(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<RightPanelAction> {
@@ -52,7 +57,7 @@ pub fn show(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<RightPanelAction>
         } else {
             tr(locale, Text::PanelNowPlaying)
         };
-        ui.add(egui::Label::new(RichText::new(header).strong().size(14.5)).truncate());
+        ui.add(egui::Label::new(semibold_text(header, 14.0, TEXT)).truncate());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if icon_button(
                 ui,
@@ -80,7 +85,9 @@ pub fn show(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<RightPanelAction>
 
     match *props.tab {
         RightTab::NowPlaying => show_now_playing_tab(ui, props),
-        RightTab::UpNext => show_up_next_tab(ui, props.queue, props.current_index, locale),
+        RightTab::UpNext => {
+            show_up_next_tab(ui, props.queue, props.current_index, props.autoplay, locale)
+        }
         RightTab::Lyrics => show_lyrics_tab(ui, props.lyrics, props.details_loading, locale),
     }
 }
@@ -93,7 +100,7 @@ fn segmented_tabs(ui: &mut Ui, active: &mut RightTab, locale: Locale) {
     ];
     egui::Frame::new()
         .fill(CARD)
-        .stroke(border_stroke())
+        .stroke(hairline_stroke())
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::same(3))
         .show(ui, |ui| {
@@ -144,9 +151,7 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_max_width((ui.available_width() - 42.0).max(80.0));
-                    ui.add(
-                        egui::Label::new(RichText::new(&cur.title).size(18.0).strong()).truncate(),
-                    );
+                    ui.add(egui::Label::new(bold_text(&cur.title, 17.5, TEXT)).truncate());
                     ui.add(
                         egui::Label::new(RichText::new(&cur.artists).size(13.5).color(DIM))
                             .truncate(),
@@ -313,13 +318,30 @@ fn show_up_next_tab(
     ui: &mut Ui,
     queue: &[Item],
     current_index: Option<usize>,
+    autoplay: bool,
     locale: Locale,
 ) -> Option<RightPanelAction> {
+    let mut action = None;
+    ui.horizontal(|ui| {
+        let mut auto = autoplay;
+        if ui
+            .checkbox(
+                &mut auto,
+                RichText::new(tr(locale, Text::Autoplay))
+                    .color(DIM)
+                    .size(12.5),
+            )
+            .on_hover_text(tr(locale, Text::AutoplayTip))
+            .changed()
+        {
+            action = Some(RightPanelAction::SetAutoplay(auto));
+        }
+    });
+    ui.add_space(6.0);
     if queue.is_empty() {
         ui.label(RichText::new(tr(locale, Text::QueueEmpty)).color(DIM));
-        return None;
+        return action;
     }
-    let mut action = None;
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
