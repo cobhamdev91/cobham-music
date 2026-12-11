@@ -39,7 +39,7 @@ impl Item {
 }
 
 /// Artist details shown in the Now Playing panel's "About the artist" card.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ArtistInfo {
     pub name: String,
     pub banner: String,
@@ -49,7 +49,7 @@ pub struct ArtistInfo {
 }
 
 /// Song lyrics fetched from YouTube Music's lyrics tab.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Lyrics {
     pub text: String,
     pub source: String,
@@ -63,7 +63,7 @@ pub struct TrackExtras {
 }
 
 /// Filter chip shown at the top of the Home feed (e.g. Relax, Focus, Workout).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MoodChip {
     pub title: String,
     pub params: String,
@@ -71,14 +71,14 @@ pub struct MoodChip {
 }
 
 /// Visual presentation of a Home / Explore shelf.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ShelfStyle {
     Songs,
     Cards,
 }
 
 /// One titled section on Home or Explore (Quick picks, New & Now, Trending…).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shelf {
     pub title: String,
     pub style: ShelfStyle,
@@ -86,14 +86,14 @@ pub struct Shelf {
 }
 
 /// Parsed Home or Explore feed.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Feed {
     pub chips: Vec<MoodChip>,
     pub shelves: Vec<Shelf>,
 }
 
 /// Signed-in YouTube Music account profile.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AccountInfo {
     pub name: String,
     pub handle: String,

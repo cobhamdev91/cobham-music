@@ -2,19 +2,24 @@
 
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::api::Lyrics;
 
+fn serialize_duration_secs<S: serde::Serializer>(d: &Duration, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_f64(d.as_secs_f64())
+}
+
 /// One timestamped lyric line.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SyncedLine {
+    #[serde(rename = "time_secs", serialize_with = "serialize_duration_secs")]
     pub time: Duration,
     pub text: String,
 }
 
 /// Lyrics attached to a track: either time-synced lines or plain static text.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct LyricsData {
     pub lines: Vec<SyncedLine>,
     pub plain: String,

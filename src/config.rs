@@ -48,7 +48,18 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Returns the configuration file path.
+    ///
+    /// When launched by Cobham Hub (`COBHAM_DATA_DIR` set), stores config
+    /// inside the Hub-managed isolated data directory; otherwise falls back to
+    /// the standard OS config directory.
     pub fn path() -> PathBuf {
+        if let Ok(dir) = std::env::var("COBHAM_DATA_DIR") {
+            let trimmed = dir.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("config.json");
+            }
+        }
         directories::ProjectDirs::from("", "", "cobham-music")
             .map(|d| d.config_dir().join("config.json"))
             .unwrap_or_else(|| PathBuf::from("cobham-music.json"))

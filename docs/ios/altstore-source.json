@@ -1,0 +1,38 @@
+{
+  "name": "Cobham Music iOS Source",
+  "identifier": "com.cobham.music.source",
+  "subtitle": "Native SwiftUI + Rust YouTube Music client for personal sideloading",
+  "description": "Official AltStore / SideStore source for Cobham Music on iOS. Zero telemetry, synced lyrics, offline downloads, and background audio.",
+  "iconURL": "https://raw.githubusercontent.com/cobhamdev91/cobham-music/main/build/appicon.png",
+  "website": "https://github.com/cobhamdev91/cobham-music",
+  "tintColor": "#FF4260",
+  "apps": [
+    {
+      "name": "Cobham Music",
+      "bundleIdentifier": "com.cobham.music",
+      "developerName": "Cobham",
+      "subtitle": "Lightweight YouTube Music client with synced lyrics & offline downloads",
+      "localizedDescription": "Native SwiftUI + Rust YouTube Music client featuring background playback, Lock Screen / Dynamic Island controls, time-synced LRCLIB lyrics with tap-to-seek, selectable AAC audio quality, and local offline downloads. Zero telemetry and zero tracking.",
+      "iconURL": "https://raw.githubusercontent.com/cobhamdev91/cobham-music/main/build/appicon.png",
+      "tintColor": "#FF4260",
+      "category": "entertainment",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "date": "2026-12-11",
+          "localizedDescription": "Initial iOS release powered by shared Rust core (cobham-ios-ffi), pure-Rust InnerTube stream resolution, synced lyrics, offline downloads, and background audio.",
+          "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/v0.1.0/CobhamMusic-iOS.ipa",
+          "size": 12000000,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSPrivacyTracking": "Cobham Music never tracks you and collects zero analytics or telemetry."
+        }
+      }
+    }
+  ],
+  "news": []
+}

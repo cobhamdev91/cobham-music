@@ -1,2 +1,9 @@
 /target
 /cobham-music
+/ios/*.xcodeproj
+/ios/Libs
+/ios/build
+/ios/Payload
+/*.ipa
+/*.ipa.sha256
+/*.tar.zst

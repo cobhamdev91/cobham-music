@@ -2,21 +2,16 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod api;
 mod audio;
 mod auth;
 mod config;
-mod decode;
-mod downloads;
-mod eq;
-mod error;
-mod i18n;
-mod lyrics;
 mod mpris;
 mod player;
-mod queue;
-mod stream;
 mod ui;
+
+pub use cobham_music::{
+    api, decode, downloads, eq, error, i18n, innertube_stream, lyrics, queue, stream,
+};
 
 fn main() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();

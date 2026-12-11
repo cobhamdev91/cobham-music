@@ -1,0 +1,4 @@
+module CobhamFFI {
+    header "cobham_ffi.h"
+    export *
+}

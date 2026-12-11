@@ -21,7 +21,12 @@ A lightweight native YouTube Music desktop client written in Rust from scratch (
 - `src/api/`: InnerTube client (`mod.rs`: home, explore, search, browse, radio, synced+fallback lyrics, artist, playlists, account, like) and JSON parsers (`parse.rs`).
 - `src/queue.rs`: pure queue rules, repeat modes (`Off`, `All`, `One`), deterministic shuffle + history.
 - `src/player.rs`: playback controller depending on `AudioOutput`, `TrackLoader`, and `RadioSource` traits.
-- `src/stream.rs`: validated `yt-dlp` resolver with selectable `AudioQuality` (`High`, `Medium`, `Low`) and ranged audio downloader.
+- `src/stream.rs`: validated `yt-dlp` resolver with selectable `AudioQuality` (`High`, `Medium`, `Low`), ranged downloader, and automatic fallback to `innertube_stream` when `yt-dlp` is absent.
+- `src/innertube_stream.rs`: pure-Rust HTTPS YouTube InnerTube `IOS` client player resolver returning direct AAC/MP4 stream URLs without `yt-dlp` (primary stream engine for iOS, fallback on desktop).
+- `src/lib.rs`: shared core library (`default-features = false` compiles cleanly with zero desktop/GUI crates).
+- `crates/cobham-ios-ffi/`: C-ABI JSON `staticlib` bridging the shared Rust core into SwiftUI (`ios/CobhamMusic/`).
+- `cobham-app.json`, `build/appicon.png`, `docs/cobham-hub/`, `.github/workflows/release-hub.yml`: Cobham Hub desktop packaging, `yt-dlp` sidecar declaration, `$COBHAM_DATA_DIR` support, and automated catalog publishing.
+- `ios/`, `PRIVACY.md`, `TERMS.md`, `docs/ios/altstore-source.json`, `.github/workflows/build-ios.yml`: SwiftUI iOS client (`AVAudioSession` background playback, `MPNowPlayingInfoCenter`, synced lyrics, offline downloads), Apple Privacy Manifest (`PrivacyInfo.xcprivacy`), and AltStore/SideStore CI packaging.
 - `src/downloads.rs`: local offline `.m4a` store + `index.json` manifest with video-ID path-traversal validation; consulted before network streaming.
 - `src/decode.rs`: `symphonia` AAC/DASH decoder implementing `rodio::Source`.
 - `src/eq.rs`: real-time 6-band RBJ biquad equalizer (`EqSource<S>`) with atomic generation live updates, presets, soft limiter and response-curve evaluator.

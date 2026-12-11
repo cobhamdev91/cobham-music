@@ -1,0 +1,26 @@
+[
+  {
+    "file": "screenshots/01-now-playing.png",
+    "caption": {
+      "vi": "Giao diện chính với bảng Đang phát, lời bài hát đồng bộ và giới thiệu nghệ sĩ",
+      "en": "Main library with Spotify-style Now Playing panel, synced lyrics preview and artist card"
+    },
+    "platform": "linux-amd64"
+  },
+  {
+    "file": "screenshots/02-fullscreen-lyrics.png",
+    "caption": {
+      "vi": "Chế độ Now Playing toàn cửa sổ với nền chuyển màu theo ảnh bìa và lời bài hát chạy đồng bộ",
+      "en": "Immersive fullscreen Now Playing stage with dual-tone cover backdrop and synced lyrics"
+    },
+    "platform": "linux-amd64"
+  },
+  {
+    "file": "screenshots/03-equalizer.png",
+    "caption": {
+      "vi": "Bộ chỉnh âm 6 băng tần thời gian thực với đồ thị đáp tuyến tần số và 8 preset",
+      "en": "Real-time 6-band parametric equalizer with frequency-response graph and 8 presets"
+    },
+    "platform": "linux-amd64"
+  }
+]

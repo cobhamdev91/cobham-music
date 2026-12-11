@@ -65,6 +65,9 @@ impl Queue {
     pub fn len(&self) -> usize {
         self.items.len()
     }
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
 
     pub fn current_index(&self) -> Option<usize> {
         self.current

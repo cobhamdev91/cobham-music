@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "cobham-music",
+  "name": "Cobham Music",
+  "summary": {
+    "vi": "Ứng dụng nghe nhạc YouTube Music thuần Rust siêu nhẹ, có lời đồng bộ, EQ 6 băng tần và tải nghe ngoại tuyến",
+    "en": "Lightweight native Rust YouTube Music desktop client with synced lyrics, 6-band EQ, MPRIS2 and offline downloads"
+  },
+  "version": "0.1.0",
+  "category": "media",
+  "tags": [
+    "music",
+    "youtube-music",
+    "audio",
+    "lyrics",
+    "equalizer",
+    "rust"
+  ],
+  "wm_class": "cobham-music",
+  "icon": "build/appicon.png",
+  "media_dir": "docs/cobham-hub",
+  "links": {
+    "homepage": "https://github.com/cobhamdev91/cobham-releases",
+    "issues": "https://github.com/cobhamdev91/cobham-releases/issues"
+  },
+  "entrypoints": {
+    "linux-amd64": "cobham-music",
+    "windows-amd64": "cobham-music.exe",
+    "darwin-arm64": "cobham-music",
+    "darwin-amd64": "cobham-music"
+  },
+  "sidecars": [
+    "yt-dlp"
+  ]
+}

@@ -1,0 +1,69 @@
+name: Build iOS IPA (Unsigned for AltStore / SideStore)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    name: Build CobhamMusic.ipa (arm64)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build Rust core staticlib for aarch64-apple-ios
+        run: |
+          cargo build --release --target aarch64-apple-ios -p cobham-ios-ffi
+          mkdir -p ios/Libs
+          cp target/aarch64-apple-ios/release/libcobham_ios_ffi.a ios/Libs/
+
+      - name: Generate Xcode project and build unsigned .ipa
+        run: |
+          cd ios
+          xcodegen generate
+          xcodebuild \
+            -project CobhamMusic.xcodeproj \
+            -scheme CobhamMusic \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            BUILD_DIR="$PWD/build" \
+            build
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/CobhamMusic.app Payload/
+          zip -r ../CobhamMusic-iOS.ipa Payload
+          shasum -a 256 ../CobhamMusic-iOS.ipa > ../CobhamMusic-iOS.ipa.sha256
+
+      - name: Upload unsigned IPA workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CobhamMusic-iOS-ipa
+          path: |
+            CobhamMusic-iOS.ipa
+            CobhamMusic-iOS.ipa.sha256
+
+      - name: Attach IPA to GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "Cobham Music ${GITHUB_REF_NAME}" \
+            --notes "Unsigned iOS IPA for personal sideloading via AltStore / SideStore." \
+            CobhamMusic-iOS.ipa CobhamMusic-iOS.ipa.sha256 \
+            || gh release upload "${GITHUB_REF_NAME}" --clobber CobhamMusic-iOS.ipa CobhamMusic-iOS.ipa.sha256

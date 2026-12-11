@@ -1,0 +1,270 @@
+name: Release Desktop to Cobham Hub
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Target Cobham Hub catalog channel (stable | beta)"
+        required: false
+        default: "stable"
+        type: choice
+        options:
+          - stable
+          - beta
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_REPO: cobhamdev91/cobham-releases
+
+jobs:
+  prepare:
+    name: Validate Manifest & Run Rust Checks
+    runs-on: ubuntu-24.04
+    outputs:
+      app_id: ${{ steps.meta.outputs.app_id }}
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux audio headers
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Format, Clippy & Unit Tests
+        run: |
+          cargo fmt --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Inspect cobham-app.json
+        id: meta
+        env:
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+
+          m = json.loads(Path("cobham-app.json").read_text(encoding="utf-8"))
+          app_id = m["id"]
+          version = m["version"]
+          if os.environ.get("GITHUB_REF_TYPE") == "tag":
+              tag = os.environ.get("GITHUB_REF_NAME", "")
+              if tag.startswith("v") and tag[1:] != version:
+                  raise SystemExit(f"Tag {tag} does not match cobham-app.json version {version}")
+          channel = (os.environ.get("INPUT_CHANNEL") or "").strip()
+          if not channel:
+              channel = "beta" if "-" in version else "stable"
+          release_tag = f"{app_id}-v{version}"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"app_id={app_id}\n")
+              fh.write(f"version={version}\n")
+              fh.write(f"channel={channel}\n")
+              fh.write(f"release_tag={release_tag}\n")
+          PY
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bin: cobham-music
+          - platform: windows-amd64
+            os: windows-2022
+            target: x86_64-pc-windows-msvc
+            bin: cobham-music.exe
+          - platform: darwin-arm64
+            os: macos-14
+            target: aarch64-apple-darwin
+            bin: cobham-music
+          - platform: darwin-amd64
+            os: macos-14
+            target: x86_64-apple-darwin
+            bin: cobham-music
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev zstd
+
+      - name: Install macOS zstd
+        if: runner.os == 'macOS'
+        run: brew install zstd
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }} --bin cobham-music
+
+      - name: Package .tar.zst bundle
+        shell: bash
+        env:
+          APP_ID: ${{ needs.prepare.outputs.app_id }}
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          TARGET: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin }}
+        run: |
+          set -euo pipefail
+          STAGE="stage-${PLATFORM}"
+          mkdir -p "${STAGE}/build"
+          cp "target/${TARGET}/release/${BIN_NAME}" "${STAGE}/${BIN_NAME}"
+          cp cobham-app.json "${STAGE}/cobham-app.json"
+          cp build/appicon.png "${STAGE}/build/appicon.png"
+          ARCHIVE="${APP_ID}-${APP_VERSION}-${PLATFORM}.tar.zst"
+          tar -C "${STAGE}" -cf - . | zstd -19 -o "${ARCHIVE}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.platform }}
+          path: "${{ needs.prepare.outputs.app_id }}-${{ needs.prepare.outputs.version }}-${{ matrix.platform }}.tar.zst"
+
+  publish:
+    name: Publish to cobham-releases & Dispatch Hub Catalog
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Prepare media, SHA256SUMS and catalog-update payload
+        env:
+          APP_ID: ${{ needs.prepare.outputs.app_id }}
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          RELEASE_REPO: ${{ env.RELEASE_REPO }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum *.tar.zst > SHA256SUMS
+          mkdir -p media
+          python3 - <<'PY'
+          import datetime, hashlib, json, os, shutil
+          from pathlib import Path
+
+          repo_root = Path("..").resolve()
+          app_id = os.environ["APP_ID"]
+          version = os.environ["APP_VERSION"]
+          channel = os.environ["CHANNEL"]
+          release_tag = os.environ["RELEASE_TAG"]
+          release_repo = os.environ["RELEASE_REPO"]
+          manifest = json.loads((repo_root / "cobham-app.json").read_text(encoding="utf-8"))
+          media_dir = Path("media")
+
+          def asset_url(name: str) -> str:
+              return f"https://github.com/{release_repo}/releases/download/{release_tag}/{name}"
+
+          # Icon
+          icon_src = repo_root / "build/appicon.png"
+          if icon_src.is_file():
+              icon_name = f"{app_id}-icon.png"
+              shutil.copy2(icon_src, media_dir / icon_name)
+              manifest["icon_url"] = asset_url(icon_name)
+
+          # Descriptions
+          hub_docs = repo_root / "docs/cobham-hub"
+          desc = {}
+          for lang in ("vi", "en"):
+              p = hub_docs / f"description.{lang}.md"
+              if p.is_file():
+                  desc[lang] = p.read_text(encoding="utf-8").strip()
+          if desc:
+              manifest["description"] = desc
+
+          # Screenshots
+          shots_meta = json.loads((hub_docs / "screenshots.json").read_text(encoding="utf-8")) if (hub_docs / "screenshots.json").is_file() else []
+          staged_shots = []
+          for idx, entry in enumerate(shots_meta, start=1):
+              src = hub_docs / entry["file"]
+              if src.is_file():
+                  name = f"{app_id}-shot-{idx:02d}-{src.stem}{src.suffix.lower()}"
+                  shutil.copy2(src, media_dir / name)
+                  item = {"url": asset_url(name)}
+                  if "caption" in entry:
+                      item["caption"] = entry["caption"]
+                  if "platform" in entry:
+                      item["platform"] = entry["platform"]
+                  staged_shots.append(item)
+          if staged_shots:
+              manifest["screenshot_items"] = staged_shots
+              manifest["screenshots"] = [s["url"] for s in staged_shots]
+
+          # Platform archives
+          prefix = f"{app_id}-{version}-"
+          suffix = ".tar.zst"
+          artifacts = {}
+          for path in sorted(Path(".").glob(f"{prefix}*{suffix}")):
+              plat = path.name[len(prefix):-len(suffix)]
+              artifacts[plat] = {
+                  "url": asset_url(path.name),
+                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                  "size_bytes": path.stat().st_size,
+                  "archive_type": "tar.zst",
+              }
+
+          release_doc = {
+              "manifest": manifest,
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "release_notes": {
+                  "vi": f"Phát hành Cobham Music v{version}.",
+                  "en": f"Release Cobham Music v{version}.",
+              },
+              "artifacts": artifacts,
+          }
+          payload = {
+              "event_type": "catalog-update",
+              "client_payload": {
+                  "kind": "app",
+                  "app_id": app_id,
+                  "channel": channel,
+                  "release": release_doc,
+              },
+          }
+          Path("/tmp/catalog-dispatch.json").write_text(json.dumps(payload), encoding="utf-8")
+          PY
+
+      - name: Upload release assets & trigger Cobham Hub catalog rebuild
+        env:
+          GH_TOKEN: ${{ secrets.COBHAM_RELEASE_PAT }}
+          RELEASE_REPO: ${{ env.RELEASE_REPO }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          APP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "COBHAM_RELEASE_PAT secret is required to publish to ${RELEASE_REPO}" >&2
+            exit 1
+          fi
+          gh release create "${RELEASE_TAG}" \
+            --repo "${RELEASE_REPO}" \
+            --title "Cobham Music v${APP_VERSION}" \
+            --notes "Cobham Music desktop release v${APP_VERSION} for Cobham Hub." \
+            dist/*.tar.zst dist/SHA256SUMS dist/media/* \
+            || gh release upload "${RELEASE_TAG}" --repo "${RELEASE_REPO}" --clobber dist/*.tar.zst dist/SHA256SUMS dist/media/*
+          gh api --method POST "repos/${RELEASE_REPO}/dispatches" --input /tmp/catalog-dispatch.json

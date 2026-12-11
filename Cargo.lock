@@ -550,6 +550,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cobham-ios-ffi"
+version = "0.1.0"
+dependencies = [
+ "cobham-music",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cobham-music"
 version = "0.1.0"
 dependencies = [

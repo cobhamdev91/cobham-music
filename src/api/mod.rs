@@ -48,13 +48,14 @@ impl Filter {
 }
 
 /// A page opened from a result: album, artist or playlist.
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct Page {
     pub title: String,
     pub items: Vec<Item>,
 }
 
 /// Track context loaded for the Now Playing views (right panel & fullscreen).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct TrackDetails {
     pub artist: Option<ArtistInfo>,
     pub lyrics: Option<LyricsData>,

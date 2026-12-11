@@ -33,7 +33,15 @@ impl Default for DownloadStore {
 }
 
 impl DownloadStore {
+    /// Returns the offline downloads folder, honoring `COBHAM_DATA_DIR` when
+    /// launched from Cobham Hub.
     pub fn default_dir() -> PathBuf {
+        if let Ok(dir) = std::env::var("COBHAM_DATA_DIR") {
+            let trimmed = dir.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("downloads");
+            }
+        }
         directories::ProjectDirs::from("", "", "cobham-music")
             .map(|d| d.data_local_dir().join("downloads"))
             .unwrap_or_else(|| PathBuf::from("cobham-music-downloads"))

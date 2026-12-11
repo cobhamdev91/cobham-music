@@ -5,11 +5,16 @@
 //! without restarting the playing track.
 
 use std::f64::consts::PI;
+#[cfg(feature = "desktop")]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(feature = "desktop")]
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "desktop")]
 use std::time::Duration;
 
+#[cfg(feature = "desktop")]
 use rodio::Source;
+#[cfg(feature = "desktop")]
 use rodio::source::SeekError;
 use serde::{Deserialize, Serialize};
 
@@ -134,16 +139,19 @@ impl EqSettings {
 }
 
 /// Shared handle used to push live EQ updates from the UI to the audio thread.
+#[cfg(feature = "desktop")]
 #[derive(Clone)]
 pub struct EqHandle {
     shared: Arc<EqShared>,
 }
 
+#[cfg(feature = "desktop")]
 struct EqShared {
     generation: AtomicU64,
     settings: Mutex<EqSettings>,
 }
 
+#[cfg(feature = "desktop")]
 impl EqHandle {
     pub fn new(settings: EqSettings) -> Self {
         Self {
@@ -296,12 +304,14 @@ fn build_coeffs(bands: &[f32; BAND_COUNT], sample_rate: f64) -> [Coeffs; BAND_CO
     ]
 }
 
+#[cfg(feature = "desktop")]
 #[derive(Clone, Copy, Default)]
 struct DelayState {
     z1: f64,
     z2: f64,
 }
 
+#[cfg(feature = "desktop")]
 impl DelayState {
     #[inline]
     fn process(&mut self, x: f64, c: &Coeffs) -> f64 {
@@ -313,6 +323,7 @@ impl DelayState {
 }
 
 /// Transparent up to ±0.85, then smoothly limits toward ±1.0 to avoid harsh clipping.
+#[cfg(feature = "desktop")]
 #[inline]
 fn soft_limit(x: f64) -> f32 {
     const KNEE: f64 = 0.85;
@@ -327,6 +338,7 @@ fn soft_limit(x: f64) -> f32 {
 }
 
 /// `rodio::Source` wrapper applying the live 6-band biquad EQ.
+#[cfg(feature = "desktop")]
 pub struct EqSource<S> {
     inner: S,
     handle: EqHandle,
@@ -340,6 +352,7 @@ pub struct EqSource<S> {
     check_countdown: u32,
 }
 
+#[cfg(feature = "desktop")]
 impl<S: Source<Item = f32>> EqSource<S> {
     pub fn new(inner: S, handle: EqHandle) -> Self {
         let channels = inner.channels().max(1) as usize;
@@ -376,6 +389,7 @@ impl<S: Source<Item = f32>> EqSource<S> {
     }
 }
 
+#[cfg(feature = "desktop")]
 impl<S: Source<Item = f32>> Iterator for EqSource<S> {
     type Item = f32;
 
@@ -396,6 +410,7 @@ impl<S: Source<Item = f32>> Iterator for EqSource<S> {
     }
 }
 
+#[cfg(feature = "desktop")]
 impl<S: Source<Item = f32>> Source for EqSource<S> {
     fn current_frame_len(&self) -> Option<usize> {
         self.inner.current_frame_len()
@@ -423,7 +438,7 @@ impl<S: Source<Item = f32>> Source for EqSource<S> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
 

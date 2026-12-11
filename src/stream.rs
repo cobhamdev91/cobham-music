@@ -171,7 +171,22 @@ pub fn fetch(
 ) -> Result<Track, StreamError> {
     let mut last_err = None;
     for attempt in 1..=3 {
-        let info = resolve(video_id, extra_args, quality)?;
+        let info = match resolve(video_id, extra_args, quality) {
+            Ok(i) => i,
+            Err(StreamError::YtdlpNotFound) => {
+                // Automatic pure-Rust fallback when yt-dlp is unavailable.
+                let s = crate::innertube_stream::resolve_ios_stream(http, video_id, quality)?;
+                let mut headers = HashMap::new();
+                headers.insert("User-Agent".to_owned(), s.user_agent);
+                Info {
+                    url: s.url,
+                    duration: s.duration_secs,
+                    http_headers: headers,
+                    filesize: s.content_length,
+                }
+            }
+            Err(e) => return Err(e),
+        };
         match download(http, &info) {
             Ok(bytes) => {
                 return Ok(Track {
@@ -220,7 +235,7 @@ mod tests {
 }
 
 /// Network tests: `cargo test -- --ignored`.
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod live_tests {
     use rodio::Source;
 
