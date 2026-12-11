@@ -1,21 +1,58 @@
-//! Ambient background gradient tinted from the playing track's album cover.
+//! Ambient background gradients tinted from the playing track's album cover.
 
 use egui::epaint::{Mesh, Vertex};
 use egui::{Color32, Painter, Rect, pos2};
 
 use super::theme::{BG, DEFAULT_AMBIENT};
 
-/// Computes a muted, dark backdrop tint from encoded cover-art bytes.
-pub fn extract_tint_from_bytes(bytes: &[u8]) -> Option<Color32> {
-    let img = image::load_from_memory(bytes).ok()?;
-    let small = img.thumbnail(24, 24).to_rgb8();
-    Some(pick_ambient_color(
-        small.pixels().map(|p| (p[0], p[1], p[2])),
-    ))
+/// Two-tone palette derived from a track's album cover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AmbientPalette {
+    /// Subtle dark wash used behind Home/Search and the player bar.
+    pub primary: Color32,
+    /// Secondary contrasting hue from the opposite corner of the cover art.
+    pub secondary: Color32,
+    /// Slightly richer tint used for the immersive stage and Lyrics preview card.
+    pub card_tint: Color32,
 }
 
-/// Selects a tasteful darkened color from an iterator of RGB samples.
-pub fn pick_ambient_color(pixels: impl IntoIterator<Item = (u8, u8, u8)>) -> Color32 {
+impl Default for AmbientPalette {
+    fn default() -> Self {
+        Self {
+            primary: DEFAULT_AMBIENT,
+            secondary: Color32::from_rgb(0x18, 0x1a, 0x24),
+            card_tint: Color32::from_rgb(0x2c, 0x28, 0x32),
+        }
+    }
+}
+
+/// Computes a dual-tone palette from encoded cover-art bytes.
+pub fn extract_palette_from_bytes(bytes: &[u8]) -> Option<AmbientPalette> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let small = img.thumbnail(24, 24).to_rgb8();
+    let (w, h) = small.dimensions();
+    let mut upper = Vec::with_capacity((w * h / 2) as usize);
+    let mut lower = Vec::with_capacity((w * h / 2) as usize);
+    for (x, y, p) in small.enumerate_pixels() {
+        let rgb = (p[0], p[1], p[2]);
+        // Split diagonally so two-tone album covers keep both dominant regions.
+        if x + y < (w + h) / 2 {
+            upper.push(rgb);
+        } else {
+            lower.push(rgb);
+        }
+    }
+    let primary = pick_color_at_peak(upper.iter().chain(lower.iter()).copied(), 0.26);
+    let secondary = pick_color_at_peak(lower.iter().copied(), 0.34);
+    let card_tint = pick_color_at_peak(upper.iter().copied(), 0.38);
+    Some(AmbientPalette {
+        primary,
+        secondary,
+        card_tint,
+    })
+}
+
+fn pick_color_at_peak(pixels: impl IntoIterator<Item = (u8, u8, u8)>, target_peak: f64) -> Color32 {
     let mut sum_r = 0.0_f64;
     let mut sum_g = 0.0_f64;
     let mut sum_b = 0.0_f64;
@@ -33,9 +70,8 @@ pub fn pick_ambient_color(pixels: impl IntoIterator<Item = (u8, u8, u8)>) -> Col
         } else {
             0.0
         };
-        // Favor moderately bright, colorful pixels; down-weight near-black/near-white.
         let lum_weight = 1.0 - (2.0 * lum - 1.0).abs().powf(1.5);
-        let w = (0.12 + sat * sat * 2.5) * (0.15 + lum_weight);
+        let w = (0.12 + sat * sat * 2.8) * (0.15 + lum_weight);
         sum_r += rf * w;
         sum_g += gf * w;
         sum_b += bf * w;
@@ -50,12 +86,12 @@ pub fn pick_ambient_color(pixels: impl IntoIterator<Item = (u8, u8, u8)>) -> Col
     let mut g = sum_g / weight_total;
     let mut b = sum_b / weight_total;
 
-    // Normalize brightness into a calm dark-mode wash (~24% peak brightness).
     let peak = r.max(g).max(b).max(0.01);
-    let scale = 0.26 / peak;
-    r = (r * scale).clamp(0.05, 0.30);
-    g = (g * scale).clamp(0.05, 0.30);
-    b = (b * scale).clamp(0.06, 0.34);
+    let scale = target_peak / peak;
+    let hi = (target_peak + 0.06).min(0.46);
+    r = (r * scale).clamp(0.05, hi);
+    g = (g * scale).clamp(0.05, hi);
+    b = (b * scale).clamp(0.06, hi + 0.04);
 
     Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
 }
@@ -77,18 +113,60 @@ pub fn paint_backdrop(painter: &Painter, rect: Rect, tint: Color32) {
         color,
     };
 
-    // Row 0: top
-    mesh.vertices.push(v(rect.min.x, rect.min.y, top_left)); // 0
-    mesh.vertices.push(v(mid_x, rect.min.y, top_mid)); // 1
-    mesh.vertices.push(v(rect.max.x, rect.min.y, top_right)); // 2
-    // Row 1: mid fade
-    mesh.vertices.push(v(rect.min.x, mid_y, mid_left)); // 3
-    mesh.vertices.push(v(mid_x, mid_y, blend(tint, BG, 0.72))); // 4
-    mesh.vertices.push(v(rect.max.x, mid_y, mid_right)); // 5
-    // Row 2: bottom pure BG
-    mesh.vertices.push(v(rect.min.x, rect.max.y, BG)); // 6
-    mesh.vertices.push(v(mid_x, rect.max.y, BG)); // 7
-    mesh.vertices.push(v(rect.max.x, rect.max.y, BG)); // 8
+    mesh.vertices.push(v(rect.min.x, rect.min.y, top_left));
+    mesh.vertices.push(v(mid_x, rect.min.y, top_mid));
+    mesh.vertices.push(v(rect.max.x, rect.min.y, top_right));
+    mesh.vertices.push(v(rect.min.x, mid_y, mid_left));
+    mesh.vertices.push(v(mid_x, mid_y, blend(tint, BG, 0.72)));
+    mesh.vertices.push(v(rect.max.x, mid_y, mid_right));
+    mesh.vertices.push(v(rect.min.x, rect.max.y, BG));
+    mesh.vertices.push(v(mid_x, rect.max.y, BG));
+    mesh.vertices.push(v(rect.max.x, rect.max.y, BG));
+
+    for row in 0..2u32 {
+        for col in 0..2u32 {
+            let tl = row * 3 + col;
+            let tr = tl + 1;
+            let bl = tl + 3;
+            let br = bl + 1;
+            mesh.indices.extend_from_slice(&[tl, tr, bl, tr, br, bl]);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Paints a rich full-window dual-tone gradient for the immersive Now Playing stage.
+pub fn paint_immersive_backdrop(painter: &Painter, rect: Rect, pal: AmbientPalette) {
+    let c_tl = pal.card_tint;
+    let c_tr = blend(pal.primary, pal.secondary, 0.65);
+    let c_mid = blend(pal.primary, pal.secondary, 0.35);
+    let c_bl = blend(pal.secondary, BG, 0.30);
+    let c_br = blend(pal.primary, BG, 0.55);
+    let mx = rect.center().x;
+    let my = rect.center().y;
+
+    let mut mesh = Mesh::default();
+    let v = |x, y, color| Vertex {
+        pos: pos2(x, y),
+        uv: egui::epaint::WHITE_UV,
+        color,
+    };
+
+    mesh.vertices.push(v(rect.min.x, rect.min.y, c_tl));
+    mesh.vertices
+        .push(v(mx, rect.min.y, blend(c_tl, c_tr, 0.5)));
+    mesh.vertices.push(v(rect.max.x, rect.min.y, c_tr));
+
+    mesh.vertices
+        .push(v(rect.min.x, my, blend(c_tl, c_bl, 0.5)));
+    mesh.vertices.push(v(mx, my, c_mid));
+    mesh.vertices
+        .push(v(rect.max.x, my, blend(c_tr, c_br, 0.5)));
+
+    mesh.vertices.push(v(rect.min.x, rect.max.y, c_bl));
+    mesh.vertices
+        .push(v(mx, rect.max.y, blend(c_bl, c_br, 0.5)));
+    mesh.vertices.push(v(rect.max.x, rect.max.y, c_br));
 
     for row in 0..2u32 {
         for col in 0..2u32 {
@@ -118,13 +196,16 @@ mod tests {
 
     #[test]
     fn picks_tinted_dark_color_from_vibrant_samples() {
-        let c = pick_ambient_color([(220, 40, 80); 16]);
+        let c = pick_color_at_peak([(220, 40, 80); 16], 0.26);
         assert!(c.r() > c.g());
-        assert!(c.r() <= 80, "ambient wash must stay dark: {c:?}");
+        assert!(c.r() <= 85, "ambient wash must stay dark: {c:?}");
     }
 
     #[test]
     fn empty_samples_fall_back_to_default() {
-        assert_eq!(pick_ambient_color(std::iter::empty()), DEFAULT_AMBIENT);
+        assert_eq!(
+            pick_color_at_peak(std::iter::empty(), 0.26),
+            DEFAULT_AMBIENT
+        );
     }
 }

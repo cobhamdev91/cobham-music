@@ -11,16 +11,19 @@ vector icons: no embedded browser, so it starts fast and stays light. Inspired b
 - **Sign in from browser** (1-click import from Firefox, Cốc Cốc, Brave, Chrome, Chromium, Edge, Vivaldi) or paste a cookie manually → personal mixes, **Your playlists** in the sidebar, account profile, Liked songs, and like/unlike
 - Search songs, videos, albums, artists and playlists
 - Open albums, artist pages and playlists; "Play all"
-- Spotify-style right **Now playing** panel (auto-hides on narrow windows):
-  - **Now playing** tab: large cover art, like button, "About the artist" card, "Next in queue" preview, lyrics preview
-  - **Up next** tab: interactive queue
-  - **Lyrics** tab: full song lyrics
+- **Immersive Fullscreen / Expanded Now Playing stage**:
+  - Click the player bar cover/chevron (or press `F11` for OS fullscreen, `Esc` to exit) for a dual-tone cover-colored backdrop with oversized album art, **Lyrics**, **Up next**, and **About the artist** tabs
+- **Time-synced running lyrics** (via LRCLIB with automatic YouTube Music fallback):
+  - Auto-scrolls with the active line highlighted + progress bar; click any synced line to seek directly to that moment
+- Spotify-style right **Now playing** panel (auto-hides when idle or on narrow windows):
+  - **Now playing** tab: shadowed cover art, ambient-tinted live Lyrics preview card, Spotify-style overlaid "About the artist" banner, "Next in queue" preview
+  - **Up next** tab: interactive queue with animated equalizer bars on the playing track
+  - **Lyrics** tab: full synced/plain lyrics view
 - Queue with shuffle, repeat (off / all / one), play next, add to queue, jump, remove, clear
 - Autoplay radio when the queue ends, with next-song prefetching
-- Play/pause, previous/next, seek bar, volume (saved between runs)
-- Optional sign-in with your browser cookie → Liked songs and like/unlike
+- Upgraded player bar: full-width top seek strip with buffering shimmer and hover timestamp preview, centered controls with active dots, clickable mute/unmute + slim volume slider (saved between runs)
 - Bilingual UI: English and Vietnamese (`System default`, `English`, `Tiếng Việt` in Settings)
-- Keyboard: `Space` play/pause · `←/→` seek 5 s · `Shift+←/→` previous/next · `Ctrl+F` search
+- Keyboard: `Space` play/pause · `←/→` seek 5 s · `Shift+←/→` previous/next · `Ctrl+F` search · `F11` fullscreen player · `Esc` exit fullscreen / collapse player
 
 ## How it works
 
@@ -58,6 +61,8 @@ It is saved to `~/.config/cobham-music/config.json`, readable only by you (`0600
 | --- | --- |
 | `src/error.rs` | Structured domain errors |
 | `src/i18n/` | Localization (`En` / `Vi`) and error translation |
+| `src/auth.rs` | Browser detection & 1-click cookie import via `yt-dlp` |
+| `src/lyrics.rs` | LRC parser & LRCLIB synced-lyrics fetcher |
 | `src/api/` | InnerTube client and JSON parsing |
 | `src/queue.rs` | Queue rules, repeat modes, deterministic shuffle |
 | `src/player.rs` | Playback controller (`AudioOutput`, `TrackLoader`, `RadioSource`) |

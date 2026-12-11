@@ -9,6 +9,7 @@ mod config;
 mod decode;
 mod error;
 mod i18n;
+mod lyrics;
 mod player;
 mod queue;
 mod stream;

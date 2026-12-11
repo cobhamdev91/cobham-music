@@ -1,4 +1,4 @@
-//! Application shell: coordinates ambient backdrop, pages, panels, background tasks and player.
+//! Application shell: coordinates ambient backdrop, pages, panels, fullscreen player and background tasks.
 
 mod ambient;
 mod input_filter;
@@ -25,8 +25,10 @@ use crate::i18n::{
     tr_player_error,
 };
 use crate::player::{Player, PlayerPrefs};
+use ambient::AmbientPalette;
 use input_filter::ImeDedup;
 use pages::feed::{FeedAction, FeedProps};
+use pages::now_playing_full::{FullNowPlayingAction, FullNowPlayingProps, FullTab};
 use pages::queue::QueueAction;
 use pages::settings::{SettingsAction, SettingsState};
 use panels::now_playing::{NowPlayingProps, RightPanelAction, RightTab};
@@ -35,9 +37,8 @@ use panels::sidebar::{Nav, SidebarAction, SidebarProps};
 use panels::sign_in_modal::{SignInModalAction, SignInModalProps, SignInTab};
 use panels::top_bar::{TopBarAction, TopBarProps};
 use theme::{
-    BAR, DEFAULT_AMBIENT, ERROR, PLAYER_BAR_HEIGHT, RIGHT_PANEL_AUTO_HIDE_BELOW,
-    RIGHT_PANEL_MAX_WIDTH, RIGHT_PANEL_MIN_WIDTH, SIDE, SIDEBAR_WIDTH, TOP_BAR_HEIGHT,
-    hairline_stroke,
+    BAR, ERROR, PLAYER_BAR_HEIGHT, RIGHT_PANEL_AUTO_HIDE_BELOW, RIGHT_PANEL_MAX_WIDTH,
+    RIGHT_PANEL_MIN_WIDTH, SIDE, SIDEBAR_WIDTH, TOP_BAR_HEIGHT, hairline_stroke,
 };
 use widgets::{ListProps, RowAction, icon_button, list_page};
 
@@ -77,9 +78,9 @@ enum Reply {
         video_id: String,
         details: TrackDetails,
     },
-    AmbientTint {
+    AmbientPalette {
         video_id: String,
-        tint: Color32,
+        palette: AmbientPalette,
     },
     Liked {
         video_id: String,
@@ -116,12 +117,12 @@ pub struct App {
     pending_startup: bool,
     pending_search: bool,
     play_on_results: bool,
+    expand_on_play: bool,
 
     home: FeedView,
     explore: FeedView,
     search: ListView,
     liked: ListView,
-    /// Albums / artists / playlists opened on top of the current page.
     pages: Vec<ListView>,
 
     account: Option<AccountInfo>,
@@ -133,11 +134,18 @@ pub struct App {
     sign_in_busy: bool,
     sign_in_err: Option<String>,
 
+    expanded_player: bool,
+    is_fullscreen: bool,
+    full_tab: FullTab,
     right_tab: RightTab,
+    lyrics_last_active: Option<usize>,
+    last_track_id: String,
+    pre_mute_volume: f32,
+
     details_cache: HashMap<String, TrackDetails>,
     details_loading: Option<String>,
-    tint_cache: HashMap<String, Color32>,
-    tint_loading: Option<String>,
+    palette_cache: HashMap<String, AmbientPalette>,
+    palette_loading: Option<String>,
     liked_ids: HashSet<String>,
 
     ime_dedup: ImeDedup,
@@ -180,6 +188,7 @@ impl App {
             .and_then(|i| args.get(i + 1))
             .cloned();
         let play_on_results = args.iter().any(|a| a == "--play");
+        let expand_on_play = args.iter().any(|a| a == "--expanded");
         let start_nav = if startup_query.is_some() {
             Nav::Search
         } else {
@@ -189,6 +198,7 @@ impl App {
         Self {
             cookie_edit: cfg.cookie.clone(),
             args_edit: cfg.ytdlp_args.clone(),
+            pre_mute_volume: cfg.volume.max(0.5),
             locale,
             cfg,
             api,
@@ -201,6 +211,7 @@ impl App {
             pending_startup: true,
             pending_search: startup_query.is_some(),
             play_on_results,
+            expand_on_play,
             query: startup_query.unwrap_or_default(),
             filter: Filter::default(),
             focus_search: false,
@@ -216,17 +227,34 @@ impl App {
             browsers: auth::detect_browsers(),
             sign_in_busy: false,
             sign_in_err: None,
+            expanded_player: false,
+            is_fullscreen: false,
+            full_tab: FullTab::Lyrics,
             right_tab: RightTab::NowPlaying,
+            lyrics_last_active: None,
+            last_track_id: String::new(),
             details_cache: HashMap::new(),
             details_loading: None,
-            tint_cache: HashMap::new(),
-            tint_loading: None,
+            palette_cache: HashMap::new(),
+            palette_loading: None,
             liked_ids: HashSet::new(),
             ime_dedup: ImeDedup::default(),
             seek_drag: None,
             save_msg: None,
             save_err: None,
             notice: None,
+        }
+    }
+
+    fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
+        self.is_fullscreen = on;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+    }
+
+    fn collapse_expanded(&mut self, ctx: &egui::Context) {
+        self.expanded_player = false;
+        if self.is_fullscreen {
+            self.set_fullscreen(ctx, false);
         }
     }
 
@@ -454,16 +482,16 @@ impl App {
                         text_samples.push(art.description.as_str());
                     }
                     if let Some(lyr) = &details.lyrics {
-                        text_samples.push(lyr.text.as_str());
+                        text_samples.push(lyr.plain.as_str());
                     }
                     theme::ensure_glyphs(ctx, text_samples);
                     self.details_cache.insert(video_id, details);
                 }
-                Reply::AmbientTint { video_id, tint } => {
-                    if self.tint_loading.as_deref() == Some(video_id.as_str()) {
-                        self.tint_loading = None;
+                Reply::AmbientPalette { video_id, palette } => {
+                    if self.palette_loading.as_deref() == Some(video_id.as_str()) {
+                        self.palette_loading = None;
                     }
-                    self.tint_cache.insert(video_id, tint);
+                    self.palette_cache.insert(video_id, palette);
                 }
                 Reply::Liked {
                     video_id,
@@ -505,17 +533,21 @@ impl App {
     }
 
     fn ensure_current_details(&mut self, ctx: &egui::Context) {
-        let Some(cur) = self.player.current() else {
+        let Some(cur) = self.player.current().cloned() else {
             return;
         };
+        if self.last_track_id != cur.video_id {
+            self.last_track_id.clone_from(&cur.video_id);
+            self.lyrics_last_active = None;
+        }
         let id = cur.video_id.clone();
         if !self.details_cache.contains_key(&id) && self.details_loading.as_deref() != Some(&id) {
-            let artist_id = cur.artist_id.clone();
             self.details_loading = Some(id.clone());
             let (api, tx, ctx1) = (self.api.clone(), self.tx.clone(), ctx.clone());
+            let item = cur.clone();
             let id1 = id.clone();
             thread::spawn(move || {
-                let details = api.track_details(&id1, &artist_id);
+                let details = api.track_details(&item);
                 let _ = tx.send(Reply::TrackDetails {
                     video_id: id1,
                     details,
@@ -523,22 +555,25 @@ impl App {
                 ctx1.request_repaint();
             });
         }
-        if !self.tint_cache.contains_key(&id)
-            && self.tint_loading.as_deref() != Some(&id)
+        if !self.palette_cache.contains_key(&id)
+            && self.palette_loading.as_deref() != Some(&id)
             && !cur.thumbnail.is_empty()
         {
-            self.tint_loading = Some(id.clone());
+            self.palette_loading = Some(id.clone());
             let url = sized_thumbnail(&cur.thumbnail, 64, 64);
             let (http, tx, ctx2) = (self.http_thumb.clone(), self.tx.clone(), ctx.clone());
             thread::spawn(move || {
-                let tint = http
+                let palette = http
                     .get(&url)
                     .send()
                     .ok()
                     .and_then(|r| r.bytes().ok())
-                    .and_then(|b| ambient::extract_tint_from_bytes(&b))
-                    .unwrap_or(DEFAULT_AMBIENT);
-                let _ = tx.send(Reply::AmbientTint { video_id: id, tint });
+                    .and_then(|b| ambient::extract_palette_from_bytes(&b))
+                    .unwrap_or_default();
+                let _ = tx.send(Reply::AmbientPalette {
+                    video_id: id,
+                    palette,
+                });
                 ctx2.request_repaint();
             });
         }
@@ -571,11 +606,22 @@ impl App {
         });
     }
 
+    fn toggle_mute(&mut self) {
+        let cur = self.player.volume();
+        if cur > 0.01 {
+            self.pre_mute_volume = cur;
+            self.player.set_volume(0.0);
+        } else {
+            self.player.set_volume(self.pre_mute_volume.max(0.4));
+        }
+    }
+
     fn run_search(&mut self, ctx: &egui::Context) {
         let q = self.query.trim().to_owned();
         if q.is_empty() {
             return;
         }
+        self.collapse_expanded(ctx);
         self.nav = Nav::Search;
         self.pages.clear();
         let (api, filter, locale) = (self.api.clone(), self.filter, self.locale);
@@ -622,9 +668,18 @@ impl App {
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let typing = ctx.wants_keyboard_input();
+        let mut toggle_fs = false;
+        let mut esc = false;
         ctx.input_mut(|i| {
             if i.consume_key(egui::Modifiers::COMMAND, Key::F) {
+                self.expanded_player = false;
                 self.focus_search = true;
+            }
+            if i.consume_key(egui::Modifiers::NONE, Key::F11) {
+                toggle_fs = true;
+            }
+            if i.consume_key(egui::Modifiers::NONE, Key::Escape) {
+                esc = true;
             }
             if typing {
                 return;
@@ -646,6 +701,22 @@ impl App {
                 self.player.prev();
             }
         });
+        if toggle_fs {
+            let next = !self.is_fullscreen;
+            if next && self.player.current().is_some() {
+                self.expanded_player = true;
+            }
+            self.set_fullscreen(ctx, next);
+        }
+        if esc {
+            if self.sign_in_open && !self.sign_in_busy {
+                self.sign_in_open = false;
+            } else if self.is_fullscreen {
+                self.set_fullscreen(ctx, false);
+            } else if self.expanded_player {
+                self.expanded_player = false;
+            }
+        }
     }
 
     fn save_settings(&mut self, ctx: &egui::Context) {
@@ -769,22 +840,37 @@ impl App {
                 PlayerBarAction::Next => self.player.next(),
                 PlayerBarAction::Seek(to) => self.player.seek(to),
                 PlayerBarAction::SetVolume(v) => self.player.set_volume(v),
+                PlayerBarAction::ToggleMute => self.toggle_mute(),
                 PlayerBarAction::ToggleShuffle => self.player.toggle_shuffle(),
                 PlayerBarAction::CycleRepeat => self.player.cycle_repeat(),
                 PlayerBarAction::ToggleLike => self.toggle_like_current(ctx),
                 PlayerBarAction::OpenLyrics => {
-                    self.cfg.right_panel_open = true;
-                    self.right_tab = RightTab::Lyrics;
-                    self.save_cfg_quiet();
+                    if self.expanded_player {
+                        self.full_tab = FullTab::Lyrics;
+                    } else if self.player.current().is_some() {
+                        self.expanded_player = true;
+                        self.full_tab = FullTab::Lyrics;
+                    }
                 }
                 PlayerBarAction::OpenQueue => {
-                    self.cfg.right_panel_open = true;
-                    self.right_tab = RightTab::UpNext;
-                    self.save_cfg_quiet();
+                    if self.expanded_player {
+                        self.full_tab = FullTab::UpNext;
+                    } else {
+                        self.cfg.right_panel_open = true;
+                        self.right_tab = RightTab::UpNext;
+                        self.save_cfg_quiet();
+                    }
                 }
                 PlayerBarAction::ToggleRightPanel => {
                     self.cfg.right_panel_open = !self.cfg.right_panel_open;
                     self.save_cfg_quiet();
+                }
+                PlayerBarAction::ToggleExpanded => {
+                    if self.expanded_player {
+                        self.collapse_expanded(ctx);
+                    } else if self.player.current().is_some() {
+                        self.expanded_player = true;
+                    }
                 }
             }
         }
@@ -811,6 +897,10 @@ impl eframe::App for App {
             let items = self.search.items.clone();
             let title = self.search.title.clone();
             self.player.play_list(&items, 0, title);
+            if self.expand_on_play {
+                self.expanded_player = true;
+                self.full_tab = FullTab::Lyrics;
+            }
         }
         self.ensure_current_details(ctx);
         self.shortcuts(ctx);
@@ -823,30 +913,45 @@ impl eframe::App for App {
         let player_err = self.player.error().map(|e| tr_player_error(locale, e));
         let screen_rect = ctx.input(|i| i.content_rect());
         let window_wide = screen_rect.width() >= RIGHT_PANEL_AUTO_HIDE_BELOW;
-        // Auto-collapse right panel while nothing is playing so Home uses the full width.
         let has_current = self.player.current().is_some();
-        let show_right = self.cfg.right_panel_open && window_wide && has_current;
+        if !has_current && self.expanded_player {
+            self.collapse_expanded(ctx);
+        }
+        let show_expanded = self.expanded_player && has_current;
+        let show_right = !show_expanded && self.cfg.right_panel_open && window_wide && has_current;
 
-        // Paint the soft ambient gradient behind the whole window before panels render.
-        let ambient_tint = self
+        let palette = self
             .player
             .current()
-            .and_then(|c| self.tint_cache.get(&c.video_id).copied())
-            .unwrap_or(DEFAULT_AMBIENT);
-        ambient::paint_backdrop(
-            &ctx.layer_painter(egui::LayerId::background()),
-            screen_rect,
-            ambient_tint,
-        );
+            .and_then(|c| self.palette_cache.get(&c.video_id).copied())
+            .unwrap_or_default();
 
+        // Background layer: rich dual-tone gradient for expanded player, subtle top wash otherwise.
+        let bg_painter = ctx.layer_painter(egui::LayerId::background());
+        if show_expanded {
+            ambient::paint_immersive_backdrop(&bg_painter, screen_rect, palette);
+        } else {
+            ambient::paint_backdrop(&bg_painter, screen_rect, palette.primary);
+        }
+
+        // Bottom player bar tinted subtly with the playing track's ambient hue.
+        let bar_fill = if has_current {
+            ambient::blend(BAR, palette.primary, 0.16)
+        } else {
+            BAR
+        };
         let bar_actions = egui::TopBottomPanel::bottom("player")
             .exact_height(PLAYER_BAR_HEIGHT)
-            .frame(egui::Frame::new().fill(BAR).inner_margin(egui::Margin {
-                left: 16,
-                right: 16,
-                top: 10,
-                bottom: 8,
-            }))
+            .frame(
+                egui::Frame::new()
+                    .fill(bar_fill)
+                    .inner_margin(egui::Margin {
+                        left: 16,
+                        right: 16,
+                        top: 10,
+                        bottom: 8,
+                    }),
+            )
             .show(ctx, |ui| {
                 let bar_rect = ui.max_rect().expand2(egui::vec2(16.0, 10.0));
                 panels::player_bar::show(
@@ -864,6 +969,7 @@ impl eframe::App for App {
                         repeat: self.player.repeat(),
                         liked: current_liked,
                         right_panel_open: show_right,
+                        expanded_open: show_expanded,
                         seek_drag: &mut self.seek_drag,
                         locale,
                     },
@@ -872,348 +978,410 @@ impl eframe::App for App {
             .inner;
         self.handle_player_bar_actions(ctx, bar_actions);
 
-        let sidebar_action = egui::SidePanel::left("nav")
-            .exact_width(SIDEBAR_WIDTH)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(SIDE)
-                    .stroke(hairline_stroke())
-                    .inner_margin(egui::Margin::same(10)),
-            )
-            .show(ctx, |ui| {
-                panels::sidebar::show(
-                    ui,
-                    SidebarProps {
-                        active: self.nav,
-                        in_subpage: !self.pages.is_empty(),
-                        queue_len: self.player.queue().len(),
-                        signed_in: self.api.signed_in(),
-                        account: self.account.as_ref(),
-                        playlists: &self.playlists,
-                        locale,
-                    },
+        if show_expanded {
+            let cur = self.player.current().unwrap().clone();
+            let details = self.details_cache.get(&cur.video_id);
+            let loading_details = self.details_loading.as_deref() == Some(cur.video_id.as_str());
+            let full_action = egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(Color32::TRANSPARENT)
+                        .inner_margin(egui::Margin::symmetric(32, 18)),
                 )
-            })
-            .inner;
-        if let Some(act) = sidebar_action {
-            match act {
-                SidebarAction::Navigate(nav) => {
-                    self.nav = nav;
-                    self.pages.clear();
-                    if nav == Nav::Explore && self.explore.ticket == 0 {
-                        self.load_explore(ctx);
+                .show(ctx, |ui| {
+                    pages::now_playing_full::show(
+                        ui,
+                        FullNowPlayingProps {
+                            tab: &mut self.full_tab,
+                            lyrics_last_active: &mut self.lyrics_last_active,
+                            context_title: self.player.context_title(),
+                            current: &cur,
+                            playing: self.player.playing(),
+                            position: self.player.position(),
+                            is_fullscreen: self.is_fullscreen,
+                            liked: current_liked,
+                            autoplay: self.player.autoplay(),
+                            queue: self.player.queue().items(),
+                            current_index: self.player.queue().current_index(),
+                            artist: details.and_then(|d| d.artist.as_ref()),
+                            lyrics: details.and_then(|d| d.lyrics.as_ref()),
+                            details_loading: loading_details,
+                            locale,
+                        },
+                    )
+                })
+                .inner;
+            if let Some(act) = full_action {
+                match act {
+                    FullNowPlayingAction::Collapse => self.collapse_expanded(ctx),
+                    FullNowPlayingAction::ToggleFullscreen => {
+                        self.set_fullscreen(ctx, !self.is_fullscreen);
                     }
+                    FullNowPlayingAction::ToggleLike => self.toggle_like_current(ctx),
+                    FullNowPlayingAction::Seek(to) => self.player.seek(to),
+                    FullNowPlayingAction::JumpQueue(i) => self.player.jump(i),
+                    FullNowPlayingAction::RemoveQueue(i) => self.player.remove(i),
+                    FullNowPlayingAction::SetAutoplay(on) => self.player.set_autoplay(on),
                 }
-                SidebarAction::OpenPlaylist(idx) => {
-                    if let Some(pl) = self.playlists.get(idx).cloned() {
-                        self.pages.clear();
-                        self.open_page(ctx, &pl);
-                    }
-                }
-                SidebarAction::OpenSignIn => {
-                    self.sign_in_open = true;
-                    self.sign_in_err = None;
-                }
-                SidebarAction::SignOut => self.sign_out(ctx),
             }
-        }
-
-        if show_right {
-            let cur_id = self.player.current().map(|c| c.video_id.clone());
-            let details = cur_id.as_deref().and_then(|id| self.details_cache.get(id));
-            let loading_details =
-                cur_id.as_deref().is_some() && cur_id.as_deref() == self.details_loading.as_deref();
-            let resp = egui::SidePanel::right("now_playing")
-                .default_width(self.cfg.right_panel_width)
-                .width_range(RIGHT_PANEL_MIN_WIDTH..=RIGHT_PANEL_MAX_WIDTH)
-                .resizable(true)
+        } else {
+            let sidebar_action = egui::SidePanel::left("nav")
+                .exact_width(SIDEBAR_WIDTH)
+                .resizable(false)
                 .frame(
                     egui::Frame::new()
                         .fill(SIDE)
                         .stroke(hairline_stroke())
-                        .inner_margin(egui::Margin::same(14)),
+                        .inner_margin(egui::Margin::same(10)),
                 )
                 .show(ctx, |ui| {
-                    panels::now_playing::show(
+                    panels::sidebar::show(
                         ui,
-                        NowPlayingProps {
-                            tab: &mut self.right_tab,
-                            context_title: self.player.context_title(),
-                            current: self.player.current(),
-                            queue: self.player.queue().items(),
-                            current_index: self.player.queue().current_index(),
-                            upcoming: self.player.queue().upcoming(3),
-                            artist: details.and_then(|d| d.artist.as_ref()),
-                            lyrics: details.and_then(|d| d.lyrics.as_ref()),
-                            details_loading: loading_details,
-                            liked: current_liked,
-                            autoplay: self.player.autoplay(),
+                        SidebarProps {
+                            active: self.nav,
+                            in_subpage: !self.pages.is_empty(),
+                            queue_len: self.player.queue().len(),
+                            signed_in: self.api.signed_in(),
+                            account: self.account.as_ref(),
+                            playlists: &self.playlists,
                             locale,
                         },
                     )
-                });
-            let new_w = resp.response.rect.width();
-            if (new_w - self.cfg.right_panel_width).abs() > 1.0 {
-                self.cfg.right_panel_width = new_w;
-            }
-            if let Some(act) = resp.inner {
+                })
+                .inner;
+            if let Some(act) = sidebar_action {
                 match act {
-                    RightPanelAction::Close => {
-                        self.cfg.right_panel_open = false;
-                        self.save_cfg_quiet();
-                    }
-                    RightPanelAction::ToggleLike => self.toggle_like_current(ctx),
-                    RightPanelAction::JumpQueue(i) => self.player.jump(i),
-                    RightPanelAction::RemoveQueue(i) => self.player.remove(i),
-                    RightPanelAction::OpenQueuePage => {
-                        self.nav = Nav::Queue;
+                    SidebarAction::Navigate(nav) => {
+                        self.nav = nav;
                         self.pages.clear();
-                    }
-                    RightPanelAction::SetAutoplay(on) => self.player.set_autoplay(on),
-                }
-            }
-        }
-
-        // Transparent central area so the ambient gradient backdrop shows seamlessly.
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::TRANSPARENT)
-                    .inner_margin(egui::Margin {
-                        left: 24,
-                        right: 24,
-                        top: 8,
-                        bottom: 0,
-                    }),
-            )
-            .show(ctx, |ui| {
-                // Persistent global top bar (Back, Refresh, Search pill, Account)
-                let top_action = ui
-                    .allocate_ui(egui::vec2(ui.available_width(), TOP_BAR_HEIGHT), |ui| {
-                        panels::top_bar::show(
-                            ui,
-                            TopBarProps {
-                                can_go_back: !self.pages.is_empty(),
-                                query: &mut self.query,
-                                focus_search: &mut self.focus_search,
-                                signed_in: self.api.signed_in(),
-                                account: self.account.as_ref(),
-                                locale,
-                            },
-                        )
-                    })
-                    .inner;
-                if let Some(act) = top_action {
-                    match act {
-                        TopBarAction::Back => {
-                            self.pages.pop();
-                        }
-                        TopBarAction::Refresh => self.refresh_active_page(ctx),
-                        TopBarAction::SubmitSearch => self.run_search(ctx),
-                        TopBarAction::OpenSignIn => {
-                            self.sign_in_open = true;
-                            self.sign_in_err = None;
-                        }
-                        TopBarAction::OpenSettings => {
-                            self.nav = Nav::Settings;
-                            self.pages.clear();
-                        }
-                    }
-                }
-                ui.add_space(6.0);
-
-                if let Some(err) = self.player.audio_error() {
-                    let msg = format!(
-                        "{}: {}",
-                        tr(locale, Text::AudioUnavailablePrefix),
-                        tr_audio_error(locale, err)
-                    );
-                    ui.colored_label(ERROR, msg);
-                }
-                if let Some(notice) = &self.notice {
-                    let mut dismiss = false;
-                    ui.horizontal(|ui| {
-                        ui.colored_label(ERROR, notice);
-                        if icon_button(
-                            ui,
-                            regular::X,
-                            tr(locale, Text::PanelCloseTip),
-                            13.0,
-                            ERROR,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            dismiss = true;
-                        }
-                    });
-                    if dismiss {
-                        self.notice = None;
-                    }
-                }
-                if !self.pages.is_empty() {
-                    let page = self.pages.last().unwrap();
-                    let err_txt = page.error.as_ref().map(|e| tr_api_error(locale, e));
-                    let action = list_page(
-                        ui,
-                        ListProps {
-                            title: &page.title,
-                            items: &page.items,
-                            loading: page.loading,
-                            error: err_txt.as_deref(),
-                            current_video_id: self.player.current().map(|c| c.video_id.as_str()),
-                            locale,
-                        },
-                    );
-                    self.apply_list_action(ctx, ListRef::Page, action);
-                    return;
-                }
-
-                match self.nav {
-                    Nav::Home => {
-                        let err_txt = self.home.error.as_ref().map(|e| tr_api_error(locale, e));
-                        let action = pages::feed::show(
-                            ui,
-                            FeedProps {
-                                id: "home_feed",
-                                feed: &self.home.feed,
-                                loading: self.home.loading,
-                                error: err_txt.as_deref(),
-                                current_video_id: self
-                                    .player
-                                    .current()
-                                    .map(|c| c.video_id.as_str()),
-                                locale,
-                            },
-                        );
-                        if let Some(act) = action {
-                            self.handle_feed_action(ctx, true, act);
-                        }
-                    }
-                    Nav::Explore => {
-                        if self.explore.ticket == 0 {
+                        if nav == Nav::Explore && self.explore.ticket == 0 {
                             self.load_explore(ctx);
                         }
-                        let err_txt = self.explore.error.as_ref().map(|e| tr_api_error(locale, e));
-                        let action = pages::feed::show(
+                    }
+                    SidebarAction::OpenPlaylist(idx) => {
+                        if let Some(pl) = self.playlists.get(idx).cloned() {
+                            self.pages.clear();
+                            self.open_page(ctx, &pl);
+                        }
+                    }
+                    SidebarAction::OpenSignIn => {
+                        self.sign_in_open = true;
+                        self.sign_in_err = None;
+                    }
+                    SidebarAction::SignOut => self.sign_out(ctx),
+                }
+            }
+
+            if show_right {
+                let cur_id = self.player.current().map(|c| c.video_id.clone());
+                let details = cur_id.as_deref().and_then(|id| self.details_cache.get(id));
+                let loading_details = cur_id.as_deref().is_some()
+                    && cur_id.as_deref() == self.details_loading.as_deref();
+                let resp = egui::SidePanel::right("now_playing")
+                    .default_width(self.cfg.right_panel_width)
+                    .width_range(RIGHT_PANEL_MIN_WIDTH..=RIGHT_PANEL_MAX_WIDTH)
+                    .resizable(true)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(SIDE)
+                            .stroke(hairline_stroke())
+                            .inner_margin(egui::Margin::same(14)),
+                    )
+                    .show(ctx, |ui| {
+                        panels::now_playing::show(
                             ui,
-                            FeedProps {
-                                id: "explore_feed",
-                                feed: &self.explore.feed,
-                                loading: self.explore.loading,
-                                error: err_txt.as_deref(),
-                                current_video_id: self
-                                    .player
-                                    .current()
-                                    .map(|c| c.video_id.as_str()),
+                            NowPlayingProps {
+                                tab: &mut self.right_tab,
+                                lyrics_last_active: &mut self.lyrics_last_active,
+                                context_title: self.player.context_title(),
+                                current: self.player.current(),
+                                playing: self.player.playing(),
+                                position: self.player.position(),
+                                palette,
+                                queue: self.player.queue().items(),
+                                current_index: self.player.queue().current_index(),
+                                upcoming: self.player.queue().upcoming(3),
+                                artist: details.and_then(|d| d.artist.as_ref()),
+                                lyrics: details.and_then(|d| d.lyrics.as_ref()),
+                                details_loading: loading_details,
+                                liked: current_liked,
+                                autoplay: self.player.autoplay(),
                                 locale,
                             },
-                        );
-                        if let Some(act) = action {
-                            self.handle_feed_action(ctx, false, act);
+                        )
+                    });
+                let new_w = resp.response.rect.width();
+                if (new_w - self.cfg.right_panel_width).abs() > 1.0 {
+                    self.cfg.right_panel_width = new_w;
+                }
+                if let Some(act) = resp.inner {
+                    match act {
+                        RightPanelAction::Close => {
+                            self.cfg.right_panel_open = false;
+                            self.save_cfg_quiet();
                         }
-                    }
-                    Nav::Search => {
-                        let err_txt = self.search.error.as_ref().map(|e| tr_api_error(locale, e));
-                        let out = pages::search::show(
-                            ui,
-                            &mut self.filter,
-                            self.search.ticket != 0,
-                            &self.search.title,
-                            &self.search.items,
-                            self.search.loading,
-                            err_txt.as_deref(),
-                            self.player.current().map(|c| c.video_id.as_str()),
-                            locale,
-                        );
-                        if out.filter_changed {
-                            self.run_search(ctx);
+                        RightPanelAction::ExpandFull => {
+                            self.expanded_player = true;
                         }
-                        self.apply_list_action(ctx, ListRef::Search, out.action);
-                    }
-                    Nav::Liked => {
-                        if self.liked.ticket == 0 {
-                            self.load_liked(ctx);
+                        RightPanelAction::ToggleLike => self.toggle_like_current(ctx),
+                        RightPanelAction::Seek(to) => self.player.seek(to),
+                        RightPanelAction::JumpQueue(i) => self.player.jump(i),
+                        RightPanelAction::RemoveQueue(i) => self.player.remove(i),
+                        RightPanelAction::OpenQueuePage => {
+                            self.nav = Nav::Queue;
+                            self.pages.clear();
                         }
-                        let err_txt = self.liked.error.as_ref().map(|e| tr_api_error(locale, e));
-                        let title = if self.liked.title.is_empty() {
-                            tr(locale, Text::LikedTitle)
-                        } else {
-                            &self.liked.title
-                        };
-                        let action = list_page(
-                            ui,
-                            ListProps {
-                                title,
-                                items: &self.liked.items,
-                                loading: self.liked.loading,
-                                error: err_txt.as_deref(),
-                                current_video_id: self
-                                    .player
-                                    .current()
-                                    .map(|c| c.video_id.as_str()),
-                                locale,
-                            },
-                        );
-                        self.apply_list_action(ctx, ListRef::Liked, action);
+                        RightPanelAction::SetAutoplay(on) => self.player.set_autoplay(on),
                     }
-                    Nav::Queue => {
-                        let action = pages::queue::show(
-                            ui,
-                            self.player.queue().items(),
-                            self.player.queue().current_index(),
-                            self.player.autoplay(),
-                            locale,
-                        );
-                        match action {
-                            Some(QueueAction::Clear) => self.player.clear(),
-                            Some(QueueAction::Jump(i)) => self.player.jump(i),
-                            Some(QueueAction::Remove(i)) => self.player.remove(i),
-                            Some(QueueAction::SetAutoplay(on)) => self.player.set_autoplay(on),
-                            None => {}
-                        }
-                    }
-                    Nav::Settings => {
-                        let msg = match (&self.save_err, self.save_msg) {
-                            (Some(e), _) => format!("{}: {e}", tr(locale, Text::SaveFailedPrefix)),
-                            (None, Some(t)) => tr(locale, t).to_owned(),
-                            (None, None) => String::new(),
-                        };
-                        let action = pages::settings::show(
-                            ui,
-                            SettingsState {
-                                signed_in: self.api.signed_in(),
-                                language: &mut self.cfg.language,
-                                cookie_edit: &mut self.cookie_edit,
-                                args_edit: &mut self.args_edit,
-                                save_msg: &msg,
-                                locale,
-                            },
-                        );
-                        match action {
-                            Some(SettingsAction::Save) => self.save_settings(ctx),
-                            Some(SettingsAction::LanguageChanged) => {
-                                self.locale = self.cfg.language.resolve();
-                                self.api =
-                                    Client::with_lang(&self.cfg.cookie, self.locale.hl_code());
-                                self.player.set_api(self.api.clone(), self.cfg.ytdlp_args());
-                                self.save_cfg_quiet();
-                                self.load_home(ctx, None);
-                                if self.explore.ticket != 0 {
-                                    self.load_explore(ctx);
-                                }
+                }
+            }
+
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(Color32::TRANSPARENT)
+                        .inner_margin(egui::Margin {
+                            left: 24,
+                            right: 24,
+                            top: 8,
+                            bottom: 0,
+                        }),
+                )
+                .show(ctx, |ui| {
+                    let top_action = ui
+                        .allocate_ui(egui::vec2(ui.available_width(), TOP_BAR_HEIGHT), |ui| {
+                            panels::top_bar::show(
+                                ui,
+                                TopBarProps {
+                                    can_go_back: !self.pages.is_empty(),
+                                    query: &mut self.query,
+                                    focus_search: &mut self.focus_search,
+                                    signed_in: self.api.signed_in(),
+                                    account: self.account.as_ref(),
+                                    locale,
+                                },
+                            )
+                        })
+                        .inner;
+                    if let Some(act) = top_action {
+                        match act {
+                            TopBarAction::Back => {
+                                self.pages.pop();
                             }
-                            Some(SettingsAction::OpenSignIn) => {
+                            TopBarAction::Refresh => self.refresh_active_page(ctx),
+                            TopBarAction::SubmitSearch => self.run_search(ctx),
+                            TopBarAction::OpenSignIn => {
                                 self.sign_in_open = true;
                                 self.sign_in_err = None;
                             }
-                            Some(SettingsAction::SignOut) => self.sign_out(ctx),
-                            None => {}
+                            TopBarAction::OpenSettings => {
+                                self.nav = Nav::Settings;
+                                self.pages.clear();
+                            }
                         }
                     }
-                }
-            });
+                    ui.add_space(6.0);
+
+                    if let Some(err) = self.player.audio_error() {
+                        let msg = format!(
+                            "{}: {}",
+                            tr(locale, Text::AudioUnavailablePrefix),
+                            tr_audio_error(locale, err)
+                        );
+                        ui.colored_label(ERROR, msg);
+                    }
+                    if let Some(notice) = &self.notice {
+                        let mut dismiss = false;
+                        ui.horizontal(|ui| {
+                            ui.colored_label(ERROR, notice);
+                            if icon_button(
+                                ui,
+                                regular::X,
+                                tr(locale, Text::PanelCloseTip),
+                                13.0,
+                                ERROR,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                dismiss = true;
+                            }
+                        });
+                        if dismiss {
+                            self.notice = None;
+                        }
+                    }
+                    if !self.pages.is_empty() {
+                        let page = self.pages.last().unwrap();
+                        let err_txt = page.error.as_ref().map(|e| tr_api_error(locale, e));
+                        let action = list_page(
+                            ui,
+                            ListProps {
+                                title: &page.title,
+                                items: &page.items,
+                                loading: page.loading,
+                                error: err_txt.as_deref(),
+                                current_video_id: self
+                                    .player
+                                    .current()
+                                    .map(|c| c.video_id.as_str()),
+                                locale,
+                            },
+                        );
+                        self.apply_list_action(ctx, ListRef::Page, action);
+                        return;
+                    }
+
+                    match self.nav {
+                        Nav::Home => {
+                            let err_txt = self.home.error.as_ref().map(|e| tr_api_error(locale, e));
+                            let action = pages::feed::show(
+                                ui,
+                                FeedProps {
+                                    id: "home_feed",
+                                    feed: &self.home.feed,
+                                    loading: self.home.loading,
+                                    error: err_txt.as_deref(),
+                                    current_video_id: self
+                                        .player
+                                        .current()
+                                        .map(|c| c.video_id.as_str()),
+                                    locale,
+                                },
+                            );
+                            if let Some(act) = action {
+                                self.handle_feed_action(ctx, true, act);
+                            }
+                        }
+                        Nav::Explore => {
+                            if self.explore.ticket == 0 {
+                                self.load_explore(ctx);
+                            }
+                            let err_txt =
+                                self.explore.error.as_ref().map(|e| tr_api_error(locale, e));
+                            let action = pages::feed::show(
+                                ui,
+                                FeedProps {
+                                    id: "explore_feed",
+                                    feed: &self.explore.feed,
+                                    loading: self.explore.loading,
+                                    error: err_txt.as_deref(),
+                                    current_video_id: self
+                                        .player
+                                        .current()
+                                        .map(|c| c.video_id.as_str()),
+                                    locale,
+                                },
+                            );
+                            if let Some(act) = action {
+                                self.handle_feed_action(ctx, false, act);
+                            }
+                        }
+                        Nav::Search => {
+                            let err_txt =
+                                self.search.error.as_ref().map(|e| tr_api_error(locale, e));
+                            let out = pages::search::show(
+                                ui,
+                                &mut self.filter,
+                                self.search.ticket != 0,
+                                &self.search.title,
+                                &self.search.items,
+                                self.search.loading,
+                                err_txt.as_deref(),
+                                self.player.current().map(|c| c.video_id.as_str()),
+                                locale,
+                            );
+                            if out.filter_changed {
+                                self.run_search(ctx);
+                            }
+                            self.apply_list_action(ctx, ListRef::Search, out.action);
+                        }
+                        Nav::Liked => {
+                            if self.liked.ticket == 0 {
+                                self.load_liked(ctx);
+                            }
+                            let err_txt =
+                                self.liked.error.as_ref().map(|e| tr_api_error(locale, e));
+                            let title = if self.liked.title.is_empty() {
+                                tr(locale, Text::LikedTitle)
+                            } else {
+                                &self.liked.title
+                            };
+                            let action = list_page(
+                                ui,
+                                ListProps {
+                                    title,
+                                    items: &self.liked.items,
+                                    loading: self.liked.loading,
+                                    error: err_txt.as_deref(),
+                                    current_video_id: self
+                                        .player
+                                        .current()
+                                        .map(|c| c.video_id.as_str()),
+                                    locale,
+                                },
+                            );
+                            self.apply_list_action(ctx, ListRef::Liked, action);
+                        }
+                        Nav::Queue => {
+                            let action = pages::queue::show(
+                                ui,
+                                self.player.queue().items(),
+                                self.player.queue().current_index(),
+                                self.player.autoplay(),
+                                locale,
+                            );
+                            match action {
+                                Some(QueueAction::Clear) => self.player.clear(),
+                                Some(QueueAction::Jump(i)) => self.player.jump(i),
+                                Some(QueueAction::Remove(i)) => self.player.remove(i),
+                                Some(QueueAction::SetAutoplay(on)) => self.player.set_autoplay(on),
+                                None => {}
+                            }
+                        }
+                        Nav::Settings => {
+                            let msg = match (&self.save_err, self.save_msg) {
+                                (Some(e), _) => {
+                                    format!("{}: {e}", tr(locale, Text::SaveFailedPrefix))
+                                }
+                                (None, Some(t)) => tr(locale, t).to_owned(),
+                                (None, None) => String::new(),
+                            };
+                            let action = pages::settings::show(
+                                ui,
+                                SettingsState {
+                                    signed_in: self.api.signed_in(),
+                                    language: &mut self.cfg.language,
+                                    cookie_edit: &mut self.cookie_edit,
+                                    args_edit: &mut self.args_edit,
+                                    save_msg: &msg,
+                                    locale,
+                                },
+                            );
+                            match action {
+                                Some(SettingsAction::Save) => self.save_settings(ctx),
+                                Some(SettingsAction::LanguageChanged) => {
+                                    self.locale = self.cfg.language.resolve();
+                                    self.api =
+                                        Client::with_lang(&self.cfg.cookie, self.locale.hl_code());
+                                    self.player.set_api(self.api.clone(), self.cfg.ytdlp_args());
+                                    self.save_cfg_quiet();
+                                    self.load_home(ctx, None);
+                                    if self.explore.ticket != 0 {
+                                        self.load_explore(ctx);
+                                    }
+                                }
+                                Some(SettingsAction::OpenSignIn) => {
+                                    self.sign_in_open = true;
+                                    self.sign_in_err = None;
+                                }
+                                Some(SettingsAction::SignOut) => self.sign_out(ctx),
+                                None => {}
+                            }
+                        }
+                    }
+                });
+        }
 
         if self.sign_in_open {
             let modal_action = panels::sign_in_modal::show(
@@ -1251,7 +1419,12 @@ impl eframe::App for App {
         }
 
         if self.player.playing() {
-            ctx.request_repaint_after(Duration::from_millis(250));
+            let interval = if show_expanded || show_right {
+                Duration::from_millis(160)
+            } else {
+                Duration::from_millis(250)
+            };
+            ctx.request_repaint_after(interval);
         }
         self.persist_prefs();
     }

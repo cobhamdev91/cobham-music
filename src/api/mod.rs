@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 
 use crate::error::ApiError;
+use crate::lyrics::{self, LyricsData};
 pub use parse::{AccountInfo, ArtistInfo, Feed, Item, Kind, Lyrics, ShelfStyle, sized_thumbnail};
 
 const ORIGIN: &str = "https://music.youtube.com";
@@ -52,11 +53,11 @@ pub struct Page {
     pub items: Vec<Item>,
 }
 
-/// Track context loaded for the Now Playing right panel.
+/// Track context loaded for the Now Playing views (right panel & fullscreen).
 #[derive(Clone, Debug, Default)]
 pub struct TrackDetails {
     pub artist: Option<ArtistInfo>,
-    pub lyrics: Option<Lyrics>,
+    pub lyrics: Option<LyricsData>,
     pub liked: Option<bool>,
 }
 
@@ -263,25 +264,36 @@ impl Client {
         Ok(parse::account_info(&root))
     }
 
-    /// Fetches artist details and lyrics for the Now Playing right panel.
-    /// Non-fatal sub-requests degrade gracefully so partial data still renders.
-    pub fn track_details(&self, video_id: &str, artist_id: &str) -> TrackDetails {
+    /// Fetches artist details, synced lyrics (LRCLIB with YouTube Music fallback),
+    /// and like status for the Now Playing views. Non-fatal sub-requests degrade gracefully.
+    pub fn track_details(&self, item: &Item) -> TrackDetails {
         let mut details = TrackDetails::default();
-        if is_valid_id(video_id)
-            && let Ok(next_root) =
-                self.call("next", json!({ "videoId": video_id, "isAudioOnly": true }))
+        let dur_secs = lyrics::parse_duration_secs(&item.duration);
+
+        // Try time-synced lyrics from LRCLIB first.
+        let mut synced = lyrics::fetch_lrclib(&self.http, &item.title, &item.artists, dur_secs);
+
+        if is_valid_id(&item.video_id)
+            && let Ok(next_root) = self.call(
+                "next",
+                json!({ "videoId": item.video_id, "isAudioOnly": true }),
+            )
         {
             let extras = parse::track_extras(&next_root);
             details.liked = extras.liked;
-            if let Some(lyrics_id) = extras.lyrics_browse_id
+            if synced.is_none()
+                && let Some(lyrics_id) = extras.lyrics_browse_id
                 && is_valid_id(&lyrics_id)
                 && let Ok(lyr_root) = self.call("browse", json!({ "browseId": lyrics_id }))
+                && let Some(yt_lyr) = parse::lyrics(&lyr_root)
             {
-                details.lyrics = parse::lyrics(&lyr_root);
+                synced = Some(LyricsData::from_plain(yt_lyr));
             }
         }
-        if is_valid_id(artist_id)
-            && let Ok(art_root) = self.call("browse", json!({ "browseId": artist_id }))
+        details.lyrics = synced;
+
+        if is_valid_id(&item.artist_id)
+            && let Ok(art_root) = self.call("browse", json!({ "browseId": item.artist_id }))
         {
             let info = parse::artist_info(&art_root);
             if !info.name.is_empty() {

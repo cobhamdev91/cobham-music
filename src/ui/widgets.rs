@@ -12,8 +12,9 @@ use super::theme::{
     ACCENT, ACTIVE, CARD, CARD_RADIUS, DIM, ERROR, HOVER, MUTED, ROW_RADIUS, SURFACE, TEXT,
     bold_text, hairline_stroke, icon_fill_family, semibold_family, semibold_text,
 };
-use crate::api::{Item, Kind, sized_thumbnail};
+use crate::api::{ArtistInfo, Item, Kind, sized_thumbnail};
 use crate::i18n::{Locale, Text, tr};
+use crate::lyrics::LyricsData;
 
 /// User interaction emitted by a list view or row.
 pub enum RowAction {
@@ -174,17 +175,19 @@ pub fn slim_slider(ui: &mut Ui, value: &mut f32, width: f32, fill_color: Color32
 }
 
 /// Full-width razor-thin seek bar painted along the top edge of the player bar.
+/// Shows a sliding shimmer while `loading` and a floating timestamp pill on hover/drag.
 pub fn top_seek_bar(
     ui: &mut Ui,
     bar_rect: Rect,
     pos: Duration,
     dur: Duration,
+    loading: bool,
     drag_state: &mut Option<f32>,
 ) -> Option<Duration> {
     let dur_s = dur.as_secs_f32();
     let hit = Rect::from_min_max(
-        pos2(bar_rect.min.x, bar_rect.min.y - 4.0),
-        pos2(bar_rect.max.x, bar_rect.min.y + 8.0),
+        pos2(bar_rect.min.x, bar_rect.min.y - 5.0),
+        pos2(bar_rect.max.x, bar_rect.min.y + 9.0),
     );
     let sense = if dur_s > 0.0 {
         Sense::click_and_drag()
@@ -213,31 +216,322 @@ pub fn top_seek_bar(
         }
     }
 
-    let shown = drag_state.unwrap_or_else(|| pos.as_secs_f32());
-    let frac = if dur_s > 0.0 {
-        (shown / dur_s).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
     let hot = resp.hovered() || resp.dragged();
     let h = if hot { 4.5 } else { 2.5 };
     let y0 = bar_rect.min.y;
     let track = Rect::from_min_max(pos2(bar_rect.min.x, y0), pos2(bar_rect.max.x, y0 + h));
-    let fill_x = bar_rect.min.x + bar_rect.width() * frac;
-    let filled = Rect::from_min_max(track.min, pos2(fill_x, track.max.y));
-
     let p = ui.painter();
     p.rect_filled(
         track,
         0.0,
         Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x1c),
     );
+
+    if loading {
+        let t = (ui.ctx().input(|i| i.time) as f32 * 0.85) % 1.4;
+        let seg_w = bar_rect.width() * 0.28;
+        let x0 = (bar_rect.min.x + (t - 0.28) * bar_rect.width()).max(bar_rect.min.x);
+        let x1 = (x0 + seg_w).min(bar_rect.max.x);
+        if x1 > x0 {
+            p.rect_filled(
+                Rect::from_min_max(pos2(x0, y0), pos2(x1, y0 + h)),
+                2.0,
+                ACCENT,
+            );
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+        return None;
+    }
+
+    let shown = drag_state.unwrap_or_else(|| pos.as_secs_f32());
+    let frac = if dur_s > 0.0 {
+        (shown / dur_s).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let fill_x = bar_rect.min.x + bar_rect.width() * frac;
     if frac > 0.0 {
-        p.rect_filled(filled, 0.0, ACCENT);
+        p.rect_filled(
+            Rect::from_min_max(track.min, pos2(fill_x, track.max.y)),
+            0.0,
+            ACCENT,
+        );
     }
     if hot && dur_s > 0.0 {
         p.circle_filled(pos2(fill_x, y0 + h / 2.0), 6.0, Color32::WHITE);
+        if let Some(ptr) = ui.ctx().pointer_latest_pos() {
+            let hover_x = ptr.x.clamp(bar_rect.min.x + 26.0, bar_rect.max.x - 26.0);
+            let hover_secs =
+                ((ptr.x - bar_rect.min.x) / bar_rect.width().max(1.0)).clamp(0.0, 1.0) * dur_s;
+            let pill = Rect::from_center_size(pos2(hover_x, y0 - 16.0), vec2(48.0, 22.0));
+            let fg_painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                ui.id().with("seek_tip"),
+            ));
+            fg_painter.rect_filled(
+                pill,
+                CornerRadius::same(6),
+                Color32::from_rgb(0x1e, 0x1e, 0x24),
+            );
+            fg_painter.rect_stroke(
+                pill,
+                CornerRadius::same(6),
+                hairline_stroke(),
+                egui::StrokeKind::Inside,
+            );
+            fg_painter.text(
+                pill.center(),
+                egui::Align2::CENTER_CENTER,
+                fmt_duration(hover_secs),
+                FontId::new(11.5, semibold_family()),
+                TEXT,
+            );
+        }
     }
+    seek_to
+}
+
+/// Three animated vertical equalizer bars representing active playback.
+pub fn equalizer_bars(
+    painter: &egui::Painter,
+    rect: Rect,
+    time_secs: f64,
+    playing: bool,
+    color: Color32,
+) {
+    let phases = [0.0_f64, 2.1, 4.2];
+    let speeds = [6.5_f64, 8.2, 5.4];
+    let bar_w = 3.0_f32;
+    let gap = 2.5_f32;
+    let total_w = bar_w * 3.0 + gap * 2.0;
+    let x0 = rect.center().x - total_w / 2.0;
+    let bottom = rect.max.y - 3.0;
+    let max_h = (rect.height() - 6.0).max(6.0);
+
+    for i in 0..3 {
+        let level = if playing {
+            0.28 + 0.72 * ((time_secs * speeds[i] + phases[i]).sin() * 0.5 + 0.5) as f32
+        } else {
+            [0.35_f32, 0.55, 0.40][i]
+        };
+        let h = (max_h * level).max(3.0);
+        let x = x0 + (i as f32) * (bar_w + gap);
+        let r = Rect::from_min_max(pos2(x, bottom - h), pos2(x + bar_w, bottom));
+        painter.rect_filled(r, CornerRadius::same(1), color);
+    }
+}
+
+/// Large square album artwork with a soft multi-layer drop shadow.
+pub fn cover_with_shadow(ui: &mut Ui, url: &str, size: f32, radius: u8) -> Rect {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    let p = ui.painter();
+    for (spread, alpha) in [(16.0_f32, 22_u8), (9.0, 38), (4.0, 60)] {
+        let sr = rect.expand(spread).translate(vec2(0.0, spread * 0.45));
+        p.rect_filled(
+            sr,
+            CornerRadius::same(radius.saturating_add(4)),
+            Color32::from_black_alpha(alpha),
+        );
+    }
+    if url.is_empty() {
+        p.rect_filled(rect, CornerRadius::same(radius), SURFACE);
+        return rect;
+    }
+    let sized = sized_thumbnail(url, 544, 544);
+    ui.put(
+        rect,
+        egui::Image::new(sized)
+            .fit_to_exact_size(vec2(size, size))
+            .maintain_aspect_ratio(false)
+            .corner_radius(CornerRadius::same(radius))
+            .show_loading_spinner(false)
+            .bg_fill(SURFACE),
+    );
+    rect
+}
+
+/// Spotify-style wide artist banner with dark bottom gradient and overlaid name & stats.
+pub fn artist_banner_overlay(ui: &mut Ui, art: &ArtistInfo, width: f32, locale: Locale) {
+    let height = (width / 2.2).clamp(115.0, 220.0).round();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    if art.banner.is_empty() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(10), SURFACE);
+    } else {
+        let sized = sized_thumbnail(&art.banner, 720, 320);
+        ui.put(
+            rect,
+            egui::Image::new(sized)
+                .fit_to_exact_size(vec2(width, height))
+                .maintain_aspect_ratio(false)
+                .corner_radius(CornerRadius::same(10))
+                .show_loading_spinner(false)
+                .bg_fill(SURFACE),
+        );
+    }
+
+    // Bottom gradient scrim so white text stays crisp over any photo.
+    let scrim_h = height * 0.58;
+    let mut mesh = egui::epaint::Mesh::default();
+    let v = |x, y, color| egui::epaint::Vertex {
+        pos: pos2(x, y),
+        uv: egui::epaint::WHITE_UV,
+        color,
+    };
+    let y_top = rect.max.y - scrim_h;
+    mesh.vertices
+        .push(v(rect.min.x, y_top, Color32::TRANSPARENT));
+    mesh.vertices
+        .push(v(rect.max.x, y_top, Color32::TRANSPARENT));
+    mesh.vertices
+        .push(v(rect.min.x, rect.max.y, Color32::from_black_alpha(215)));
+    mesh.vertices
+        .push(v(rect.max.x, rect.max.y, Color32::from_black_alpha(215)));
+    mesh.indices.extend_from_slice(&[0, 1, 2, 1, 3, 2]);
+    ui.painter().add(egui::Shape::mesh(mesh));
+
+    let text_rect = Rect::from_min_max(
+        pos2(rect.min.x + 12.0, rect.max.y - 54.0),
+        pos2(rect.max.x - 12.0, rect.max.y - 8.0),
+    );
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(Layout::bottom_up(Align::Min)),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let meta = match (art.monthly_audience.is_empty(), art.subscribers.is_empty()) {
+                (false, false) => format!(
+                    "{} · {} {}",
+                    art.monthly_audience,
+                    art.subscribers,
+                    tr(locale, Text::SubscribersLabel)
+                ),
+                (false, true) => art.monthly_audience.clone(),
+                (true, false) => {
+                    format!("{} {}", art.subscribers, tr(locale, Text::SubscribersLabel))
+                }
+                (true, true) => String::new(),
+            };
+            if !meta.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(meta)
+                            .size(12.0)
+                            .color(Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0xcc)),
+                    )
+                    .truncate()
+                    .selectable(false),
+                );
+            }
+            ui.add(
+                egui::Label::new(bold_text(&art.name, 16.0, Color32::WHITE))
+                    .truncate()
+                    .selectable(false),
+            );
+        },
+    );
+}
+
+/// Interactive synced/plain lyrics scroller shared by the right panel and fullscreen player.
+/// Clicking a synced line returns its timestamp so the caller can seek to it.
+pub fn synced_lyrics_view(
+    ui: &mut Ui,
+    id_salt: &str,
+    lyrics: &LyricsData,
+    pos: Duration,
+    large: bool,
+    last_active: &mut Option<usize>,
+) -> Option<Duration> {
+    let mut seek_to = None;
+    let active = lyrics.active_index(pos);
+    let active_changed = active.is_some() && active != *last_active;
+    if active.is_some() {
+        *last_active = active;
+    }
+
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            if large {
+                ui.add_space(28.0);
+            }
+            if lyrics.is_synced() {
+                let base_size = if large { 23.0 } else { 15.0 };
+                let active_size = if large { 26.5 } else { 16.5 };
+                let line_gap = if large { 18.0 } else { 10.0 };
+                let progress = active
+                    .map(|idx| lyrics.active_line_progress(idx, pos))
+                    .unwrap_or(0.0);
+
+                for (i, line) in lyrics.lines.iter().enumerate() {
+                    let is_active = Some(i) == active;
+                    let is_past = active.is_some_and(|a| i < a);
+                    let col = if is_active {
+                        Color32::WHITE
+                    } else if is_past {
+                        Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x58)
+                    } else {
+                        Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x80)
+                    };
+                    let rt = if is_active {
+                        bold_text(&line.text, active_size, col)
+                    } else {
+                        semibold_text(&line.text, base_size, col)
+                    };
+                    let resp = ui.add(
+                        egui::Label::new(rt)
+                            .wrap()
+                            .sense(Sense::click())
+                            .selectable(false),
+                    );
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        seek_to = Some(line.time);
+                    }
+                    if is_active {
+                        // Subtle progress bar directly under the active singing line.
+                        let bar_w = resp.rect.width().min(180.0) * progress.max(0.06);
+                        let y = resp.rect.max.y + 4.0;
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(
+                                pos2(resp.rect.min.x, y),
+                                pos2(resp.rect.min.x + bar_w, y + 2.5),
+                            ),
+                            1.0,
+                            Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0xb0),
+                        );
+                        if active_changed {
+                            resp.scroll_to_me(Some(Align::Center));
+                        }
+                    }
+                    ui.add_space(line_gap);
+                }
+            } else {
+                let sz = if large { 20.0 } else { 15.0 };
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&lyrics.plain)
+                            .family(semibold_family())
+                            .size(sz)
+                            .color(Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0xd8)),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+            }
+            if !lyrics.source.is_empty() {
+                ui.add_space(18.0);
+                ui.label(RichText::new(&lyrics.source).size(12.0).color(MUTED));
+            }
+            if large {
+                ui.add_space(80.0);
+            }
+        });
+
     seek_to
 }
 
@@ -318,26 +612,6 @@ pub fn thumb(ui: &mut Ui, url: &str, size: f32, round: bool) -> Rect {
             .bg_fill(SURFACE),
     )
     .rect
-}
-
-/// Wide banner artwork used inside the "About the artist" card (2.4:1 aspect).
-pub fn banner_image(ui: &mut Ui, url: &str, width: f32) {
-    let height = (width / 2.4).round();
-    if url.is_empty() {
-        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(8), SURFACE);
-        return;
-    }
-    let sized = sized_thumbnail(url, 600, 250);
-    ui.add(
-        egui::Image::new(sized)
-            .fit_to_exact_size(vec2(width, height))
-            .maintain_aspect_ratio(false)
-            .corner_radius(CornerRadius::same(8))
-            .show_loading_spinner(false)
-            .bg_fill(SURFACE),
-    );
 }
 
 /// Shared list header + loading/error/empty states + virtualized item list.

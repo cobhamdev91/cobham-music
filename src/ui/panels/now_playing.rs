@@ -1,15 +1,22 @@
-//! Spotify-style "Now playing" right panel with Now playing, Up next and Lyrics tabs.
+//! Spotify-style "Now playing" right panel with synced lyrics, overlaid artist banner and queue.
 
-use egui::{Align, CornerRadius, Layout, RichText, Sense, Stroke, Ui, vec2};
+use std::time::Duration;
+
+use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, Ui, vec2};
 use egui_phosphor::{fill, regular};
 
-use crate::api::{ArtistInfo, Item, Lyrics};
+use crate::api::{ArtistInfo, Item};
 use crate::i18n::{Locale, Text, tr};
+use crate::lyrics::LyricsData;
+use crate::ui::ambient::AmbientPalette;
 use crate::ui::theme::{
-    ACCENT, ACTIVE, CARD, DIM, HOVER, MUTED, SURFACE, TEXT, bold_text, hairline_stroke,
-    semibold_text,
+    ACCENT, ACTIVE, CARD, CARD_RADIUS, DIM, HOVER, MUTED, SURFACE, TEXT, bold_text,
+    hairline_stroke, semibold_text,
 };
-use crate::ui::widgets::{banner_image, card_frame, icon_button, pill_button, thumb};
+use crate::ui::widgets::{
+    artist_banner_overlay, card_frame, cover_with_shadow, equalizer_bars, icon_button, pill_button,
+    synced_lyrics_view, thumb,
+};
 
 /// Active tab inside the right panel.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -22,13 +29,17 @@ pub enum RightTab {
 
 pub struct NowPlayingProps<'a> {
     pub tab: &'a mut RightTab,
+    pub lyrics_last_active: &'a mut Option<usize>,
     pub context_title: &'a str,
     pub current: Option<&'a Item>,
+    pub playing: bool,
+    pub position: Duration,
+    pub palette: AmbientPalette,
     pub queue: &'a [Item],
     pub current_index: Option<usize>,
     pub upcoming: &'a [Item],
     pub artist: Option<&'a ArtistInfo>,
-    pub lyrics: Option<&'a Lyrics>,
+    pub lyrics: Option<&'a LyricsData>,
     pub details_loading: bool,
     pub liked: bool,
     pub autoplay: bool,
@@ -37,7 +48,9 @@ pub struct NowPlayingProps<'a> {
 
 pub enum RightPanelAction {
     Close,
+    ExpandFull,
     ToggleLike,
+    Seek(Duration),
     JumpQueue(usize),
     RemoveQueue(usize),
     OpenQueuePage,
@@ -48,7 +61,6 @@ pub fn show(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<RightPanelAction>
     let mut action = None;
     let locale = props.locale;
 
-    // Header row: context name + close button
     ui.horizontal(|ui| {
         let header = if !props.context_title.is_empty() {
             props.context_title
@@ -71,11 +83,23 @@ pub fn show(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<RightPanelAction>
             {
                 action = Some(RightPanelAction::Close);
             }
+            if props.current.is_some()
+                && icon_button(
+                    ui,
+                    regular::CORNERS_OUT,
+                    tr(locale, Text::ExpandPlayerTip),
+                    15.5,
+                    DIM,
+                    false,
+                )
+                .clicked()
+            {
+                action = Some(RightPanelAction::ExpandFull);
+            }
         });
     });
     ui.add_space(6.0);
 
-    // Segmented tabs: Now playing | Up next | Lyrics
     segmented_tabs(ui, props.tab, locale);
     ui.add_space(10.0);
 
@@ -85,10 +109,22 @@ pub fn show(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<RightPanelAction>
 
     match *props.tab {
         RightTab::NowPlaying => show_now_playing_tab(ui, props),
-        RightTab::UpNext => {
-            show_up_next_tab(ui, props.queue, props.current_index, props.autoplay, locale)
-        }
-        RightTab::Lyrics => show_lyrics_tab(ui, props.lyrics, props.details_loading, locale),
+        RightTab::UpNext => show_up_next_tab(
+            ui,
+            props.queue,
+            props.current_index,
+            props.playing,
+            props.autoplay,
+            locale,
+        ),
+        RightTab::Lyrics => show_lyrics_tab(
+            ui,
+            props.lyrics,
+            props.position,
+            props.details_loading,
+            props.lyrics_last_active,
+            locale,
+        ),
     }
 }
 
@@ -112,10 +148,10 @@ fn segmented_tabs(ui: &mut Ui, active: &mut RightTab, locale: Locale) {
                     let fill_col = if selected {
                         SURFACE
                     } else {
-                        egui::Color32::TRANSPARENT
+                        Color32::TRANSPARENT
                     };
                     let fg = if selected { TEXT } else { DIM };
-                    let btn = egui::Button::new(RichText::new(label).size(12.5).color(fg).strong())
+                    let btn = egui::Button::new(semibold_text(label, 12.5, fg))
                         .fill(fill_col)
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(7))
@@ -139,13 +175,22 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
 
     let mut action = None;
     egui::ScrollArea::vertical()
+        .id_salt("rp_now_playing")
         .auto_shrink(false)
         .show(ui, |ui| {
-            let cover_size = ui.available_width().clamp(160.0, 360.0);
-            ui.vertical_centered(|ui| {
-                thumb(ui, &cur.thumbnail, cover_size, false);
-            });
-            ui.add_space(12.0);
+            let cover_size = (ui.available_width() - 8.0).clamp(160.0, 340.0);
+            ui.add_space(4.0);
+            let cover_rect = ui
+                .vertical_centered(|ui| cover_with_shadow(ui, &cur.thumbnail, cover_size, 10))
+                .inner;
+            if ui
+                .interact(cover_rect, ui.id().with("rp_cover"), Sense::click())
+                .on_hover_text(tr(locale, Text::ExpandPlayerTip))
+                .clicked()
+            {
+                action = Some(RightPanelAction::ExpandFull);
+            }
+            ui.add_space(14.0);
 
             // Title + Artist + Like heart
             ui.horizontal(|ui| {
@@ -153,7 +198,7 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
                     ui.set_max_width((ui.available_width() - 42.0).max(80.0));
                     ui.add(egui::Label::new(bold_text(&cur.title, 17.5, TEXT)).truncate());
                     ui.add(
-                        egui::Label::new(RichText::new(&cur.artists).size(13.5).color(DIM))
+                        egui::Label::new(RichText::new(&cur.artists).size(13.0).color(DIM))
                             .truncate(),
                     );
                 });
@@ -176,43 +221,80 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
 
             ui.add_space(14.0);
 
-            // About the artist card
+            // Ambient-tinted live Lyrics preview card
+            egui::Frame::new()
+                .fill(props.palette.card_tint)
+                .stroke(hairline_stroke())
+                .corner_radius(CornerRadius::same(CARD_RADIUS))
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(bold_text(
+                            tr(locale, Text::PanelLyrics),
+                            14.0,
+                            Color32::WHITE,
+                        ));
+                        if props.lyrics.is_some_and(LyricsData::is_synced) {
+                            egui::Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x24))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(egui::Margin::symmetric(6, 2))
+                                .show(ui, |ui| {
+                                    ui.label(semibold_text(
+                                        tr(locale, Text::SyncedLyricsBadge),
+                                        10.5,
+                                        Color32::WHITE,
+                                    ));
+                                });
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if props.lyrics.is_some()
+                                && pill_button(ui, tr(locale, Text::ShowLyrics), None, false)
+                                    .clicked()
+                            {
+                                *props.tab = RightTab::Lyrics;
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    if let Some(lyr) = props.lyrics {
+                        for (line, is_active) in lyr.preview_lines(props.position, 4) {
+                            let col = if is_active {
+                                Color32::WHITE
+                            } else {
+                                Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x9c)
+                            };
+                            let rt = if is_active {
+                                bold_text(&line, 14.5, col)
+                            } else {
+                                semibold_text(&line, 13.5, col)
+                            };
+                            ui.add(egui::Label::new(rt).wrap());
+                            ui.add_space(3.0);
+                        }
+                    } else if props.details_loading {
+                        ui.add(egui::Spinner::new().size(20.0));
+                    } else {
+                        ui.label(
+                            RichText::new(tr(locale, Text::NoLyrics))
+                                .size(12.5)
+                                .color(Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x99)),
+                        );
+                    }
+                });
+
+            ui.add_space(10.0);
+
+            // Spotify-style "About the artist" card with overlaid banner
             card_frame().show(ui, |ui| {
-                ui.label(
-                    RichText::new(tr(locale, Text::AboutArtist))
-                        .strong()
-                        .size(14.0),
-                );
+                ui.label(semibold_text(tr(locale, Text::AboutArtist), 13.5, TEXT));
                 ui.add_space(8.0);
                 if let Some(art) = props.artist {
                     let banner_w = ui.available_width().max(120.0);
-                    banner_image(ui, &art.banner, banner_w);
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(&art.name).strong().size(15.5));
-                    if !art.monthly_audience.is_empty() || !art.subscribers.is_empty() {
-                        let meta =
-                            match (art.monthly_audience.is_empty(), art.subscribers.is_empty()) {
-                                (false, false) => format!(
-                                    "{} · {} {}",
-                                    art.monthly_audience,
-                                    art.subscribers,
-                                    tr(locale, Text::SubscribersLabel)
-                                ),
-                                (false, true) => art.monthly_audience.clone(),
-                                (true, false) => {
-                                    format!(
-                                        "{} {}",
-                                        art.subscribers,
-                                        tr(locale, Text::SubscribersLabel)
-                                    )
-                                }
-                                (true, true) => String::new(),
-                            };
-                        ui.label(RichText::new(meta).size(12.5).color(DIM));
-                    }
+                    artist_banner_overlay(ui, art, banner_w, locale);
                     if !art.description.is_empty() {
-                        ui.add_space(4.0);
-                        let snippet = truncate_chars(&art.description, 160);
+                        ui.add_space(8.0);
+                        let snippet = truncate_chars(&art.description, 150);
                         ui.add(
                             egui::Label::new(RichText::new(snippet).size(12.5).color(DIM)).wrap(),
                         );
@@ -233,19 +315,15 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
             // Next in queue card
             card_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(tr(locale, Text::NextInQueue))
-                            .strong()
-                            .size(14.0),
-                    );
+                    ui.label(semibold_text(tr(locale, Text::NextInQueue), 13.5, TEXT));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(
-                                egui::Button::new(
-                                    RichText::new(tr(locale, Text::OpenQueue))
-                                        .size(12.5)
-                                        .color(ACCENT),
-                                )
+                                egui::Button::new(semibold_text(
+                                    tr(locale, Text::OpenQueue),
+                                    12.0,
+                                    ACCENT,
+                                ))
                                 .frame(false),
                             )
                             .clicked()
@@ -270,45 +348,6 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
                     }
                 }
             });
-
-            ui.add_space(10.0);
-
-            // Lyrics preview card
-            card_frame().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(tr(locale, Text::PanelLyrics))
-                            .strong()
-                            .size(14.0),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if props.lyrics.is_some()
-                            && pill_button(ui, tr(locale, Text::ShowLyrics), None, false).clicked()
-                        {
-                            *props.tab = RightTab::Lyrics;
-                        }
-                    });
-                });
-                ui.add_space(6.0);
-                if let Some(lyr) = props.lyrics {
-                    let preview: String = lyr
-                        .text
-                        .lines()
-                        .filter(|l| !l.trim().is_empty())
-                        .take(4)
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    ui.add(egui::Label::new(RichText::new(preview).size(13.5).color(DIM)).wrap());
-                } else if props.details_loading {
-                    ui.add(egui::Spinner::new().size(20.0));
-                } else {
-                    ui.label(
-                        RichText::new(tr(locale, Text::NoLyrics))
-                            .size(12.5)
-                            .color(MUTED),
-                    );
-                }
-            });
         });
 
     action
@@ -318,6 +357,7 @@ fn show_up_next_tab(
     ui: &mut Ui,
     queue: &[Item],
     current_index: Option<usize>,
+    playing: bool,
     autoplay: bool,
     locale: Locale,
 ) -> Option<RightPanelAction> {
@@ -342,13 +382,14 @@ fn show_up_next_tab(
         ui.label(RichText::new(tr(locale, Text::QueueEmpty)).color(DIM));
         return action;
     }
+    let time_secs = ui.ctx().input(|i| i.time);
     egui::ScrollArea::vertical()
+        .id_salt("rp_up_next")
         .auto_shrink(false)
         .show(ui, |ui| {
             for (i, it) in queue.iter().enumerate() {
                 let active = Some(i) == current_index;
-                let row = compact_track_row_removable(ui, it, active, locale);
-                match row {
+                match compact_track_row_removable(ui, it, active, playing, time_secs, locale) {
                     Some(CompactAction::Open) => action = Some(RightPanelAction::JumpQueue(i)),
                     Some(CompactAction::Remove) => action = Some(RightPanelAction::RemoveQueue(i)),
                     None => {}
@@ -360,8 +401,10 @@ fn show_up_next_tab(
 
 fn show_lyrics_tab(
     ui: &mut Ui,
-    lyrics: Option<&Lyrics>,
+    lyrics: Option<&LyricsData>,
+    pos: Duration,
     loading: bool,
+    last_active: &mut Option<usize>,
     locale: Locale,
 ) -> Option<RightPanelAction> {
     if loading && lyrics.is_none() {
@@ -372,20 +415,7 @@ fn show_lyrics_tab(
         ui.label(RichText::new(tr(locale, Text::NoLyrics)).color(DIM));
         return None;
     };
-    egui::ScrollArea::vertical()
-        .auto_shrink(false)
-        .show(ui, |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(&lyr.text).size(15.0).color(TEXT))
-                    .wrap()
-                    .selectable(true),
-            );
-            if !lyr.source.is_empty() {
-                ui.add_space(16.0);
-                ui.label(RichText::new(&lyr.source).size(12.0).color(MUTED));
-            }
-        });
-    None
+    synced_lyrics_view(ui, "rp_lyrics", lyr, pos, false, last_active).map(RightPanelAction::Seek)
 }
 
 fn compact_track_row(ui: &mut Ui, it: &Item, active: bool) -> egui::Response {
@@ -395,7 +425,7 @@ fn compact_track_row(ui: &mut Ui, it: &Item, active: bool) -> egui::Response {
     } else if resp.hovered() {
         HOVER
     } else {
-        egui::Color32::TRANSPARENT
+        Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
     let inner = rect.shrink2(vec2(6.0, 4.0));
@@ -410,7 +440,7 @@ fn compact_track_row(ui: &mut Ui, it: &Item, active: bool) -> egui::Response {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let col = if active { ACCENT } else { TEXT };
                 ui.add(
-                    egui::Label::new(RichText::new(&it.title).size(13.5).color(col).strong())
+                    egui::Label::new(semibold_text(&it.title, 13.0, col))
                         .truncate()
                         .selectable(false),
                 );
@@ -434,6 +464,8 @@ fn compact_track_row_removable(
     ui: &mut Ui,
     it: &Item,
     active: bool,
+    playing: bool,
+    time_secs: f64,
     locale: Locale,
 ) -> Option<CompactAction> {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
@@ -443,7 +475,7 @@ fn compact_track_row_removable(
     } else if hovered {
         HOVER
     } else {
-        egui::Color32::TRANSPARENT
+        Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
     let mut action = resp.clicked().then_some(CompactAction::Open);
@@ -454,7 +486,21 @@ fn compact_track_row_removable(
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            thumb(ui, &it.thumbnail, 38.0, false);
+            let art_rect = thumb(ui, &it.thumbnail, 38.0, false);
+            if active {
+                ui.painter().rect_filled(
+                    art_rect,
+                    CornerRadius::same(5),
+                    Color32::from_black_alpha(140),
+                );
+                equalizer_bars(
+                    ui.painter(),
+                    art_rect.shrink(9.0),
+                    time_secs,
+                    playing,
+                    ACCENT,
+                );
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if hovered
                     && icon_button(
@@ -473,7 +519,7 @@ fn compact_track_row_removable(
                     ui.spacing_mut().item_spacing.y = 1.0;
                     let col = if active { ACCENT } else { TEXT };
                     ui.add(
-                        egui::Label::new(RichText::new(&it.title).size(13.5).color(col).strong())
+                        egui::Label::new(semibold_text(&it.title, 13.0, col))
                             .truncate()
                             .selectable(false),
                     );
