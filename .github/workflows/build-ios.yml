@@ -46,6 +46,15 @@ jobs:
             build
           mkdir -p Payload
           cp -R build/Release-iphoneos/CobhamMusic.app Payload/
+          python3 - <<'PY'
+          import plistlib
+          from pathlib import Path
+          info = plistlib.loads(Path("Payload/CobhamMusic.app/Info.plist").read_bytes())
+          assert "UILaunchScreen" in info, f"UILaunchScreen missing: {list(info.keys())}"
+          assert "audio" in info.get("UIBackgroundModes", []), f"UIBackgroundModes missing: {info}"
+          assert info.get("CFBundleDisplayName") == "Cobham Music"
+          print("Verified compiled Info.plist: UILaunchScreen & UIBackgroundModes[audio] present.")
+          PY
           zip -r ../CobhamMusic-iOS.ipa Payload
           shasum -a 256 ../CobhamMusic-iOS.ipa > ../CobhamMusic-iOS.ipa.sha256
 

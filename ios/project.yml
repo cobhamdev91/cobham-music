@@ -31,9 +31,24 @@ targets:
       - path: CobhamMusic/PrivacyInfo.xcprivacy
     info:
       path: CobhamMusic/Info.plist
+      properties:
+        CFBundleDisplayName: Cobham Music
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UIBackgroundModes:
+          - audio
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIUserInterfaceStyle: Dark
     settings:
       base:
-        INFOPLIST_FILE: CobhamMusic/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_BITCODE: NO
     dependencies:
