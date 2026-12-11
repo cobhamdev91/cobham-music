@@ -72,7 +72,15 @@ pub fn show(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<RightPanelAction>
         } else {
             tr(locale, Text::PanelNowPlaying)
         };
-        ui.add(egui::Label::new(semibold_text(header, 14.0, TEXT)).truncate());
+        let header_w = (ui.available_width() - 74.0).max(80.0);
+        ui.allocate_ui_with_layout(
+            vec2(header_w, 28.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_max_width(header_w);
+                ui.add(egui::Label::new(semibold_text(header, 14.0, TEXT)).truncate());
+            },
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if icon_button(
                 ui,

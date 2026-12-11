@@ -128,11 +128,28 @@ struct DownloadedItem: Codable, Identifiable {
 enum AudioQualityOption: String, CaseIterable, Identifiable {
     case high, medium, low
     var id: String { rawValue }
-    var label: String {
+}
+
+enum SearchFilterOption: String, CaseIterable, Identifiable {
+    case songs, videos, albums, artists, playlists
+    var id: String { rawValue }
+}
+
+enum RepeatOption: String, CaseIterable {
+    case off, all, one
+
+    var next: RepeatOption {
         switch self {
-        case .high: return "High (best AAC)"
-        case .medium: return "Medium (128 kbps)"
-        case .low: return "Data saver (~48 kbps)"
+        case .off: return .all
+        case .all: return .one
+        case .one: return .off
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .off, .all: return "repeat"
+        case .one: return "repeat.1"
         }
     }
 }

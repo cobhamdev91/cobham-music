@@ -70,7 +70,21 @@ pub fn show(ui: &mut Ui, props: FeedProps<'_>) -> Option<FeedAction> {
 
             for (s_idx, shelf) in props.feed.shelves.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.label(bold_text(&shelf.title, 20.0, TEXT));
+                    let title_max = if shelf.style == ShelfStyle::Songs {
+                        (ui.available_width() - 116.0).max(120.0)
+                    } else {
+                        ui.available_width()
+                    };
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(title_max, 28.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_max_width(title_max);
+                            ui.add(
+                                egui::Label::new(bold_text(&shelf.title, 20.0, TEXT)).truncate(),
+                            );
+                        },
+                    );
                     if shelf.style == ShelfStyle::Songs {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if pill_button(ui, tr(locale, Text::PlayAll), Some(fill::PLAY), false)

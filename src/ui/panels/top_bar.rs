@@ -63,7 +63,7 @@ pub fn show(ui: &mut Ui, props: TopBarProps<'_>) -> Option<TopBarAction> {
         ui.add_space(6.0);
 
         // Translucent pill search box (max 420px wide, blends over ambient backdrop).
-        let search_w = (ui.available_width() - 72.0).clamp(160.0, 420.0);
+        let search_w = (ui.available_width() - 56.0).clamp(110.0, 420.0);
         egui::Frame::new()
             .fill(Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x12))
             .corner_radius(CornerRadius::same(18))

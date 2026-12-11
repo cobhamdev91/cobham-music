@@ -2,22 +2,29 @@ import AVFoundation
 import Foundation
 import MediaPlayer
 import SwiftUI
+import UIKit
 
 /// Manages iOS background audio playback (`AVPlayer` + `AVAudioSession`),
 /// Lock Screen / Dynamic Island metadata (`MPNowPlayingInfoCenter`),
-/// synced lyrics state, and local sandboxed offline downloads.
+/// queue & shuffle/repeat modes, ambient cover palette, synced lyrics,
+/// and local sandboxed offline downloads.
 @MainActor
 final class AudioPlayerManager: ObservableObject {
     @Published var queue: [MusicItem] = []
     @Published var currentIndex: Int?
+    @Published var contextTitle: String = ""
     @Published var isPlaying: Bool = false
     @Published var isLoading: Bool = false
     @Published var position: Double = 0
     @Published var duration: Double = 0
+    @Published var shuffle: Bool = false
+    @Published var repeatMode: RepeatOption = .off
     @Published var details: TrackDetails?
+    @Published var ambientPalette: AmbientPalette = .default
     @Published var errorMessage: String?
     @Published var downloads: [DownloadedItem] = []
     @Published var downloadingIDs: Set<String> = []
+
     @Published var quality: AudioQualityOption = {
         let raw = UserDefaults.standard.string(forKey: "audio_quality") ?? "high"
         return AudioQualityOption(rawValue: raw) ?? .high
@@ -25,9 +32,26 @@ final class AudioPlayerManager: ObservableObject {
         didSet { UserDefaults.standard.set(quality.rawValue, forKey: "audio_quality") }
     }
 
+    @Published var language: AppLanguage = {
+        let raw = UserDefaults.standard.string(forKey: "app_language") ?? "auto"
+        return AppLanguage(rawValue: raw) ?? .auto
+    }() {
+        didSet { UserDefaults.standard.set(language.rawValue, forKey: "app_language") }
+    }
+
+    @Published var cookie: String = UserDefaults.standard.string(forKey: "ytm_cookie") ?? "" {
+        didSet { UserDefaults.standard.set(cookie, forKey: "ytm_cookie") }
+    }
+
+    var l10n: L10n { L10n(language: language) }
+
     var current: MusicItem? {
         guard let idx = currentIndex, queue.indices.contains(idx) else { return nil }
         return queue[idx]
+    }
+
+    var totalDownloadBytes: UInt64 {
+        downloads.reduce(0) { $0 + $1.sizeBytes }
     }
 
     private let player = AVPlayer()
@@ -72,7 +96,7 @@ final class AudioPlayerManager: ObservableObject {
             return .success
         }
         center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.next() }
+            Task { @MainActor in self?.next(automatic: false) }
             return .success
         }
         center.previousTrackCommand.addTarget { [weak self] _ in
@@ -101,17 +125,75 @@ final class AudioPlayerManager: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.next() }
+            Task { @MainActor in self?.next(automatic: true) }
         }
     }
 
-    func playList(_ items: [MusicItem], startAt index: Int) {
+    // MARK: - Queue & Transport
+
+    func playList(_ items: [MusicItem], startAt index: Int, context: String = "") {
         let playable = items.filter(\.playable)
         guard !playable.isEmpty else { return }
         let targetId = items.indices.contains(index) ? items[index].videoId : playable[0].videoId
+        contextTitle = context
         queue = playable
         currentIndex = playable.firstIndex(where: { $0.videoId == targetId }) ?? 0
         loadCurrent()
+    }
+
+    func playNext(_ item: MusicItem) {
+        guard item.playable else { return }
+        if let idx = currentIndex {
+            queue.insert(item, at: min(idx + 1, queue.count))
+        } else {
+            queue = [item]
+            currentIndex = 0
+            loadCurrent()
+        }
+    }
+
+    func enqueue(_ item: MusicItem) {
+        guard item.playable else { return }
+        queue.append(item)
+        if currentIndex == nil {
+            currentIndex = 0
+            loadCurrent()
+        }
+    }
+
+    func jump(to index: Int) {
+        guard queue.indices.contains(index) else { return }
+        currentIndex = index
+        loadCurrent()
+    }
+
+    func removeFromQueue(at offsets: IndexSet) {
+        guard !offsets.isEmpty else { return }
+        let oldCurrent = currentIndex
+        let removingCurrent = oldCurrent.map { offsets.contains($0) } ?? false
+        queue.remove(atOffsets: offsets)
+        if queue.isEmpty {
+            currentIndex = nil
+            pause()
+            player.replaceCurrentItem(with: nil)
+            ambientPalette = .default
+            return
+        }
+        if let old = oldCurrent {
+            let shifted = old - offsets.filter { $0 < old }.count
+            currentIndex = min(shifted, queue.count - 1)
+            if removingCurrent {
+                loadCurrent()
+            }
+        }
+    }
+
+    func toggleShuffle() {
+        shuffle.toggle()
+    }
+
+    func cycleRepeat() {
+        repeatMode = repeatMode.next
     }
 
     func togglePlayPause() {
@@ -137,14 +219,34 @@ final class AudioPlayerManager: ObservableObject {
         updateNowPlayingElapsed()
     }
 
-    func next() {
-        guard let idx = currentIndex else { return }
+    func next(automatic: Bool = false) {
+        guard let idx = currentIndex, !queue.isEmpty else { return }
+        if automatic && repeatMode == .one {
+            seek(to: 0)
+            resume()
+            return
+        }
+        if shuffle && queue.count > 1 {
+            var nextIdx = Int.random(in: 0..<queue.count)
+            if nextIdx == idx {
+                nextIdx = (idx + 1) % queue.count
+            }
+            currentIndex = nextIdx
+            loadCurrent()
+            return
+        }
         if idx + 1 < queue.count {
             currentIndex = idx + 1
             loadCurrent()
+        } else if repeatMode == .all {
+            currentIndex = 0
+            loadCurrent()
         } else if let seed = current?.videoId {
+            let activeCookie = cookie
+            let activeLang = language.hlCode
             Task {
-                if let more = try? await CoreBridge.radio(videoId: seed), !more.isEmpty {
+                if let more = try? await CoreBridge.radio(videoId: seed, cookie: activeCookie, lang: activeLang),
+                   !more.isEmpty {
                     let existing = Set(queue.map(\.videoId))
                     let fresh = more.filter { $0.playable && !existing.contains($0.videoId) }
                     if !fresh.isEmpty {
@@ -179,10 +281,15 @@ final class AudioPlayerManager: ObservableObject {
         duration = 0
         isLoading = true
 
+        let activeCookie = cookie
+        let activeLang = language.hlCode
+        let activeQuality = quality
+
         loadTask = Task {
             // Load synced lyrics & artist details in parallel.
             Task {
-                if let fetched = try? await CoreBridge.trackDetails(item: item), current?.videoId == item.videoId {
+                if let fetched = try? await CoreBridge.trackDetails(item: item, cookie: activeCookie, lang: activeLang),
+                   current?.videoId == item.videoId {
                     self.details = fetched
                 }
             }
@@ -190,8 +297,7 @@ final class AudioPlayerManager: ObservableObject {
             // Prefer offline file when already downloaded.
             if let localURL = localAudioURL(for: item.videoId), FileManager.default.fileExists(atPath: localURL.path) {
                 let asset = AVURLAsset(url: localURL)
-                let playerItem = AVPlayerItem(asset: asset)
-                player.replaceCurrentItem(with: playerItem)
+                player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
                 duration = downloads.first(where: { $0.item.videoId == item.videoId })?.durationSecs ?? 0
                 isLoading = false
                 resume()
@@ -200,7 +306,7 @@ final class AudioPlayerManager: ObservableObject {
             }
 
             do {
-                let stream = try await CoreBridge.resolveStream(videoId: item.videoId, quality: quality)
+                let stream = try await CoreBridge.resolveStream(videoId: item.videoId, quality: activeQuality)
                 guard !Task.isCancelled, current?.videoId == item.videoId else { return }
                 guard let url = URL(string: stream.url) else { return }
                 let headers = ["User-Agent": stream.userAgent]
@@ -231,10 +337,11 @@ final class AudioPlayerManager: ObservableObject {
         }
         guard !downloadingIDs.contains(item.videoId) else { return }
         downloadingIDs.insert(item.videoId)
+        let activeQuality = quality
         Task {
             defer { downloadingIDs.remove(item.videoId) }
             do {
-                let stream = try await CoreBridge.resolveStream(videoId: item.videoId, quality: quality)
+                let stream = try await CoreBridge.resolveStream(videoId: item.videoId, quality: activeQuality)
                 guard let url = URL(string: stream.url), let dest = localAudioURL(for: item.videoId) else { return }
                 var req = URLRequest(url: url)
                 req.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
@@ -286,7 +393,7 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    // MARK: - Lock Screen / Dynamic Island Metadata
+    // MARK: - Lock Screen / Dynamic Island Metadata & Ambient Palette
 
     private func updateNowPlayingInfo() {
         guard let item = current else {
@@ -308,6 +415,10 @@ final class AudioPlayerManager: ObservableObject {
                 if let (data, _) = try? await URLSession.shared.data(from: url),
                    let image = UIImage(data: data),
                    current?.videoId == item.videoId {
+                    let palette = AmbientPalette.extract(from: image)
+                    withAnimation(.easeInOut(duration: 0.45)) {
+                        self.ambientPalette = palette
+                    }
                     let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                     info[MPMediaItemPropertyArtwork] = artwork
                     MPNowPlayingInfoCenter.default().nowPlayingInfo = info

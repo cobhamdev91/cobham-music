@@ -1,0 +1,263 @@
+import SwiftUI
+
+/// Mobile Home & Explore discovery feed with mood chips, paged Quick Picks, and media carousels.
+struct HomeView: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+
+    enum Mode { case home, explore }
+    @State private var mode: Mode = .home
+    @State private var homeFeed: MusicFeed?
+    @State private var exploreFeed: MusicFeed?
+    @State private var loading = false
+    @State private var error: String?
+
+    private var activeFeed: MusicFeed? {
+        mode == .home ? homeFeed : exploreFeed
+    }
+
+    var body: some View {
+        let l10n = player.l10n
+        NavigationStack {
+            GeometryReader { geo in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        // Brand header + Home / Explore switch
+                        HStack(spacing: 10) {
+                            HStack(spacing: 8) {
+                                ZStack {
+                                    Circle().fill(AppTheme.accent).frame(width: 28, height: 28)
+                                    Image(systemName: "music.note")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(.white)
+                                }
+                                Text(l10n.appTitle)
+                                    .font(.title3.bold())
+                                    .lineLimit(1)
+                            }
+                            .layoutPriority(1)
+
+                            Spacer(minLength: 8)
+
+                            Picker("", selection: $mode) {
+                                Text(l10n.tabHome).tag(Mode.home)
+                                Text(l10n.tabExplore).tag(Mode.explore)
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(maxWidth: 186)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+
+                        // Mood filter chips (Home)
+                        if mode == .home, let chips = activeFeed?.chips, !chips.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
+                                        Button {
+                                            Task {
+                                                await loadHome(moodParams: chip.selected ? "" : chip.params)
+                                            }
+                                        } label: {
+                                            Text(chip.title)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(chip.selected ? .black : .white)
+                                                .lineLimit(1)
+                                                .padding(.horizontal, 14)
+                                                .padding(.vertical, 8)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                        .fill(chip.selected ? Color.white : Color.white.opacity(0.12))
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                            }
+                        }
+
+                        if loading && activeFeed == nil {
+                            HStack {
+                                Spacer()
+                                ProgressView().padding(.top, 80)
+                                Spacer()
+                            }
+                        } else if let error, activeFeed == nil {
+                            VStack(spacing: 12) {
+                                Text(error)
+                                    .font(.footnote)
+                                    .foregroundStyle(AppTheme.accent)
+                                    .multilineTextAlignment(.center)
+                                Button(l10n.retry) { Task { await loadActive(force: true) } }
+                                    .buttonStyle(.bordered)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(24)
+                        } else if let feed = activeFeed {
+                            LazyVStack(alignment: .leading, spacing: 24) {
+                                ForEach(Array(feed.shelves.enumerated()), id: \.offset) { _, shelf in
+                                    shelfSection(shelf: shelf, viewportWidth: geo.size.width, l10n: l10n)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.bottom, 24)
+                }
+                .refreshable { await loadActive(force: true) }
+            }
+            .background(AmbientBackdrop(palette: player.ambientPalette, immersive: false))
+            .navigationBarHidden(true)
+            .navigationDestination(for: MusicItem.self) { item in
+                BrowsePageView(seed: item)
+            }
+        }
+        .task { await loadActive(force: false) }
+        .onChange(of: mode) { _ in
+            Task { await loadActive(force: false) }
+        }
+        .onChange(of: player.language) { _ in
+            Task { await loadActive(force: true) }
+        }
+    }
+
+    @ViewBuilder
+    private func shelfSection(shelf: MusicShelf, viewportWidth: CGFloat, l10n: L10n) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
+                Text(shelf.title)
+                    .font(.title3.bold())
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(1)
+
+                if shelf.style == "Songs", shelf.items.contains(where: \.playable) {
+                    Button {
+                        player.playList(shelf.items, startAt: 0, context: shelf.title)
+                    } label: {
+                        Text(l10n.playAll)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(Color.white.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            .padding(.horizontal, 16)
+
+            if shelf.style == "Songs" {
+                // 3-row horizontal paged song columns sized safely to viewport width (no overflow on SE).
+                let colWidth = min(max(viewportWidth - 48, 250), 330)
+                let colCount = Int(ceil(Double(shelf.items.count) / 3.0))
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(0..<colCount, id: \.self) { col in
+                            let start = col * 3
+                            let end = min(start + 3, shelf.items.count)
+                            VStack(spacing: 4) {
+                                ForEach(start..<end, id: \.self) { idx in
+                                    let item = shelf.items[idx]
+                                    MobileTrackRow(
+                                        item: item,
+                                        isCurrent: player.current?.videoId == item.videoId,
+                                        isDownloaded: player.isDownloaded(item.videoId),
+                                        onTap: {
+                                            player.playList(shelf.items, startAt: idx, context: shelf.title)
+                                        }
+                                    )
+                                }
+                            }
+                            .frame(width: colWidth)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            } else {
+                // Media carousel cards (albums, playlists, artists, videos)
+                let cardW: CGFloat = min(148, max(124, viewportWidth * 0.36))
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(Array(shelf.items.enumerated()), id: \.offset) { idx, item in
+                            if item.playable {
+                                Button {
+                                    player.playList(shelf.items, startAt: idx, context: shelf.title)
+                                } label: {
+                                    mediaCard(item: item, width: cardW)
+                                }
+                                .buttonStyle(.plain)
+                            } else if !item.browseId.isEmpty {
+                                NavigationLink(value: item) {
+                                    mediaCard(item: item, width: cardW)
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                mediaCard(item: item, width: cardW)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+        }
+    }
+
+    private func mediaCard(item: MusicItem, width: CGFloat) -> some View {
+        let isArtist = item.kind == "Artist"
+        return VStack(alignment: isArtist ? .center : .leading, spacing: 7) {
+            CoverArtwork(
+                urlString: item.thumbnail,
+                size: width,
+                cornerRadius: isArtist ? width / 2 : 12,
+                isCircle: isArtist
+            )
+            Text(item.title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(AppTheme.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if !(item.artists.isEmpty && item.subtitle.isEmpty) {
+                Text(item.artists.isEmpty ? item.subtitle : item.artists)
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .frame(width: width, alignment: isArtist ? .center : .leading)
+    }
+
+    private func loadActive(force: Bool) async {
+        if mode == .home {
+            if force || homeFeed == nil {
+                await loadHome(moodParams: "")
+            }
+        } else if force || exploreFeed == nil {
+            loading = true
+            error = nil
+            do {
+                exploreFeed = try await CoreBridge.explore(cookie: player.cookie, lang: player.language.hlCode)
+            } catch {
+                self.error = error.localizedDescription
+            }
+            loading = false
+        }
+    }
+
+    private func loadHome(moodParams: String) async {
+        loading = true
+        error = nil
+        do {
+            homeFeed = try await CoreBridge.home(
+                cookie: player.cookie,
+                lang: player.language.hlCode,
+                moodParams: moodParams
+            )
+        } catch {
+            self.error = error.localizedDescription
+        }
+        loading = false
+    }
+}

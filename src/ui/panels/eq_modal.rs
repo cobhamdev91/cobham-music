@@ -33,12 +33,14 @@ pub fn show(ctx: &egui::Context, eq: &mut EqSettings, locale: Locale) -> Option<
             }
         });
 
+    let modal_w = (screen.width() - 28.0).clamp(320.0, 500.0);
+    let modal_h = (screen.height() - 28.0).clamp(360.0, 420.0);
     egui::Window::new("eq_modal")
         .title_bar(false)
         .resizable(false)
         .collapsible(false)
         .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .fixed_size(vec2(500.0, 420.0))
+        .fixed_size(vec2(modal_w, modal_h))
         .order(egui::Order::Foreground)
         .frame(
             egui::Frame::new()

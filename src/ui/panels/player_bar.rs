@@ -68,10 +68,10 @@ pub fn show(ui: &mut Ui, props: PlayerBarProps<'_>) -> Vec<PlayerBarAction> {
 
     let full = ui.available_rect_before_wrap();
     ui.allocate_rect(full, Sense::hover());
-    let w = full.width();
-    let mid_w = 224.0_f32.min(w * 0.34);
-    let side_w = ((w - mid_w) / 2.0).max(160.0);
-    let (left_w, right_w) = (side_w, (w - side_w - mid_w).max(160.0));
+    let w = full.width().max(320.0);
+    let mid_w = 216.0_f32.min(w * 0.34);
+    let left_w = ((w - mid_w) * 0.44).max(120.0);
+    let right_w = (w - left_w - mid_w).max(120.0);
     let h = full.height();
 
     let left_rect = Rect::from_min_size(full.min, vec2(left_w, h));
@@ -87,6 +87,7 @@ pub fn show(ui: &mut Ui, props: PlayerBarProps<'_>) -> Vec<PlayerBarAction> {
             .max_rect(left_rect)
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
+            ui.set_clip_rect(left_rect.intersect(ui.clip_rect()));
             ui.spacing_mut().item_spacing.x = 12.0;
             let Some(cur) = props.current else {
                 ui.label(
@@ -239,12 +240,14 @@ pub fn show(ui: &mut Ui, props: PlayerBarProps<'_>) -> Vec<PlayerBarAction> {
         },
     );
 
-    // Right: time, mute + slim volume, lyrics, queue, side panel, expand chevron
+    // Right: time, mute + slim volume, lyrics, queue, eq, mini, side panel, expand chevron
+    // Gracefully collapses lower-priority items on narrow windows to prevent overlap.
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(right_rect)
             .layout(Layout::right_to_left(Align::Center)),
         |ui| {
+            ui.set_clip_rect(right_rect.intersect(ui.clip_rect()));
             ui.spacing_mut().item_spacing.x = 4.0;
 
             if props.current.is_some() {
@@ -277,15 +280,16 @@ pub fn show(ui: &mut Ui, props: PlayerBarProps<'_>) -> Vec<PlayerBarAction> {
                     actions.push(PlayerBarAction::ToggleRightPanel);
                 }
             }
-            if icon_button(
-                ui,
-                regular::PICTURE_IN_PICTURE,
-                tr(locale, Text::MiniPlayerTip),
-                17.5,
-                DIM,
-                false,
-            )
-            .clicked()
+            if right_w >= 210.0
+                && icon_button(
+                    ui,
+                    regular::PICTURE_IN_PICTURE,
+                    tr(locale, Text::MiniPlayerTip),
+                    17.5,
+                    DIM,
+                    false,
+                )
+                .clicked()
             {
                 actions.push(PlayerBarAction::ToggleMiniPlayer);
             }
@@ -304,34 +308,39 @@ pub fn show(ui: &mut Ui, props: PlayerBarProps<'_>) -> Vec<PlayerBarAction> {
             if eq_resp.clicked() {
                 actions.push(PlayerBarAction::OpenEq);
             }
-            if icon_button(
-                ui,
-                regular::QUEUE,
-                tr(locale, Text::QueueBtnTip),
-                17.5,
-                DIM,
-                false,
-            )
-            .clicked()
+            if right_w >= 260.0
+                && icon_button(
+                    ui,
+                    regular::QUEUE,
+                    tr(locale, Text::QueueBtnTip),
+                    17.5,
+                    DIM,
+                    false,
+                )
+                .clicked()
             {
                 actions.push(PlayerBarAction::OpenQueue);
             }
-            if icon_button(
-                ui,
-                regular::MICROPHONE_STAGE,
-                tr(locale, Text::LyricsBtnTip),
-                17.5,
-                DIM,
-                false,
-            )
-            .clicked()
+            if right_w >= 295.0
+                && icon_button(
+                    ui,
+                    regular::MICROPHONE_STAGE,
+                    tr(locale, Text::LyricsBtnTip),
+                    17.5,
+                    DIM,
+                    false,
+                )
+                .clicked()
             {
                 actions.push(PlayerBarAction::OpenLyrics);
             }
 
             let mut vol = props.volume;
-            if slim_slider(ui, &mut vol, 82.0, Color32::WHITE) {
-                actions.push(PlayerBarAction::SetVolume(vol));
+            if right_w >= 340.0 {
+                let slider_w = if right_w >= 430.0 { 82.0 } else { 56.0 };
+                if slim_slider(ui, &mut vol, slider_w, Color32::WHITE) {
+                    actions.push(PlayerBarAction::SetVolume(vol));
+                }
             }
             let (speaker, mute_tip) = if vol <= 0.01 {
                 (regular::SPEAKER_X, tr(locale, Text::UnmuteTip))
@@ -344,7 +353,7 @@ pub fn show(ui: &mut Ui, props: PlayerBarProps<'_>) -> Vec<PlayerBarAction> {
                 actions.push(PlayerBarAction::ToggleMute);
             }
 
-            if props.duration > Duration::ZERO {
+            if props.duration > Duration::ZERO && right_w >= 425.0 {
                 ui.add_space(6.0);
                 let shown_pos = props
                     .seek_drag
