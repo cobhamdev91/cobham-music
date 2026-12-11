@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// Config is stored in ~/.config/ytm-go/config.json (mode 0600: it holds
+// Config is stored in ~/.config/cobham-music/config.json (mode 0600: it holds
 // your YouTube cookie).
 type Config struct {
 	Cookie    string  `json:"cookie"`
@@ -20,7 +20,7 @@ func configPath() string {
 	if err != nil {
 		dir = "."
 	}
-	return filepath.Join(dir, "ytm-go", "config.json")
+	return filepath.Join(dir, "cobham-music", "config.json")
 }
 
 func loadConfig() Config {

@@ -1,4 +1,4 @@
-// ytm-go: a lightweight native YouTube Music client written in Go with Gio.
+// Cobham Music: a lightweight native YouTube Music client written in Go with Gio.
 package main
 
 import (
@@ -23,8 +23,8 @@ import (
 	"gioui.org/widget/material"
 	"golang.org/x/exp/shiny/materialdesign/icons"
 
-	"ytm-go/internal/player"
-	"ytm-go/internal/ytm"
+	"cobham-music/internal/player"
+	"cobham-music/internal/ytm"
 )
 
 type (
@@ -74,7 +74,7 @@ var (
 func main() {
 	go func() {
 		w := new(app.Window)
-		w.Option(app.Title("ytm-go"), app.Size(unit.Dp(1100), unit.Dp(720)),
+		w.Option(app.Title("Cobham Music"), app.Size(unit.Dp(1100), unit.Dp(720)),
 			app.MinSize(unit.Dp(720), unit.Dp(480)))
 		if err := newApp(w).run(); err != nil {
 			log.Fatal(err)
@@ -342,7 +342,7 @@ func (a *App) layoutSidebar(gtx C) D {
 							return icPlayAll.Layout(gtx, colAccent)
 						}),
 						layout.Rigid(layout.Spacer{Width: 8}.Layout),
-						layout.Rigid(a.label(20, "ytm-go", colText, true).Layout),
+						layout.Rigid(a.label(20, "Cobham Music", colText, true).Layout),
 					)
 				})
 			}),

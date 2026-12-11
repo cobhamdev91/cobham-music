@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"os"
 
-	"ytm-go/internal/ytm"
+	"cobham-music/internal/ytm"
 )
 
 func main() {

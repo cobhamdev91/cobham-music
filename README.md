@@ -1,4 +1,4 @@
-# ytm-go
+# Cobham Music
 
 A lightweight native YouTube Music client written in Go, inspired by
 [ytm-rs](https://github.com/cobhamdev91/ytm-rs). The UI is drawn with
@@ -46,9 +46,9 @@ Gio UI ──► internal/ytm (InnerTube JSON API: search, browse, next)
 ## Build & run
 
 ```sh
-go build -o ytm-go . && ./ytm-go
+go build -o cobham-music . && ./cobham-music
 # Windows (cross-compile, no cgo needed):
-GOOS=windows go build -ldflags="-H windowsgui -s -w" -o dist/ytm-go.exe .
+GOOS=windows go build -ldflags="-H windowsgui -s -w" -o dist/cobham-music.exe .
 ```
 
 Debug CLI for the API layer:
@@ -63,7 +63,7 @@ go run ./cmd/ytmcli radio VIDEO_ID
 
 Settings → paste the `Cookie` request header from a signed-in
 music.youtube.com tab (DevTools › Network). It is saved to
-`~/.config/ytm-go/config.json` with mode 0600.
+`~/.config/cobham-music/config.json` with mode 0600.
 
 ## Roadmap
 

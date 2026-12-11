@@ -15,7 +15,7 @@ import (
 
 	"github.com/ebitengine/oto/v3"
 
-	"ytm-go/internal/ytm"
+	"cobham-music/internal/ytm"
 )
 
 const (

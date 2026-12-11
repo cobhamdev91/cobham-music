@@ -1,4 +1,4 @@
-module ytm-go
+module cobham-music
 
 go 1.27.5
 
