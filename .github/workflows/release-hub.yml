@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Linux audio headers
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -104,7 +104,17 @@ jobs:
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev zstd
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev zstd
+
+      - name: Install Windows zstd
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Get-Command zstd -ErrorAction SilentlyContinue)) {
+            choco install zstandard -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install zstandard failed ($LASTEXITCODE)" }
+          }
 
       - name: Install macOS zstd
         if: runner.os == 'macOS'
@@ -228,12 +238,32 @@ jobs:
                   "archive_type": "tar.zst",
               }
 
+          # Parse bilingual release notes from contexts/release/*/*-v<version>.md when present.
+          notes_vi = f"Phát hành Cobham Music v{version}."
+          notes_en = f"Release Cobham Music v{version}."
+          release_files = sorted((repo_root / "contexts/release").glob(f"*/*-v{version}.md")) if (repo_root / "contexts/release").is_dir() else []
+          if release_files:
+              raw_notes = release_files[-1].read_text(encoding="utf-8")
+              vi_idx = raw_notes.find("## Tiếng Việt")
+              en_idx = raw_notes.find("## English")
+              if vi_idx != -1 and en_idx != -1:
+                  vi_body = raw_notes[raw_notes.find("\n", vi_idx) + 1:en_idx].strip()
+                  en_body = raw_notes[raw_notes.find("\n", en_idx) + 1:].strip()
+                  if vi_body:
+                      notes_vi = vi_body
+                  if en_body:
+                      notes_en = en_body
+          Path("/tmp/release-body.md").write_text(
+              f"## Tiếng Việt (vi)\n\n{notes_vi}\n\n## English (en)\n\n{notes_en}\n",
+              encoding="utf-8",
+          )
+
           release_doc = {
               "manifest": manifest,
               "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "release_notes": {
-                  "vi": f"Phát hành Cobham Music v{version}.",
-                  "en": f"Release Cobham Music v{version}.",
+                  "vi": notes_vi,
+                  "en": notes_en,
               },
               "artifacts": artifacts,
           }
@@ -264,7 +294,7 @@ jobs:
           gh release create "${RELEASE_TAG}" \
             --repo "${RELEASE_REPO}" \
             --title "Cobham Music v${APP_VERSION}" \
-            --notes "Cobham Music desktop release v${APP_VERSION} for Cobham Hub." \
+            --notes-file /tmp/release-body.md \
             dist/*.tar.zst dist/SHA256SUMS dist/media/* \
             || gh release upload "${RELEASE_TAG}" --repo "${RELEASE_REPO}" --clobber dist/*.tar.zst dist/SHA256SUMS dist/media/*
           gh api --method POST "repos/${RELEASE_REPO}/dispatches" --input /tmp/catalog-dispatch.json

@@ -11,7 +11,7 @@ WorkflowHub project docs live in the repository under contexts/ and are synced i
 - These locations override skill defaults: write specs to contexts/specs/<YYYY-MM-DD>/<HHMMSS>-<topic>-design.md and plans to contexts/plan/<YYYY-MM-DD>/<HHMMSS>-<feature>.md. Never write to docs/superpowers/.
 - Docs synced from contexts/ are read-only inside WorkflowHub: change them by editing or deleting the file in the repository.
 
-Categories currently present in contexts/: plan, specs
+Categories currently present in contexts/: plan, release, specs
 <!-- workflowhub:doc-conventions:end -->
 
 <!-- workflowhub:mcp-context:start -->
