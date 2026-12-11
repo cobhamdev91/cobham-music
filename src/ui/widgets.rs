@@ -289,7 +289,8 @@ pub fn item_list(
     action
 }
 
-fn item_row(
+/// Single track/item row shared by virtualized lists and Home song shelves.
+pub fn item_row(
     ui: &mut Ui,
     index: usize,
     it: &Item,
@@ -433,4 +434,61 @@ fn second_line(it: &Item) -> String {
         }
         _ => it.subtitle.clone(),
     }
+}
+
+/// Square album/playlist/video card used in Home and Explore horizontal carousels.
+pub fn media_card(ui: &mut Ui, it: &Item, active: bool) -> Response {
+    let card_w = 156.0;
+    let card_h = 216.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::click());
+    let hovered = resp.hovered();
+    let bg = if active {
+        ACTIVE
+    } else if hovered {
+        HOVER
+    } else {
+        CARD
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(CARD_RADIUS), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(CARD_RADIUS),
+        border_stroke(),
+        egui::StrokeKind::Inside,
+    );
+
+    let inner = rect.shrink(10.0);
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
+            let art_size = inner.width();
+            thumb(ui, &it.thumbnail, art_size, it.kind == Kind::Artist);
+            ui.add_space(6.0);
+            let title_col = if active { ACCENT } else { TEXT };
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&it.title)
+                        .strong()
+                        .size(13.5)
+                        .color(title_col),
+                )
+                .truncate()
+                .selectable(false),
+            );
+            let sub = if !it.subtitle.is_empty() {
+                it.subtitle.as_str()
+            } else {
+                it.artists.as_str()
+            };
+            ui.add(
+                egui::Label::new(RichText::new(sub).color(DIM).size(12.0))
+                    .truncate()
+                    .selectable(false),
+            );
+        },
+    );
+    resp
 }

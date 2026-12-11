@@ -7,6 +7,8 @@ vector icons: no embedded browser, so it starts fast and stays light. Inspired b
 
 ## Features
 
+- **Home & Explore feeds** loaded automatically on startup (mood filter chips, song mixes, trending, album/playlist carousels)
+- **Sign in from browser** (1-click import from Firefox, Cốc Cốc, Brave, Chrome, Chromium, Edge, Vivaldi) or paste a cookie manually → personal mixes, **Your playlists** in the sidebar, account profile, Liked songs, and like/unlike
 - Search songs, videos, albums, artists and playlists
 - Open albums, artist pages and playlists; "Play all"
 - Spotify-style right **Now playing** panel (auto-hides on narrow windows):
@@ -46,9 +48,9 @@ cargo test        # unit tests for API parsing, queue, player, i18n, stream vali
 
 ## Signing in
 
-Settings → paste the `Cookie` request header from a signed-in
-music.youtube.com tab (DevTools › Network). It is saved to
-`~/.config/cobham-music/config.json`, readable only by you (`0600`).
+Click **Sign in** in the sidebar (or Home banner / Settings) to import your YouTube Music
+session in one click from an installed browser, or paste the `Cookie` request header manually.
+It is saved to `~/.config/cobham-music/config.json`, readable only by you (`0600`).
 
 ## Project layout
 

@@ -14,9 +14,10 @@ A lightweight native YouTube Music desktop client written in Rust from scratch (
 
 ## File Map
 
-- `src/error.rs`: structured domain errors.
+- `src/error.rs`: structured domain errors (`ApiError`, `StreamError`, `AudioError`, `PlayerError`, `AuthError`).
 - `src/i18n/mod.rs`: SSOT for English/Vietnamese UI text, locale detection and error translation.
-- `src/api/`: InnerTube client (`mod.rs`) and JSON tree-walk parsers (`parse.rs`).
+- `src/auth.rs`: browser detection and one-click YouTube cookie import via `yt-dlp --cookies-from-browser` into a `0600` private temp file (deleted on drop).
+- `src/api/`: InnerTube client (`mod.rs`: home, explore, search, browse, radio, lyrics, artist, playlists, account, like) and JSON parsers (`parse.rs`).
 - `src/queue.rs`: pure queue rules, repeat modes (`Off`, `All`, `One`), deterministic shuffle + history.
 - `src/player.rs`: playback controller depending on `AudioOutput`, `TrackLoader`, and `RadioSource` traits.
 - `src/stream.rs`: validated `yt-dlp` resolver and ranged audio downloader.

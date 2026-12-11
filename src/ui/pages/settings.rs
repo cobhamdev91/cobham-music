@@ -19,6 +19,8 @@ pub struct SettingsState<'a> {
 pub enum SettingsAction {
     Save,
     LanguageChanged,
+    OpenSignIn,
+    SignOut,
 }
 
 pub fn show(ui: &mut Ui, st: SettingsState<'_>) -> Option<SettingsAction> {
@@ -33,11 +35,21 @@ pub fn show(ui: &mut Ui, st: SettingsState<'_>) -> Option<SettingsAction> {
         } else {
             tr(locale, Text::StatusSignedOut)
         };
-        ui.label(
-            RichText::new(format!("{}: {status}", tr(locale, Text::AccountLabel)))
-                .color(DIM)
-                .size(13.5),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{}: {status}", tr(locale, Text::AccountLabel)))
+                    .color(DIM)
+                    .size(13.5),
+            );
+            ui.add_space(10.0);
+            if st.signed_in {
+                if pill_button(ui, tr(locale, Text::SignOutButton), None, false).clicked() {
+                    action = Some(SettingsAction::SignOut);
+                }
+            } else if pill_button(ui, tr(locale, Text::SignInButton), None, true).clicked() {
+                action = Some(SettingsAction::OpenSignIn);
+            }
+        });
         ui.add_space(18.0);
 
         ui.label(RichText::new(tr(locale, Text::LanguageLabel)).strong());

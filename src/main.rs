@@ -4,6 +4,7 @@
 
 mod api;
 mod audio;
+mod auth;
 mod config;
 mod decode;
 mod error;

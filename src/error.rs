@@ -125,3 +125,29 @@ impl fmt::Display for PlayerError {
 }
 
 impl std::error::Error for PlayerError {}
+
+/// Errors returned while importing a YouTube Music session from a browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthError {
+    InvalidBrowserSpec,
+    YtdlpNotFound,
+    ExportFailed(String),
+    NoYoutubeSession,
+    Io(String),
+}
+
+impl fmt::Display for AuthError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidBrowserSpec => f.write_str("invalid browser specification"),
+            Self::YtdlpNotFound => f.write_str("yt-dlp is not installed"),
+            Self::ExportFailed(msg) => write!(f, "browser cookie import failed: {msg}"),
+            Self::NoYoutubeSession => {
+                f.write_str("no signed-in YouTube Music session found in that browser")
+            }
+            Self::Io(msg) => write!(f, "temporary cookie file error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for AuthError {}

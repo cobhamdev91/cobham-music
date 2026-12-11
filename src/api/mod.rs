@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 
 use crate::error::ApiError;
-pub use parse::{ArtistInfo, Item, Kind, Lyrics, sized_thumbnail};
+pub use parse::{AccountInfo, ArtistInfo, Feed, Item, Kind, Lyrics, ShelfStyle, sized_thumbnail};
 
 const ORIGIN: &str = "https://music.youtube.com";
 const CLIENT_NAME: &str = "WEB_REMIX";
@@ -73,10 +73,11 @@ fn is_valid_id(id: &str) -> bool {
 pub struct Client {
     http: reqwest::blocking::Client,
     cookie: String,
+    hl: &'static str,
 }
 
 impl Client {
-    pub fn new(cookie: &str) -> Self {
+    pub fn with_lang(cookie: &str, hl: &'static str) -> Self {
         let http = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(20))
             .user_agent(USER_AGENT)
@@ -86,6 +87,7 @@ impl Client {
         Self {
             http,
             cookie: cookie.trim().to_owned(),
+            hl,
         }
     }
 
@@ -112,7 +114,7 @@ impl Client {
 
     fn call(&self, endpoint: &str, mut body: Value) -> Result<Value, ApiError> {
         body["context"] = json!({
-            "client": { "clientName": CLIENT_NAME, "clientVersion": CLIENT_VERSION, "hl": "en" },
+            "client": { "clientName": CLIENT_NAME, "clientVersion": CLIENT_VERSION, "hl": self.hl },
             "user": {},
         });
         let mut req = self
@@ -209,6 +211,42 @@ impl Client {
             return Err(ApiError::NotSignedIn);
         }
         self.browse("VLLM")
+    }
+
+    /// Loads the Home music feed (`FEmusic_home`), optionally filtered by a mood chip.
+    pub fn home(&self, mood_params: Option<&str>) -> Result<Feed, ApiError> {
+        let mut body = json!({ "browseId": "FEmusic_home" });
+        if let Some(params) = mood_params
+            && !params.is_empty()
+        {
+            body["params"] = json!(params);
+        }
+        let root = self.call("browse", body)?;
+        Ok(parse::feed(&root))
+    }
+
+    /// Loads the Explore feed (`FEmusic_explore`: Trending, New music videos…).
+    pub fn explore(&self) -> Result<Feed, ApiError> {
+        let root = self.call("browse", json!({ "browseId": "FEmusic_explore" }))?;
+        Ok(parse::feed(&root))
+    }
+
+    /// Loads the signed-in user's saved/created playlists for the sidebar.
+    pub fn library_playlists(&self) -> Result<Vec<Item>, ApiError> {
+        if !self.signed_in() {
+            return Err(ApiError::NotSignedIn);
+        }
+        let root = self.call("browse", json!({ "browseId": "FEmusic_liked_playlists" }))?;
+        Ok(parse::library_playlists(&root))
+    }
+
+    /// Loads the signed-in account's display name, handle and avatar.
+    pub fn account(&self) -> Result<Option<AccountInfo>, ApiError> {
+        if !self.signed_in() {
+            return Err(ApiError::NotSignedIn);
+        }
+        let root = self.call("account/account_menu", json!({}))?;
+        Ok(parse::account_info(&root))
     }
 
     /// Fetches artist details and lyrics for the Now Playing right panel.

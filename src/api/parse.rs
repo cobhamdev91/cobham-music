@@ -60,6 +60,44 @@ pub struct TrackExtras {
     pub liked: Option<bool>,
 }
 
+/// Filter chip shown at the top of the Home feed (e.g. Relax, Focus, Workout).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MoodChip {
+    pub title: String,
+    pub params: String,
+    pub selected: bool,
+}
+
+/// Visual presentation of a Home / Explore shelf.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShelfStyle {
+    Songs,
+    Cards,
+}
+
+/// One titled section on Home or Explore (Quick picks, New & Now, Trending…).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shelf {
+    pub title: String,
+    pub style: ShelfStyle,
+    pub items: Vec<Item>,
+}
+
+/// Parsed Home or Explore feed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Feed {
+    pub chips: Vec<MoodChip>,
+    pub shelves: Vec<Shelf>,
+}
+
+/// Signed-in YouTube Music account profile.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccountInfo {
+    pub name: String,
+    pub handle: String,
+    pub avatar: String,
+}
+
 // ---- small JSON helpers -----------------------------------------------------
 
 fn s(v: &Value, ptr: &str) -> String {
@@ -525,6 +563,156 @@ pub fn artist_info(root: &Value) -> ArtistInfo {
     }
 }
 
+/// Parses a `musicTwoRowItemRenderer` card (album, playlist, artist, or playable song/video).
+fn two_row_item(r: &Value) -> Option<Item> {
+    let title = text(r.get("title"));
+    if title.is_empty() {
+        return None;
+    }
+    let sub_runs = runs(r.get("subtitle"));
+    let subtitle = sub_runs
+        .iter()
+        .map(|r| r.text.trim())
+        .filter(|t| !t.is_empty() && *t != "•")
+        .collect::<Vec<_>>()
+        .join(" • ");
+    let thumb = thumbnail(r.get("thumbnailRenderer"));
+
+    let mut video_id = s(r, "/navigationEndpoint/watchEndpoint/videoId");
+    if video_id.is_empty() {
+        video_id = s(
+            r,
+            "/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId",
+        );
+    }
+    let browse_id = s(r, "/navigationEndpoint/browseEndpoint/browseId");
+    let page_type = s(
+        r,
+        "/navigationEndpoint/browseEndpoint/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType",
+    );
+    let byline = split_byline(&sub_runs);
+
+    let (kind, final_video, final_browse) = match (browse_id.is_empty(), page_type.as_str()) {
+        (false, "MUSIC_PAGE_TYPE_ARTIST") => (Kind::Artist, String::new(), browse_id),
+        (false, "MUSIC_PAGE_TYPE_ALBUM") => (Kind::Album, String::new(), browse_id),
+        (false, "MUSIC_PAGE_TYPE_PLAYLIST") => (Kind::Playlist, String::new(), browse_id),
+        _ if !video_id.is_empty() => (Kind::Song, video_id, String::new()),
+        (false, _) => (Kind::Playlist, String::new(), browse_id),
+        _ => return None,
+    };
+
+    Some(Item {
+        kind,
+        title,
+        artists: byline.artists,
+        artist_id: byline.artist_id,
+        album: byline.album,
+        duration: String::new(),
+        subtitle,
+        thumbnail: thumb,
+        video_id: final_video,
+        browse_id: final_browse,
+    })
+}
+
+/// Parses a Home or Explore `browse` response into mood chips and shelves.
+pub fn feed(root: &Value) -> Feed {
+    let mut chips = Vec::new();
+    walk(root, &mut |m| match m.get("chipCloudChipRenderer") {
+        Some(c) => {
+            let title = text(c.get("text"));
+            let params = s(c, "/navigationEndpoint/browseEndpoint/params");
+            let selected = c
+                .get("isSelected")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !title.is_empty() && !params.is_empty() {
+                chips.push(MoodChip {
+                    title,
+                    params,
+                    selected,
+                });
+            }
+            false
+        }
+        None => true,
+    });
+
+    let mut shelves = Vec::new();
+    walk(root, &mut |m| match m.get("musicCarouselShelfRenderer") {
+        Some(sh) => {
+            let title = text(sh.pointer("/header/musicCarouselShelfBasicHeaderRenderer/title"));
+            let contents = sh
+                .get("contents")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let mut songs = Vec::new();
+            let mut cards = Vec::new();
+            for entry in contents {
+                if let Some(r) = entry.get("musicResponsiveListItemRenderer") {
+                    songs.extend(list_item(r));
+                } else if let Some(r) = entry.get("musicTwoRowItemRenderer") {
+                    cards.extend(two_row_item(r));
+                }
+            }
+            if !songs.is_empty() {
+                shelves.push(Shelf {
+                    title,
+                    style: ShelfStyle::Songs,
+                    items: songs,
+                });
+            } else if !cards.is_empty() {
+                shelves.push(Shelf {
+                    title,
+                    style: ShelfStyle::Cards,
+                    items: cards,
+                });
+            }
+            false
+        }
+        None => true,
+    });
+
+    Feed { chips, shelves }
+}
+
+/// Parses `FEmusic_liked_playlists` into the signed-in user's playlists.
+pub fn library_playlists(root: &Value) -> Vec<Item> {
+    let mut out = Vec::new();
+    walk(root, &mut |m| match m.get("musicTwoRowItemRenderer") {
+        Some(r) => {
+            if let Some(it) = two_row_item(r)
+                && !it.browse_id.is_empty()
+                && it.browse_id != "VLLM"
+            {
+                out.push(it);
+            }
+            false
+        }
+        None => true,
+    });
+    out
+}
+
+/// Parses `account/account_menu` into the signed-in user's name, handle and avatar.
+pub fn account_info(root: &Value) -> Option<AccountInfo> {
+    let h = find(root, "activeAccountHeaderRenderer")?;
+    let name = text(h.get("accountName"));
+    if name.is_empty() {
+        return None;
+    }
+    let mut handle = text(h.get("channelHandle"));
+    if handle.is_empty() {
+        handle = text(h.get("email"));
+    }
+    Some(AccountInfo {
+        name,
+        handle,
+        avatar: thumbnail(h.get("accountPhoto")),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -615,6 +803,68 @@ mod tests {
         assert_eq!(unescape("S&#417n T&#249;ng"), "Sơn Tùng");
         assert_eq!(unescape("A &amp; B &#x41; &#39;x&#39;"), "A & B A 'x'");
         assert_eq!(unescape("Tom & Jerry &#"), "Tom & Jerry &#");
+    }
+
+    #[test]
+    fn parses_home_feed_and_account() {
+        let home = json!({
+            "header": { "chipCloudRenderer": { "chips": [
+                { "chipCloudChipRenderer": {
+                    "text": { "runs": [{ "text": "Relax" }] },
+                    "isSelected": true,
+                    "navigationEndpoint": { "browseEndpoint": { "browseId": "FEmusic_home", "params": "p_relax" } }
+                }}
+            ]}},
+            "contents": [
+                { "musicCarouselShelfRenderer": {
+                    "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Quick picks" }] } } },
+                    "contents": [
+                        { "musicResponsiveListItemRenderer": {
+                            "flexColumns": [
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Track A" }] } } },
+                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [artist_run("Artist A")] } } }
+                            ],
+                            "playlistItemData": { "videoId": "vidA" }
+                        }}
+                    ]
+                }},
+                { "musicCarouselShelfRenderer": {
+                    "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "New & Now" }] } } },
+                    "contents": [
+                        { "musicTwoRowItemRenderer": {
+                            "title": { "runs": [{ "text": "RELEASED" }] },
+                            "subtitle": { "runs": [{ "text": "Playlist" }] },
+                            "navigationEndpoint": { "browseEndpoint": {
+                                "browseId": "VLRD123",
+                                "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": {
+                                    "pageType": "MUSIC_PAGE_TYPE_PLAYLIST"
+                                }}
+                            }},
+                            "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "cover" }] } } }
+                        }}
+                    ]
+                }}
+            ]
+        });
+        let f = feed(&home);
+        assert_eq!(f.chips.len(), 1);
+        assert_eq!(f.chips[0].title, "Relax");
+        assert!(f.chips[0].selected);
+        assert_eq!(f.shelves.len(), 2);
+        assert_eq!(f.shelves[0].style, ShelfStyle::Songs);
+        assert_eq!(f.shelves[0].items[0].video_id, "vidA");
+        assert_eq!(f.shelves[1].style, ShelfStyle::Cards);
+        assert_eq!(f.shelves[1].items[0].browse_id, "VLRD123");
+
+        let acc_json = json!({ "actions": [{ "activeAccountHeaderRenderer": {
+            "accountName": { "runs": [{ "text": "Cobham Dev" }] },
+            "channelHandle": { "runs": [{ "text": "@cobhamdev91" }] },
+            "accountPhoto": { "thumbnails": [{ "url": "avatar.jpg" }] }
+        }}] });
+        let acc = account_info(&acc_json).unwrap();
+        assert_eq!(acc.name, "Cobham Dev");
+        assert_eq!(acc.handle, "@cobhamdev91");
+        assert_eq!(acc.avatar, "avatar.jpg");
     }
 
     #[test]

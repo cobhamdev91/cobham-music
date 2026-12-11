@@ -8,7 +8,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::api::Filter;
-use crate::error::{ApiError, AudioError, PlayerError, StreamError};
+use crate::error::{ApiError, AudioError, AuthError, PlayerError, StreamError};
 
 /// Language preference stored in configuration.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -24,6 +24,16 @@ pub enum Language {
 pub enum Locale {
     En,
     Vi,
+}
+
+impl Locale {
+    /// Two-letter `hl` language code passed to YouTube Music's InnerTube API.
+    pub fn hl_code(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::Vi => "vi",
+        }
+    }
 }
 
 impl Language {
@@ -58,10 +68,28 @@ fn detect_locale() -> Locale {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Text {
     AppTitle,
+    NavHome,
+    NavExplore,
     NavSearch,
     NavLiked,
     NavQueue,
     NavSettings,
+
+    HomeTitle,
+    ExploreTitle,
+    RefreshTip,
+    YourPlaylists,
+    SignInButton,
+    SignOutButton,
+    SignInDialogTitle,
+    SignInFromBrowser,
+    SignInManualCookie,
+    SignInBrowserHint,
+    SignInImporting,
+    SignInBannerTitle,
+    SignInBannerDesc,
+    SignOutTip,
+    OpenYtmTip,
 
     FilterSongs,
     FilterVideos,
@@ -141,6 +169,10 @@ pub fn tr(locale: Locale, text: Text) -> &'static str {
     match (locale, text) {
         (_, AppTitle) => "Cobham Music",
 
+        (Locale::En, NavHome) => "Home",
+        (Locale::Vi, NavHome) => "Trang chủ",
+        (Locale::En, NavExplore) => "Explore",
+        (Locale::Vi, NavExplore) => "Khám phá",
         (Locale::En, NavSearch) => "Search",
         (Locale::Vi, NavSearch) => "Tìm kiếm",
         (Locale::En, NavLiked) => "Liked songs",
@@ -149,6 +181,47 @@ pub fn tr(locale: Locale, text: Text) -> &'static str {
         (Locale::Vi, NavQueue) => "Hàng đợi",
         (Locale::En, NavSettings) => "Settings",
         (Locale::Vi, NavSettings) => "Cài đặt",
+
+        (Locale::En, HomeTitle) => "Home",
+        (Locale::Vi, HomeTitle) => "Trang chủ",
+        (Locale::En, ExploreTitle) => "Explore",
+        (Locale::Vi, ExploreTitle) => "Khám phá",
+        (Locale::En, RefreshTip) => "Refresh",
+        (Locale::Vi, RefreshTip) => "Làm mới",
+        (Locale::En, YourPlaylists) => "YOUR PLAYLISTS",
+        (Locale::Vi, YourPlaylists) => "PLAYLIST CỦA BẠN",
+        (Locale::En, SignInButton) => "Sign in",
+        (Locale::Vi, SignInButton) => "Đăng nhập",
+        (Locale::En, SignOutButton) => "Sign out",
+        (Locale::Vi, SignOutButton) => "Đăng xuất",
+        (Locale::En, SignInDialogTitle) => "Sign in to YouTube Music",
+        (Locale::Vi, SignInDialogTitle) => "Đăng nhập YouTube Music",
+        (Locale::En, SignInFromBrowser) => "From browser",
+        (Locale::Vi, SignInFromBrowser) => "Từ trình duyệt",
+        (Locale::En, SignInManualCookie) => "Paste cookie",
+        (Locale::Vi, SignInManualCookie) => "Dán cookie",
+        (Locale::En, SignInBrowserHint) => {
+            "Pick a browser where you are already signed in to music.youtube.com. \
+             Cobham Music imports only your YouTube session cookies and saves them locally (mode 0600)."
+        }
+        (Locale::Vi, SignInBrowserHint) => {
+            "Chọn trình duyệt bạn đã đăng nhập sẵn music.youtube.com. \
+             Cobham Music chỉ nhập cookie phiên YouTube và lưu cục bộ trên máy (quyền 0600)."
+        }
+        (Locale::En, SignInImporting) => "Importing session from browser…",
+        (Locale::Vi, SignInImporting) => "Đang nhập phiên đăng nhập từ trình duyệt…",
+        (Locale::En, SignInBannerTitle) => "Sign in for your personal mixes & playlists",
+        (Locale::Vi, SignInBannerTitle) => "Đăng nhập để xem bản phối & playlist của bạn",
+        (Locale::En, SignInBannerDesc) => {
+            "Import your YouTube Music session in one click from Firefox, Cốc Cốc, Brave or Chrome."
+        }
+        (Locale::Vi, SignInBannerDesc) => {
+            "Nhập phiên YouTube Music bằng 1 chạm từ Firefox, Cốc Cốc, Brave hoặc Chrome."
+        }
+        (Locale::En, SignOutTip) => "Sign out",
+        (Locale::Vi, SignOutTip) => "Đăng xuất",
+        (Locale::En, OpenYtmTip) => "Open music.youtube.com",
+        (Locale::Vi, OpenYtmTip) => "Mở music.youtube.com",
 
         (Locale::En, FilterSongs) => "Songs",
         (Locale::Vi, FilterSongs) => "Bài hát",
@@ -487,6 +560,33 @@ pub fn tr_player_error(locale: Locale, err: &PlayerError) -> String {
     }
 }
 
+pub fn tr_auth_error(locale: Locale, err: &AuthError) -> String {
+    match (locale, err) {
+        (Locale::En, AuthError::InvalidBrowserSpec) => "Invalid browser selection.".into(),
+        (Locale::Vi, AuthError::InvalidBrowserSpec) => "Lựa chọn trình duyệt không hợp lệ.".into(),
+        (Locale::En, AuthError::YtdlpNotFound) => "yt-dlp is not installed.".into(),
+        (Locale::Vi, AuthError::YtdlpNotFound) => "Chưa cài yt-dlp trên máy.".into(),
+        (Locale::En, AuthError::ExportFailed(msg)) => {
+            format!("Could not read browser cookies: {msg}")
+        }
+        (Locale::Vi, AuthError::ExportFailed(msg)) => {
+            format!("Không đọc được cookie trình duyệt: {msg}")
+        }
+        (Locale::En, AuthError::NoYoutubeSession) => {
+            "No signed-in YouTube Music account found in that browser. \
+             Open music.youtube.com in it and sign in first."
+                .into()
+        }
+        (Locale::Vi, AuthError::NoYoutubeSession) => {
+            "Không tìm thấy tài khoản YouTube Music đã đăng nhập trong trình duyệt này. \
+             Hãy mở music.youtube.com trên trình duyệt đó và đăng nhập trước."
+                .into()
+        }
+        (Locale::En, AuthError::Io(msg)) => format!("Could not access temp cookie file: {msg}"),
+        (Locale::Vi, AuthError::Io(msg)) => format!("Lỗi tệp cookie tạm: {msg}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,10 +595,27 @@ mod tests {
     fn all_texts_non_empty_in_both_locales() {
         let all = [
             Text::AppTitle,
+            Text::NavHome,
+            Text::NavExplore,
             Text::NavSearch,
             Text::NavLiked,
             Text::NavQueue,
             Text::NavSettings,
+            Text::HomeTitle,
+            Text::ExploreTitle,
+            Text::RefreshTip,
+            Text::YourPlaylists,
+            Text::SignInButton,
+            Text::SignOutButton,
+            Text::SignInDialogTitle,
+            Text::SignInFromBrowser,
+            Text::SignInManualCookie,
+            Text::SignInBrowserHint,
+            Text::SignInImporting,
+            Text::SignInBannerTitle,
+            Text::SignInBannerDesc,
+            Text::SignOutTip,
+            Text::OpenYtmTip,
             Text::FilterSongs,
             Text::FilterVideos,
             Text::FilterAlbums,

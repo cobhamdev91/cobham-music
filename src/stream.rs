@@ -202,7 +202,7 @@ mod live_tests {
     #[test]
     #[ignore]
     fn search_fetch_and_decode() {
-        let api = Client::new("");
+        let api = Client::with_lang("", "en");
         let songs = api
             .search("Son Tung M-TP Noi nay co anh", Filter::Songs)
             .unwrap();
@@ -239,7 +239,7 @@ mod live_tests {
     #[test]
     #[ignore]
     fn browse_album_and_radio() {
-        let api = Client::new("");
+        let api = Client::with_lang("", "en");
         let albums = api.search("Sky Decade", Filter::Albums).unwrap();
         let page = api.browse(&albums[0].browse_id).unwrap();
         println!("album {} with {} tracks", page.title, page.items.len());
