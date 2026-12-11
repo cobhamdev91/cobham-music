@@ -19,6 +19,16 @@
       "versions": [
         {
           "version": "0.1.0",
+          "buildVersion": "6",
+          "date": "2026-12-11T18:24:59Z",
+          "localizedDescription": "Build 6 (072fa71) — full-screen mobile UI, audio-only HLS playback, synced lyrics, offline downloads, and SideStore auto-updates.",
+          "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/ios-latest/CobhamMusic-iOS.ipa",
+          "size": 2529931,
+          "sha256": "49dc3c4b0521824609b2f571999c9560d864fde7f8950a6c7713d7a89d0ba745",
+          "minOSVersion": "16.0"
+        },
+        {
+          "version": "0.1.0",
           "date": "2026-12-11",
           "localizedDescription": "Initial iOS release powered by shared Rust core (cobham-ios-ffi), pure-Rust InnerTube stream resolution, synced lyrics, offline downloads, and background audio.",
           "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/v0.1.0/CobhamMusic-iOS.ipa",
