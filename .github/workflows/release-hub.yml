@@ -87,15 +87,15 @@ jobs:
             target: x86_64-unknown-linux-gnu
             bin: cobham-music
           - platform: windows-amd64
-            os: windows-2022
+            os: windows-latest
             target: x86_64-pc-windows-msvc
             bin: cobham-music.exe
           - platform: darwin-arm64
-            os: macos-14
+            os: macos-latest
             target: aarch64-apple-darwin
             bin: cobham-music
           - platform: darwin-amd64
-            os: macos-14
+            os: macos-latest
             target: x86_64-apple-darwin
             bin: cobham-music
     runs-on: ${{ matrix.os }}

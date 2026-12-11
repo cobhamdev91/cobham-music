@@ -6,7 +6,7 @@ Cobham Music iOS dùng lõi **Rust** (`crates/cobham-ios-ffi`, lấy stream tr�
 
 ## Cách 1 — Cài nhanh qua AltStore / SideStore (khuyên dùng, không cần máy Mac)
 
-1. Push repo lên GitHub và chạy workflow **Build iOS IPA** (`.github/workflows/build-ios.yml`) trên GitHub Actions (`macos-14`) để tự tạo file `CobhamMusic-iOS.ipa` (hoặc tạo tag `v0.1.0` khi sẵn sàng phát hành).
+1. Push repo lên GitHub và chạy workflow **Build iOS IPA** (`.github/workflows/build-ios.yml`) trên GitHub Actions (`macos-latest`) để tự tạo file `CobhamMusic-iOS.ipa` (hoặc tạo tag `v0.1.0` khi sẵn sàng phát hành).
 2. Trên iPhone đã cài **SideStore** (tự gia hạn qua Wi-Fi không cần cắm máy tính) hoặc **AltStore**:
    - Mở mục **Sources → `+`** và dán URL file `altstore-source.json` của repo (hoặc mở trực tiếp file `CobhamMusic-iOS.ipa` tải từ GitHub Actions Artifacts / Releases).
    - Bấm **Install** — AltStore/SideStore sẽ tự ký app bằng Apple ID cá nhân của bạn.

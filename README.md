@@ -61,7 +61,7 @@ cargo test --workspace   # unit tests for core, desktop, EQ DSP, offline store, 
 ## Cobham Hub (Desktop) & iOS (iPhone)
 
 - **Cobham Hub integration:** [cobham-app.json](cobham-app.json) declares `id: "cobham-music"`, `sidecars: ["yt-dlp"]`, `icon: "build/appicon.png"`, and store metadata under `docs/cobham-hub/`. When launched by Cobham Hub (`cobham-run`), config and offline downloads live cleanly inside `$COBHAM_DATA_DIR`. Release via `.github/workflows/release-hub.yml` (publishes `.tar.zst` bundles to `cobhamdev91/cobham-releases` and dispatches `catalog-update`).
-- **iOS (SwiftUI + Rust core):** `crates/cobham-ios-ffi` compiles the shared Rust core (with pure-Rust InnerTube `IOS` stream resolution — no `yt-dlp` needed) as a static library linked by the SwiftUI app in `ios/`. Built automatically as an unsigned `.ipa` via `.github/workflows/build-ios.yml` (`macos-14`) for AltStore / SideStore installation (`docs/ios/altstore-source.json`, see [docs/ios/INSTALL.md](docs/ios/INSTALL.md)).
+- **iOS (SwiftUI + Rust core):** `crates/cobham-ios-ffi` compiles the shared Rust core (with pure-Rust InnerTube `IOS` stream resolution — no `yt-dlp` needed) as a static library linked by the SwiftUI app in `ios/`. Built automatically as an unsigned `.ipa` via `.github/workflows/build-ios.yml` (`macos-latest`) for AltStore / SideStore installation (`docs/ios/altstore-source.json`, see [docs/ios/INSTALL.md](docs/ios/INSTALL.md)).
 - **Privacy & Policy:** [PRIVACY.md](PRIVACY.md), [TERMS.md](TERMS.md), and Apple's iOS 17+ `ios/CobhamMusic/PrivacyInfo.xcprivacy`.
 
 ## Signing in
