@@ -90,13 +90,9 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             bin: cobham-music.exe
-          - platform: darwin-arm64
+          - platform: darwin-both
             os: macos-latest
             target: aarch64-apple-darwin
-            bin: cobham-music
-          - platform: darwin-amd64
-            os: macos-latest
-            target: x86_64-apple-darwin
             bin: cobham-music
     runs-on: ${{ matrix.os }}
     steps:
@@ -122,12 +118,9 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.platform == 'darwin-both' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
 
-      - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }} --bin cobham-music
-
-      - name: Package .tar.zst bundle
+      - name: Build & package .tar.zst bundle(s)
         shell: bash
         env:
           APP_ID: ${{ needs.prepare.outputs.app_id }}
@@ -137,18 +130,28 @@ jobs:
           BIN_NAME: ${{ matrix.bin }}
         run: |
           set -euo pipefail
-          STAGE="stage-${PLATFORM}"
-          mkdir -p "${STAGE}/build"
-          cp "target/${TARGET}/release/${BIN_NAME}" "${STAGE}/${BIN_NAME}"
-          cp cobham-app.json "${STAGE}/cobham-app.json"
-          cp build/appicon.png "${STAGE}/build/appicon.png"
-          ARCHIVE="${APP_ID}-${APP_VERSION}-${PLATFORM}.tar.zst"
-          tar -C "${STAGE}" -cf - . | zstd -19 -o "${ARCHIVE}"
+          package_one() {
+            local plat="$1"
+            local tgt="$2"
+            cargo build --release --target "${tgt}" --bin cobham-music
+            local stage="stage-${plat}"
+            mkdir -p "${stage}/build"
+            cp "target/${tgt}/release/${BIN_NAME}" "${stage}/${BIN_NAME}"
+            cp cobham-app.json "${stage}/cobham-app.json"
+            cp build/appicon.png "${stage}/build/appicon.png"
+            tar -C "${stage}" -cf - . | zstd -19 -o "${APP_ID}-${APP_VERSION}-${plat}.tar.zst"
+          }
+          if [ "${PLATFORM}" = "darwin-both" ]; then
+            package_one "darwin-arm64" "aarch64-apple-darwin"
+            package_one "darwin-amd64" "x86_64-apple-darwin"
+          else
+            package_one "${PLATFORM}" "${TARGET}"
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
           name: bundle-${{ matrix.platform }}
-          path: "${{ needs.prepare.outputs.app_id }}-${{ needs.prepare.outputs.version }}-${{ matrix.platform }}.tar.zst"
+          path: "${{ needs.prepare.outputs.app_id }}-${{ needs.prepare.outputs.version }}-*.tar.zst"
 
   publish:
     name: Publish to cobham-releases & Dispatch Hub Catalog
