@@ -103,6 +103,7 @@ struct TrackDetails: Codable {
 
 struct ResolvedStream: Codable {
     let url: String
+    let hlsUrl: String?
     let mimeType: String
     let bitrate: UInt64
     let durationSecs: Double
@@ -111,6 +112,7 @@ struct ResolvedStream: Codable {
 
     enum CodingKeys: String, CodingKey {
         case url, bitrate
+        case hlsUrl = "hls_url"
         case mimeType = "mime_type"
         case durationSecs = "duration_secs"
         case contentLength = "content_length"

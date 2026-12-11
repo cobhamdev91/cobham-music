@@ -57,6 +57,8 @@ final class AudioPlayerManager: ObservableObject {
     private let player = AVPlayer()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var failObserver: NSObjectProtocol?
+    private var statusObserver: NSKeyValueObservation?
     private var loadTask: Task<Void, Never>?
 
     private var downloadsDir: URL {
@@ -126,6 +128,18 @@ final class AudioPlayerManager: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in self?.next(automatic: true) }
+        }
+        failObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            Task { @MainActor in
+                self?.isPlaying = false
+                self?.isLoading = false
+                self?.errorMessage = err?.localizedDescription ?? "Playback failed."
+            }
         }
     }
 
@@ -207,6 +221,7 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func resume() {
+        try? AVAudioSession.sharedInstance().setActive(true)
         player.play()
         isPlaying = true
         updateNowPlayingInfo()
@@ -272,9 +287,34 @@ final class AudioPlayerManager: ObservableObject {
         loadCurrent()
     }
 
+    private func observeItem(_ playerItem: AVPlayerItem, trackId: String) {
+        statusObserver?.invalidate()
+        statusObserver = playerItem.observe(\.status, options: [.new]) { [weak self] item, _ in
+            Task { @MainActor in
+                guard let self, self.current?.videoId == trackId else { return }
+                switch item.status {
+                case .readyToPlay:
+                    self.isLoading = false
+                    let dur = item.duration.seconds
+                    if dur.isFinite && dur > 0 {
+                        self.duration = dur
+                        self.updateNowPlayingInfo()
+                    }
+                case .failed:
+                    self.isLoading = false
+                    self.isPlaying = false
+                    self.errorMessage = item.error?.localizedDescription ?? "Unable to play this audio stream."
+                default:
+                    break
+                }
+            }
+        }
+    }
+
     private func loadCurrent() {
         guard let item = current else { return }
         loadTask?.cancel()
+        statusObserver?.invalidate()
         errorMessage = nil
         details = nil
         position = 0
@@ -296,8 +336,9 @@ final class AudioPlayerManager: ObservableObject {
 
             // Prefer offline file when already downloaded.
             if let localURL = localAudioURL(for: item.videoId), FileManager.default.fileExists(atPath: localURL.path) {
-                let asset = AVURLAsset(url: localURL)
-                player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
+                let playerItem = AVPlayerItem(url: localURL)
+                observeItem(playerItem, trackId: item.videoId)
+                player.replaceCurrentItem(with: playerItem)
                 duration = downloads.first(where: { $0.item.videoId == item.videoId })?.durationSecs ?? 0
                 isLoading = false
                 resume()
@@ -308,12 +349,17 @@ final class AudioPlayerManager: ObservableObject {
             do {
                 let stream = try await CoreBridge.resolveStream(videoId: item.videoId, quality: activeQuality)
                 guard !Task.isCancelled, current?.videoId == item.videoId else { return }
-                guard let url = URL(string: stream.url) else { return }
-                let headers = ["User-Agent": stream.userAgent]
-                let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-                player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
+                // Prefer native Apple audio-only HLS (.m3u8) for instant iOS AVPlayer playback.
+                let playURLString = stream.hlsUrl ?? stream.url
+                guard let url = URL(string: playURLString) else {
+                    isLoading = false
+                    errorMessage = "Invalid audio stream URL."
+                    return
+                }
+                let playerItem = AVPlayerItem(url: url)
+                observeItem(playerItem, trackId: item.videoId)
+                player.replaceCurrentItem(with: playerItem)
                 duration = stream.durationSecs
-                isLoading = false
                 resume()
                 updateNowPlayingInfo()
             } catch {
@@ -345,7 +391,15 @@ final class AudioPlayerManager: ObservableObject {
                 guard let url = URL(string: stream.url), let dest = localAudioURL(for: item.videoId) else { return }
                 var req = URLRequest(url: url)
                 req.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
-                let (data, _) = try await URLSession.shared.data(for: req)
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    throw NSError(
+                        domain: "CobhamDownload",
+                        code: http.statusCode,
+                        userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"]
+                    )
+                }
+                guard !data.isEmpty else { return }
                 try FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
                 try data.write(to: dest, options: .atomic)
                 let entry = DownloadedItem(item: item, durationSecs: stream.durationSecs, sizeBytes: UInt64(data.count))
