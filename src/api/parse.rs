@@ -1,7 +1,7 @@
-//! Turning InnerTube's deeply nested JSON into flat [`Item`]s.
+//! Turning InnerTube's deeply nested JSON into flat domain structs.
 //!
 //! The responses change shape often, so instead of fixed paths to the lists
-//! we walk the whole tree looking for the row renderers we know.
+//! we walk the whole tree looking for the renderers we know.
 
 use serde_json::Value;
 
@@ -21,6 +21,7 @@ pub struct Item {
     pub kind: Kind,
     pub title: String,
     pub artists: String,
+    pub artist_id: String,
     pub album: String,
     pub duration: String,
     pub subtitle: String,
@@ -33,6 +34,30 @@ impl Item {
     pub fn playable(&self) -> bool {
         !self.video_id.is_empty()
     }
+}
+
+/// Artist details shown in the Now Playing panel's "About the artist" card.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ArtistInfo {
+    pub name: String,
+    pub banner: String,
+    pub monthly_audience: String,
+    pub subscribers: String,
+    pub description: String,
+}
+
+/// Song lyrics fetched from YouTube Music's lyrics tab.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lyrics {
+    pub text: String,
+    pub source: String,
+}
+
+/// Metadata returned alongside a song's "Up next" response.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackExtras {
+    pub lyrics_browse_id: Option<String>,
+    pub liked: Option<bool>,
 }
 
 // ---- small JSON helpers -----------------------------------------------------
@@ -77,6 +102,7 @@ fn find<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
 struct Run {
     text: String,
     page_type: String,
+    browse_id: String,
 }
 
 /// Decodes HTML character references. YouTube sometimes sends numeric ones
@@ -143,6 +169,7 @@ fn runs(v: Option<&Value>) -> Vec<Run> {
                 r,
                 "/navigationEndpoint/browseEndpoint/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType",
             ),
+            browse_id: s(r, "/navigationEndpoint/browseEndpoint/browseId"),
         })
         .collect()
 }
@@ -175,6 +202,23 @@ fn thumbnail(v: Option<&Value>) -> String {
     url
 }
 
+/// Requests a specific thumbnail size when the URL uses Google CDN `=wN-hN` sizing.
+pub fn sized_thumbnail(url: &str, w: u32, h: u32) -> String {
+    let Some((prefix, rest)) = url.split_once("=w") else {
+        return url.to_owned();
+    };
+    let w_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let Some(after_w) = rest.get(w_len..).and_then(|r| r.strip_prefix("-h")) else {
+        return url.to_owned();
+    };
+    let h_len = after_w.bytes().take_while(u8::is_ascii_digit).count();
+    if w_len == 0 || h_len == 0 {
+        return url.to_owned();
+    }
+    let suffix = &after_w[h_len..];
+    format!("{prefix}=w{w}-h{h}{suffix}")
+}
+
 fn is_duration(t: &str) -> bool {
     let parts: Vec<&str> = t.split(':').collect();
     (2..=3).contains(&parts.len())
@@ -198,10 +242,16 @@ fn is_type_label(t: &str) -> bool {
     )
 }
 
-/// Splits byline runs ("Artist • Album • 3:12") into artists and album,
-/// using the link types where YouTube provides them.
-fn split_byline(rs: &[Run]) -> (String, String) {
+struct Byline {
+    artists: String,
+    artist_id: String,
+    album: String,
+}
+
+/// Splits byline runs ("Artist • Album • 3:12") into artists, first artist ID, and album.
+fn split_byline(rs: &[Run]) -> Byline {
     let mut artists = Vec::new();
+    let mut artist_id = String::new();
     let mut album = String::new();
     let mut plain = Vec::new();
     for r in rs {
@@ -210,20 +260,28 @@ fn split_byline(rs: &[Run]) -> (String, String) {
             continue;
         }
         match r.page_type.as_str() {
-            "MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL" => artists.push(t.to_owned()),
+            "MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL" => {
+                if artist_id.is_empty() && !r.browse_id.is_empty() {
+                    artist_id.clone_from(&r.browse_id);
+                }
+                artists.push(t.to_owned());
+            }
             "MUSIC_PAGE_TYPE_ALBUM" => album = t.to_owned(),
             _ => plain.push(t),
         }
     }
-    if artists.is_empty() {
-        // An unlinked artist: the first token that is not a label, count or duration.
-        if let Some(p) = plain.into_iter().find(|p| {
+    if artists.is_empty()
+        && let Some(p) = plain.into_iter().find(|p| {
             !is_duration(p) && !is_type_label(p) && !p.contains("views") && !p.contains("plays")
-        }) {
-            artists.push(p.to_owned());
-        }
+        })
+    {
+        artists.push(p.to_owned());
     }
-    (artists.join(", "), album)
+    Byline {
+        artists: artists.join(", "),
+        artist_id,
+        album,
+    }
 }
 
 // ---- list rows ----------------------------------------------------------------
@@ -308,14 +366,18 @@ fn list_item(r: &Value) -> Option<Item> {
         }
         _ => return None,
     };
+    let byline = split_byline(&second);
     match it.kind {
         Kind::Song | Kind::Video => {
             it.browse_id.clear();
-            (it.artists, it.album) = split_byline(&second);
+            it.artists = byline.artists;
+            it.artist_id = byline.artist_id;
+            it.album = byline.album;
         }
         Kind::Album => {
             it.video_id.clear();
-            it.artists = split_byline(&second).0;
+            it.artists = byline.artists;
+            it.artist_id = byline.artist_id;
         }
         Kind::Artist | Kind::Playlist => it.video_id.clear(),
     }
@@ -327,12 +389,13 @@ pub fn panel_items(root: &Value) -> Vec<Item> {
     let mut out = Vec::new();
     walk(root, &mut |m| match m.get("playlistPanelVideoRenderer") {
         Some(r) => {
-            let (artists, album) = split_byline(&runs(r.get("longBylineText")));
+            let byline = split_byline(&runs(r.get("longBylineText")));
             let it = Item {
                 kind: Kind::Song,
                 title: text(r.get("title")),
-                artists,
-                album,
+                artists: byline.artists,
+                artist_id: byline.artist_id,
+                album: byline.album,
                 duration: text(r.get("lengthText")),
                 thumbnail: thumbnail(r.get("thumbnail")),
                 video_id: s(r, "/videoId"),
@@ -348,10 +411,55 @@ pub fn panel_items(root: &Value) -> Vec<Item> {
     out
 }
 
+/// Extracts the lyrics tab browse ID and current like status from a `next` response.
+pub fn track_extras(root: &Value) -> TrackExtras {
+    let mut extras = TrackExtras::default();
+    walk(root, &mut |m| {
+        if let Some(tab) = m.get("tabRenderer") {
+            let page_type = s(
+                tab,
+                "/endpoint/browseEndpoint/browseEndpointContextSupportedConfigs/browseEndpointContextMusicConfig/pageType",
+            );
+            if page_type == "MUSIC_PAGE_TYPE_TRACK_LYRICS" {
+                let id = s(tab, "/endpoint/browseEndpoint/browseId");
+                if !id.is_empty() {
+                    extras.lyrics_browse_id = Some(id);
+                }
+            }
+        }
+        if extras.liked.is_none()
+            && let Some(like) = m.get("likeButtonRenderer")
+        {
+            match like.get("likeStatus").and_then(Value::as_str) {
+                Some("LIKE") => extras.liked = Some(true),
+                Some("INDIFFERENT" | "DISLIKE") => extras.liked = Some(false),
+                _ => {}
+            }
+        }
+        true
+    });
+    extras
+}
+
+/// Extracts lyrics from the `browse` response of a `MPLYt_...` lyrics tab.
+pub fn lyrics(root: &Value) -> Option<Lyrics> {
+    let shelf = find(root, "musicDescriptionShelfRenderer")?;
+    let body = text(shelf.get("description")).replace("\r\n", "\n");
+    let body = body.trim().to_owned();
+    if body.is_empty() {
+        return None;
+    }
+    Some(Lyrics {
+        text: body,
+        source: text(shelf.get("footer")),
+    })
+}
+
 #[derive(Default)]
 pub struct Header {
     pub title: String,
     pub artist: String,
+    pub artist_id: String,
     pub thumbnail: String,
 }
 
@@ -371,16 +479,50 @@ pub fn page_header(root: &Value) -> Header {
             continue;
         }
         let mut artist = text(h.get("straplineTextOne"));
+        let mut artist_id = runs(h.get("straplineTextOne"))
+            .into_iter()
+            .find(|r| !r.browse_id.is_empty())
+            .map(|r| r.browse_id)
+            .unwrap_or_default();
         if artist.is_empty() {
-            artist = split_byline(&runs(h.get("subtitle"))).0;
+            let by = split_byline(&runs(h.get("subtitle")));
+            artist = by.artists;
+            if artist_id.is_empty() {
+                artist_id = by.artist_id;
+            }
         }
         return Header {
             title,
             artist,
+            artist_id,
             thumbnail: thumbnail(h.get("thumbnail")),
         };
     }
     Header::default()
+}
+
+/// Parses an artist browse response into an [`ArtistInfo`] card.
+pub fn artist_info(root: &Value) -> ArtistInfo {
+    let header = find(root, "musicImmersiveHeaderRenderer")
+        .or_else(|| find(root, "musicVisualHeaderRenderer"));
+    let Some(h) = header else {
+        return ArtistInfo::default();
+    };
+    let mut description = text(h.get("description"));
+    if description.is_empty()
+        && let Some(shelf) = find(root, "musicDescriptionShelfRenderer")
+    {
+        description = text(shelf.get("description"));
+    }
+    ArtistInfo {
+        name: text(h.get("title")),
+        banner: thumbnail(h.get("thumbnail")),
+        monthly_audience: text(h.get("monthlyListenerCount")),
+        subscribers: text(
+            h.pointer("/subscriptionButton/subscribeButtonRenderer/subscriberCountText"),
+        ),
+        description,
+    }
 }
 
 #[cfg(test)]
@@ -396,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_song_row() {
+    fn parses_song_row_with_artist_id() {
         let root = json!({ "contents": [{ "musicResponsiveListItemRenderer": {
             "flexColumns": [
                 { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "S&#417n" }] } } },
@@ -406,17 +548,66 @@ mod tests {
             ],
             "playlistItemData": { "videoId": "abc" },
             "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [
-                { "url": "small" }, { "url": "big" } ] } } }
+                { "url": "small" }, { "url": "https://lh3.googleusercontent.com/x=w120-h120-l90-rj" } ] } } }
         } }] });
         let items = list_items(&root);
         assert_eq!(items.len(), 1);
         let it = &items[0];
         assert_eq!(it.title, "Sơn");
         assert_eq!(it.artists, "Sơn Tùng M-TP");
+        assert_eq!(it.artist_id, "UC1");
         assert_eq!(it.duration, "3:42");
-        assert_eq!(it.thumbnail, "big");
+        assert_eq!(
+            sized_thumbnail(&it.thumbnail, 544, 544),
+            "https://lh3.googleusercontent.com/x=w544-h544-l90-rj"
+        );
         assert_eq!(it.kind, Kind::Song);
         assert!(it.playable());
+    }
+
+    #[test]
+    fn parses_track_extras_and_lyrics() {
+        let next = json!({
+            "tabs": [
+                { "tabRenderer": { "title": "Up next" } },
+                { "tabRenderer": { "title": "Lyrics", "endpoint": { "browseEndpoint": {
+                    "browseId": "MPLYt_123",
+                    "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": {
+                        "pageType": "MUSIC_PAGE_TYPE_TRACK_LYRICS" } }
+                } } } }
+            ],
+            "likeButtonRenderer": { "likeStatus": "LIKE" }
+        });
+        let extras = track_extras(&next);
+        assert_eq!(extras.lyrics_browse_id.as_deref(), Some("MPLYt_123"));
+        assert_eq!(extras.liked, Some(true));
+
+        let lyr_json = json!({ "musicDescriptionShelfRenderer": {
+            "description": { "runs": [{ "text": "Line 1\r\nLine 2" }] },
+            "footer": { "runs": [{ "text": "Source: LyricFind" }] }
+        }});
+        let lyr = lyrics(&lyr_json).unwrap();
+        assert_eq!(lyr.text, "Line 1\nLine 2");
+        assert_eq!(lyr.source, "Source: LyricFind");
+    }
+
+    #[test]
+    fn parses_artist_info() {
+        let root = json!({ "header": { "musicImmersiveHeaderRenderer": {
+            "title": { "runs": [{ "text": "Sơn Tùng M-TP" }] },
+            "monthlyListenerCount": { "runs": [{ "text": "10.7M monthly audience" }] },
+            "description": { "runs": [{ "text": "Vietnamese pop singer." }] },
+            "subscriptionButton": { "subscribeButtonRenderer": {
+                "subscriberCountText": { "runs": [{ "text": "11.9M" }] }
+            } },
+            "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "banner" }] } } }
+        } } });
+        let info = artist_info(&root);
+        assert_eq!(info.name, "Sơn Tùng M-TP");
+        assert_eq!(info.monthly_audience, "10.7M monthly audience");
+        assert_eq!(info.subscribers, "11.9M");
+        assert_eq!(info.banner, "banner");
+        assert_eq!(info.description, "Vietnamese pop singer.");
     }
 
     #[test]

@@ -11,7 +11,7 @@ WorkflowHub project docs live in the repository under contexts/ and are synced i
 - These locations override skill defaults: write specs to contexts/specs/<YYYY-MM-DD>/<HHMMSS>-<topic>-design.md and plans to contexts/plan/<YYYY-MM-DD>/<HHMMSS>-<feature>.md. Never write to docs/superpowers/.
 - Docs synced from contexts/ are read-only inside WorkflowHub: change them by editing or deleting the file in the repository.
 
-Categories currently present in contexts/: specs
+Categories currently present in contexts/: plan, specs
 <!-- workflowhub:doc-conventions:end -->
 
 <!-- workflowhub:mcp-context:start -->
@@ -21,3 +21,20 @@ Categories currently present in contexts/: specs
 - Also use `memory_search`, `kg_query`, and `project_relations_list` when researching architecture decisions or cross-repository contracts.
 - Fallback: if the `workflowhub` MCP server is not connected in your environment, skip the MCP calls above and read local files in `contexts/` and the repository directly.
 <!-- workflowhub:mcp-context:end -->
+
+<!-- workflowhub:project-context:start -->
+## WorkflowHub Project Context: Cobham Music (`cmc`)
+
+- **Tech Stack:** Go
+
+A lightweight native YouTube Music client written in Go, inspired by [ytm-rs](https://github.com/cobhamdev91/ytm-rs). The UI is drawn with [Gio](https://gioui.org) (immediate mode, no embedded browser).
+<!-- workflowhub:project-context:end -->
+
+<!-- workflowhub:rules:start -->
+## WorkflowHub Managed Rules
+
+### Engineering Standards (`engineering-standards`)
+> Tech-agnostic engineering standards covering SSOT, SOLID, modular feature boundaries, config/constants separation, i18n, contract docs, error resilience, security hygiene, and verification discipline across any repository.
+
+_Trigger: `always_on` — full rule exceeds inline cap; read `.workflowhub/skills/engineering-standards/SKILL.md` before editing code._
+<!-- workflowhub:rules:end -->

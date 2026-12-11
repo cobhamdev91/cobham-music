@@ -4,11 +4,11 @@ mod parse;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 
-pub use parse::{Item, Kind};
+use crate::error::ApiError;
+pub use parse::{ArtistInfo, Item, Kind, Lyrics, sized_thumbnail};
 
 const ORIGIN: &str = "https://music.youtube.com";
 const CLIENT_NAME: &str = "WEB_REMIX";
@@ -35,16 +35,6 @@ impl Filter {
         Self::Playlists,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Songs => "Songs",
-            Self::Videos => "Videos",
-            Self::Albums => "Albums",
-            Self::Artists => "Artists",
-            Self::Playlists => "Playlists",
-        }
-    }
-
     fn params(self) -> &'static str {
         match self {
             Self::Songs => "EgWKAQIIAWoKEAkQBRAKEAMQBA==",
@@ -60,6 +50,22 @@ impl Filter {
 pub struct Page {
     pub title: String,
     pub items: Vec<Item>,
+}
+
+/// Track context loaded for the Now Playing right panel.
+#[derive(Clone, Debug, Default)]
+pub struct TrackDetails {
+    pub artist: Option<ArtistInfo>,
+    pub lyrics: Option<Lyrics>,
+    pub liked: Option<bool>,
+}
+
+fn is_valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Cheap to clone; share it with worker threads.
@@ -104,7 +110,7 @@ impl Client {
         Some(format!("SAPISIDHASH {ts}_{hex}"))
     }
 
-    fn call(&self, endpoint: &str, mut body: Value) -> Result<Value> {
+    fn call(&self, endpoint: &str, mut body: Value) -> Result<Value, ApiError> {
         body["context"] = json!({
             "client": { "clientName": CLIENT_NAME, "clientVersion": CLIENT_VERSION, "hl": "en" },
             "user": {},
@@ -124,21 +130,26 @@ impl Client {
                     .header("X-Goog-AuthUser", "0");
             }
         }
-        let resp = req
-            .send()
-            .with_context(|| format!("request to {endpoint} failed"))?;
+        let resp = req.send().map_err(|e| ApiError::Network {
+            endpoint: endpoint.to_owned(),
+            detail: e.to_string(),
+        })?;
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().unwrap_or_default();
-            bail!(
-                "{endpoint}: HTTP {status}: {}",
-                text.chars().take(200).collect::<String>()
-            );
+            return Err(ApiError::HttpStatus {
+                endpoint: endpoint.to_owned(),
+                status: status.as_u16(),
+                detail: text.chars().take(180).collect(),
+            });
         }
-        Ok(resp.json()?)
+        resp.json().map_err(|e| ApiError::Parse {
+            endpoint: endpoint.to_owned(),
+            detail: e.to_string(),
+        })
     }
 
-    pub fn search(&self, query: &str, filter: Filter) -> Result<Vec<Item>> {
+    pub fn search(&self, query: &str, filter: Filter) -> Result<Vec<Item>, ApiError> {
         let root = self.call(
             "search",
             json!({ "query": query, "params": filter.params() }),
@@ -148,7 +159,10 @@ impl Client {
 
     /// Opens an album (`MPREb_…`), artist (`UC…`) or playlist (`VL…`) and
     /// returns its playable rows (for artists: the top songs).
-    pub fn browse(&self, browse_id: &str) -> Result<Page> {
+    pub fn browse(&self, browse_id: &str) -> Result<Page, ApiError> {
+        if !is_valid_id(browse_id) {
+            return Err(ApiError::InvalidId);
+        }
         let root = self.call("browse", json!({ "browseId": browse_id }))?;
         let header = parse::page_header(&root);
         let is_album = browse_id.starts_with("MPRE");
@@ -159,6 +173,9 @@ impl Client {
                 // Album rows carry no artist or artwork of their own.
                 if it.artists.is_empty() {
                     it.artists.clone_from(&header.artist);
+                }
+                if it.artist_id.is_empty() {
+                    it.artist_id.clone_from(&header.artist_id);
                 }
                 if it.thumbnail.is_empty() {
                     it.thumbnail.clone_from(&header.thumbnail);
@@ -176,7 +193,10 @@ impl Client {
     }
 
     /// YouTube's "Up next" radio seeded by a song.
-    pub fn radio(&self, video_id: &str) -> Result<Vec<Item>> {
+    pub fn radio(&self, video_id: &str) -> Result<Vec<Item>, ApiError> {
+        if !is_valid_id(video_id) {
+            return Err(ApiError::InvalidId);
+        }
         let root = self.call(
             "next",
             json!({ "videoId": video_id, "playlistId": format!("RDAMVM{video_id}"), "isAudioOnly": true }),
@@ -184,12 +204,51 @@ impl Client {
         Ok(parse::panel_items(&root))
     }
 
-    pub fn liked_songs(&self) -> Result<Page> {
+    pub fn liked_songs(&self) -> Result<Page, ApiError> {
         if !self.signed_in() {
-            bail!("Not signed in. Paste your music.youtube.com cookie in Settings.");
+            return Err(ApiError::NotSignedIn);
         }
-        let mut page = self.browse("VLLM")?;
-        page.title = "Liked songs".into();
-        Ok(page)
+        self.browse("VLLM")
+    }
+
+    /// Fetches artist details and lyrics for the Now Playing right panel.
+    /// Non-fatal sub-requests degrade gracefully so partial data still renders.
+    pub fn track_details(&self, video_id: &str, artist_id: &str) -> TrackDetails {
+        let mut details = TrackDetails::default();
+        if is_valid_id(video_id)
+            && let Ok(next_root) =
+                self.call("next", json!({ "videoId": video_id, "isAudioOnly": true }))
+        {
+            let extras = parse::track_extras(&next_root);
+            details.liked = extras.liked;
+            if let Some(lyrics_id) = extras.lyrics_browse_id
+                && is_valid_id(&lyrics_id)
+                && let Ok(lyr_root) = self.call("browse", json!({ "browseId": lyrics_id }))
+            {
+                details.lyrics = parse::lyrics(&lyr_root);
+            }
+        }
+        if is_valid_id(artist_id)
+            && let Ok(art_root) = self.call("browse", json!({ "browseId": artist_id }))
+        {
+            let info = parse::artist_info(&art_root);
+            if !info.name.is_empty() {
+                details.artist = Some(info);
+            }
+        }
+        details
+    }
+
+    /// Likes or unlikes a song (requires a signed-in cookie).
+    pub fn set_like(&self, video_id: &str, like: bool) -> Result<(), ApiError> {
+        if !self.signed_in() {
+            return Err(ApiError::NotSignedIn);
+        }
+        if !is_valid_id(video_id) {
+            return Err(ApiError::InvalidId);
+        }
+        let endpoint = if like { "like/like" } else { "like/removelike" };
+        self.call(endpoint, json!({ "target": { "videoId": video_id } }))?;
+        Ok(())
     }
 }

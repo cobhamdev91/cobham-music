@@ -7,9 +7,12 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, anyhow, bail};
 use serde::Deserialize;
 
+use crate::error::StreamError;
+
+/// Downloaded audio buffer and its duration.
+#[derive(Clone)]
 pub struct Track {
     pub bytes: Arc<[u8]>,
     pub duration: Duration,
@@ -26,6 +29,14 @@ struct Info {
     filesize: Option<u64>,
 }
 
+/// Validates a YouTube video ID before embedding it in a URL or passing to `yt-dlp`.
+pub fn is_valid_video_id(id: &str) -> bool {
+    (6..=32).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 fn which(bin: &str) -> Option<std::path::PathBuf> {
     std::env::var_os("PATH")?
         .to_str()?
@@ -34,7 +45,10 @@ fn which(bin: &str) -> Option<std::path::PathBuf> {
         .find(|p| p.is_file())
 }
 
-fn resolve(video_id: &str, extra_args: &[String]) -> Result<Info> {
+fn resolve(video_id: &str, extra_args: &[String]) -> Result<Info, StreamError> {
+    if !is_valid_video_id(video_id) {
+        return Err(StreamError::InvalidVideoId);
+    }
     let mut cmd = Command::new("yt-dlp");
     // AAC in MP4: the format symphonia can decode.
     cmd.args([
@@ -51,11 +65,14 @@ fn resolve(video_id: &str, extra_args: &[String]) -> Result<Info> {
             .arg(format!("node:{}", node.display()));
     }
     cmd.args(extra_args);
+    cmd.arg("--");
     cmd.arg(format!("https://music.youtube.com/watch?v={video_id}"));
     let out = match cmd.output() {
         Ok(o) => o,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("yt-dlp is not installed"),
-        Err(e) => return Err(e.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(StreamError::YtdlpNotFound);
+        }
+        Err(e) => return Err(StreamError::YtdlpFailed(e.to_string())),
     };
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
@@ -64,15 +81,15 @@ fn resolve(video_id: &str, extra_args: &[String]) -> Result<Info> {
             .rev()
             .find(|l| !l.trim().is_empty())
             .unwrap_or("failed");
-        bail!("yt-dlp: {last}");
+        return Err(StreamError::YtdlpFailed(last.to_owned()));
     }
-    serde_json::from_slice(&out.stdout).context("unexpected yt-dlp output")
+    serde_json::from_slice(&out.stdout).map_err(|e| StreamError::UnexpectedOutput(e.to_string()))
 }
 
 /// YouTube throttles large single requests; fetch in ranged chunks.
 const CHUNK: u64 = 4 * 1024 * 1024;
 
-fn download(http: &reqwest::blocking::Client, info: &Info) -> Result<Vec<u8>> {
+fn download(http: &reqwest::blocking::Client, info: &Info) -> Result<Vec<u8>, StreamError> {
     let mut data = Vec::with_capacity(info.filesize.unwrap_or(4 << 20) as usize);
     loop {
         let from = data.len() as u64;
@@ -82,7 +99,14 @@ fn download(http: &reqwest::blocking::Client, info: &Info) -> Result<Vec<u8>> {
         for (k, v) in &info.http_headers {
             req = req.header(k, v);
         }
-        let mut resp = req.send()?.error_for_status()?;
+        let resp = req.send().map_err(|e| StreamError::Download {
+            status: e.status().map(|s| s.as_u16()),
+            detail: e.to_string(),
+        })?;
+        let mut resp = resp.error_for_status().map_err(|e| StreamError::Download {
+            status: e.status().map(|s| s.as_u16()),
+            detail: e.to_string(),
+        })?;
         let total = resp
             .headers()
             .get("Content-Range")
@@ -90,7 +114,11 @@ fn download(http: &reqwest::blocking::Client, info: &Info) -> Result<Vec<u8>> {
             .and_then(|v| v.rsplit('/').next())
             .and_then(|v| v.parse::<u64>().ok());
         let before = data.len();
-        resp.read_to_end(&mut data)?;
+        resp.read_to_end(&mut data)
+            .map_err(|e| StreamError::Download {
+                status: None,
+                detail: e.to_string(),
+            })?;
         if data.len() == before {
             break;
         }
@@ -100,18 +128,20 @@ fn download(http: &reqwest::blocking::Client, info: &Info) -> Result<Vec<u8>> {
         }
     }
     if data.is_empty() {
-        return Err(anyhow!("empty audio stream"));
+        return Err(StreamError::EmptyStream);
     }
     Ok(data)
 }
 
+/// Resolves and downloads the audio for `video_id`.
+///
+/// Some stream URLs YouTube hands out return HTTP 403 immediately; retrying
+/// `resolve` up to 3 times gets a fresh URL.
 pub fn fetch(
     http: &reqwest::blocking::Client,
     video_id: &str,
     extra_args: &[String],
-) -> Result<Track> {
-    // Some stream URLs YouTube hands out are refused (403) from the start;
-    // asking yt-dlp again usually gives a working one.
+) -> Result<Track, StreamError> {
     let mut last_err = None;
     for attempt in 1..=3 {
         let info = resolve(video_id, extra_args)?;
@@ -123,10 +153,13 @@ pub fn fetch(
                 });
             }
             Err(e) => {
-                let forbidden = e
-                    .downcast_ref::<reqwest::Error>()
-                    .and_then(reqwest::Error::status)
-                    .is_some_and(|s| s == reqwest::StatusCode::FORBIDDEN);
+                let forbidden = matches!(
+                    e,
+                    StreamError::Download {
+                        status: Some(403),
+                        ..
+                    }
+                );
                 log::info!("download attempt {attempt} for {video_id} failed: {e}");
                 last_err = Some(e);
                 if !forbidden {
@@ -135,9 +168,7 @@ pub fn fetch(
             }
         }
     }
-    Err(last_err
-        .expect("at least one attempt")
-        .context("downloading audio"))
+    Err(last_err.expect("at least one attempt"))
 }
 
 pub fn http_client() -> reqwest::blocking::Client {
@@ -145,6 +176,20 @@ pub fn http_client() -> reqwest::blocking::Client {
         .timeout(Duration::from_secs(60))
         .build()
         .expect("http client")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_id_validation_blocks_injection() {
+        assert!(is_valid_video_id("qHpE45b4INk"));
+        assert!(is_valid_video_id("dQw4w9WgXcQ"));
+        assert!(!is_valid_video_id(""));
+        assert!(!is_valid_video_id("https://evil.example/x"));
+        assert!(!is_valid_video_id("abc def"));
+    }
 }
 
 /// Network tests: `cargo test -- --ignored`.

@@ -1,0 +1,5 @@
+//! Chrome panels surrounding the central content area.
+
+pub mod now_playing;
+pub mod player_bar;
+pub mod sidebar;

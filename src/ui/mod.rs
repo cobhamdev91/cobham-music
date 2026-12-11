@@ -1,47 +1,74 @@
-//! The window: sidebar, pages and the player bar.
+//! Application shell: coordinates pages, panels, background requests and player.
 
+mod input_filter;
+mod pages;
+mod panels;
 mod theme;
 mod widgets;
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-use egui::{Align, Key, Layout, RichText, Sense, vec2};
+use egui::Key;
+use egui_phosphor::regular;
 
-use crate::api::{Client, Filter, Item};
+use crate::api::{Client, Filter, Item, TrackDetails};
 use crate::config::Config;
-use crate::player::Player;
-use theme::{ACCENT, BAR, DIM, ERROR, SIDE};
-use widgets::{RowAction, fmt_duration, icon_button, item_list};
+use crate::error::ApiError;
+use crate::i18n::{
+    Locale, Text, format_search_title, tr, tr_api_error, tr_audio_error, tr_player_error,
+};
+use crate::player::{Player, PlayerPrefs};
+use input_filter::ImeDedup;
+use pages::queue::QueueAction;
+use pages::settings::{SettingsAction, SettingsState};
+use panels::now_playing::{NowPlayingProps, RightPanelAction, RightTab};
+use panels::player_bar::{PlayerBarAction, PlayerBarProps};
+use panels::sidebar::Nav;
+use theme::{
+    BAR, ERROR, PLAYER_BAR_HEIGHT, RIGHT_PANEL_AUTO_HIDE_BELOW, RIGHT_PANEL_MAX_WIDTH,
+    RIGHT_PANEL_MIN_WIDTH, SIDE, SIDEBAR_WIDTH, border_stroke,
+};
+use widgets::{ListProps, RowAction, icon_button, list_page};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Nav {
-    Search,
-    Liked,
-    Queue,
-    Settings,
-}
-
-/// A list page whose contents come from a background request.
 #[derive(Default)]
 struct ListView {
     title: String,
     items: Vec<Item>,
     loading: bool,
-    error: Option<String>,
-    /// Matches responses to the request that is still wanted.
+    error: Option<ApiError>,
     ticket: u64,
 }
 
-struct Reply {
-    ticket: u64,
-    result: Result<(String, Vec<Item>), String>,
+enum Reply {
+    List {
+        ticket: u64,
+        result: Result<(String, Vec<Item>), ApiError>,
+    },
+    TrackDetails {
+        video_id: String,
+        details: TrackDetails,
+    },
+    Liked {
+        video_id: String,
+        liked: bool,
+        result: Result<(), ApiError>,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum ListRef {
+    Search,
+    Liked,
+    Page,
 }
 
 pub struct App {
     cfg: Config,
+    locale: Locale,
     api: Client,
     player: Player,
     tx: Sender<Reply>,
@@ -59,40 +86,52 @@ pub struct App {
     /// Albums / artists / playlists opened on top of the current page.
     pages: Vec<ListView>,
 
+    right_tab: RightTab,
+    details_cache: HashMap<String, TrackDetails>,
+    details_loading: Option<String>,
+    liked_ids: HashSet<String>,
+
+    ime_dedup: ImeDedup,
     seek_drag: Option<f32>,
     cookie_edit: String,
     args_edit: String,
-    save_msg: String,
+    save_msg: Option<Text>,
+    save_err: Option<String>,
+    notice: Option<String>,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, cfg: Config) -> Self {
         theme::apply(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        let cfg = Config::load();
+        let locale = cfg.language.resolve();
         let api = Client::new(&cfg.cookie);
         let ctx = cc.egui_ctx.clone();
+        let prefs = PlayerPrefs {
+            volume: cfg.volume,
+            autoplay: cfg.autoplay,
+            shuffle: cfg.shuffle,
+            repeat: cfg.repeat,
+        };
         let player = Player::new(
             api.clone(),
             cfg.ytdlp_args(),
-            cfg.volume,
-            cfg.autoplay,
+            prefs,
             Arc::new(move || ctx.request_repaint()),
         );
         let (tx, rx) = mpsc::channel();
-        // `cobham-music --search "query"` runs a search at startup.
         let args: Vec<String> = std::env::args().collect();
         let startup_query = args
             .iter()
             .position(|a| a == "--search")
             .and_then(|i| args.get(i + 1))
             .cloned();
+        let play_on_results = args.iter().any(|a| a == "--play");
+
         Self {
-            play_on_results: args.iter().any(|a| a == "--play"),
-            pending_search: startup_query.is_some(),
-            query: startup_query.unwrap_or_default(),
             cookie_edit: cfg.cookie.clone(),
             args_edit: cfg.ytdlp_args.clone(),
+            locale,
             cfg,
             api,
             player,
@@ -100,22 +139,31 @@ impl App {
             rx,
             next_ticket: 0,
             nav: Nav::Search,
+            pending_search: startup_query.is_some(),
+            play_on_results,
+            query: startup_query.unwrap_or_default(),
             filter: Filter::default(),
             focus_search: true,
             search: ListView::default(),
             liked: ListView::default(),
             pages: Vec::new(),
+            right_tab: RightTab::NowPlaying,
+            details_cache: HashMap::new(),
+            details_loading: None,
+            liked_ids: HashSet::new(),
+            ime_dedup: ImeDedup::default(),
             seek_drag: None,
-            save_msg: String::new(),
+            save_msg: None,
+            save_err: None,
+            notice: None,
         }
     }
 
-    /// Starts `f` on a worker thread; its result lands in `view`.
     fn request(
         &mut self,
         ctx: &egui::Context,
         view: fn(&mut Self) -> &mut ListView,
-        f: impl FnOnce() -> anyhow::Result<(String, Vec<Item>)> + Send + 'static,
+        f: impl FnOnce() -> Result<(String, Vec<Item>), ApiError> + Send + 'static,
     ) {
         self.next_ticket += 1;
         let ticket = self.next_ticket;
@@ -126,36 +174,141 @@ impl App {
         v.items.clear();
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         thread::spawn(move || {
-            let result = f().map_err(|e| format!("{e:#}"));
-            let _ = tx.send(Reply { ticket, result });
+            let result = f();
+            let _ = tx.send(Reply::List { ticket, result });
             ctx.request_repaint();
         });
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
         while let Ok(reply) = self.rx.try_recv() {
-            let view = std::iter::once(&mut self.search)
-                .chain(std::iter::once(&mut self.liked))
-                .chain(self.pages.iter_mut())
-                .find(|v| v.ticket == reply.ticket && v.loading);
-            let Some(v) = view else { continue };
-            v.loading = false;
-            match reply.result {
-                Ok((title, items)) => {
-                    theme::ensure_glyphs(
-                        ctx,
-                        items
-                            .iter()
-                            .flat_map(|i| [i.title.as_str(), i.artists.as_str()]),
-                    );
-                    if !title.is_empty() {
-                        v.title = title;
+            match reply {
+                Reply::List { ticket, result } => {
+                    let is_liked = self.liked.ticket == ticket && self.liked.loading;
+                    let view = std::iter::once(&mut self.search)
+                        .chain(std::iter::once(&mut self.liked))
+                        .chain(self.pages.iter_mut())
+                        .find(|v| v.ticket == ticket && v.loading);
+                    let Some(v) = view else { continue };
+                    v.loading = false;
+                    match result {
+                        Ok((title, items)) => {
+                            theme::ensure_glyphs(
+                                ctx,
+                                items
+                                    .iter()
+                                    .flat_map(|i| [i.title.as_str(), i.artists.as_str()]),
+                            );
+                            if is_liked {
+                                for it in &items {
+                                    if !it.video_id.is_empty() {
+                                        self.liked_ids.insert(it.video_id.clone());
+                                    }
+                                }
+                            }
+                            if !title.is_empty() {
+                                v.title = title;
+                            }
+                            v.items = items;
+                        }
+                        Err(e) => v.error = Some(e),
                     }
-                    v.items = items;
                 }
-                Err(e) => v.error = Some(e),
+                Reply::TrackDetails { video_id, details } => {
+                    if self.details_loading.as_deref() == Some(video_id.as_str()) {
+                        self.details_loading = None;
+                    }
+                    if let Some(liked) = details.liked {
+                        if liked {
+                            self.liked_ids.insert(video_id.clone());
+                        } else {
+                            self.liked_ids.remove(&video_id);
+                        }
+                    }
+                    let mut text_samples = Vec::new();
+                    if let Some(art) = &details.artist {
+                        text_samples.push(art.name.as_str());
+                        text_samples.push(art.description.as_str());
+                    }
+                    if let Some(lyr) = &details.lyrics {
+                        text_samples.push(lyr.text.as_str());
+                    }
+                    theme::ensure_glyphs(ctx, text_samples);
+                    self.details_cache.insert(video_id, details);
+                }
+                Reply::Liked {
+                    video_id,
+                    liked,
+                    result,
+                } => match result {
+                    Ok(()) => {
+                        if liked {
+                            self.liked_ids.insert(video_id);
+                        } else {
+                            self.liked_ids.remove(&video_id);
+                        }
+                        self.liked.ticket = 0; // refresh liked page next time it opens
+                    }
+                    Err(e) => {
+                        // Revert optimistic state on failure and report.
+                        if liked {
+                            self.liked_ids.remove(&video_id);
+                        } else {
+                            self.liked_ids.insert(video_id);
+                        }
+                        self.notice = Some(tr_api_error(self.locale, &e));
+                    }
+                },
             }
         }
+    }
+
+    fn ensure_current_details(&mut self, ctx: &egui::Context) {
+        let Some(cur) = self.player.current() else {
+            return;
+        };
+        let id = cur.video_id.clone();
+        if self.details_cache.contains_key(&id) || self.details_loading.as_deref() == Some(&id) {
+            return;
+        }
+        let artist_id = cur.artist_id.clone();
+        self.details_loading = Some(id.clone());
+        let (api, tx, ctx) = (self.api.clone(), self.tx.clone(), ctx.clone());
+        thread::spawn(move || {
+            let details = api.track_details(&id, &artist_id);
+            let _ = tx.send(Reply::TrackDetails {
+                video_id: id,
+                details,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn toggle_like_current(&mut self, ctx: &egui::Context) {
+        let Some(cur) = self.player.current() else {
+            return;
+        };
+        if !self.api.signed_in() {
+            self.notice = Some(tr(self.locale, Text::LikeNeedSignIn).to_owned());
+            return;
+        }
+        let video_id = cur.video_id.clone();
+        let target = !self.liked_ids.contains(&video_id);
+        if target {
+            self.liked_ids.insert(video_id.clone());
+        } else {
+            self.liked_ids.remove(&video_id);
+        }
+        let (api, tx, ctx) = (self.api.clone(), self.tx.clone(), ctx.clone());
+        thread::spawn(move || {
+            let result = api.set_like(&video_id, target);
+            let _ = tx.send(Reply::Liked {
+                video_id,
+                liked: target,
+                result,
+            });
+            ctx.request_repaint();
+        });
     }
 
     fn run_search(&mut self, ctx: &egui::Context) {
@@ -165,13 +318,13 @@ impl App {
         }
         self.nav = Nav::Search;
         self.pages.clear();
-        let (api, filter) = (self.api.clone(), self.filter);
+        let (api, filter, locale) = (self.api.clone(), self.filter, self.locale);
         self.request(
             ctx,
             |s| &mut s.search,
             move || {
                 let items = api.search(&q, filter)?;
-                Ok((format!("{} for “{q}”", filter.label()), items))
+                Ok((format_search_title(locale, filter, &q), items))
             },
         );
     }
@@ -193,13 +346,16 @@ impl App {
     }
 
     fn load_liked(&mut self, ctx: &egui::Context) {
-        let api = self.api.clone();
+        let (api, title) = (
+            self.api.clone(),
+            tr(self.locale, Text::LikedTitle).to_owned(),
+        );
         self.request(
             ctx,
             |s| &mut s.liked,
             move || {
                 let page = api.liked_songs()?;
-                Ok((page.title, page.items))
+                Ok((title, page.items))
             },
         );
     }
@@ -240,28 +396,118 @@ impl App {
         self.api = Client::new(&self.cfg.cookie);
         self.player.set_api(self.api.clone(), self.cfg.ytdlp_args());
         self.liked = ListView::default();
+        self.details_cache.clear();
+        self.liked_ids.clear();
+        self.save_err = None;
         self.save_msg = match self.cfg.save() {
-            Err(e) => format!("Could not save: {e}"),
-            Ok(()) if self.api.signed_in() => "Saved. Signed in with your cookie.".into(),
-            Ok(()) if !self.cfg.cookie.is_empty() => {
-                "Saved, but the cookie has no SAPISID, so you are not signed in.".into()
+            Err(e) => {
+                log::warn!("saving config: {e}");
+                self.save_err = Some(e.to_string());
+                None
             }
-            Ok(()) => "Saved. Using YouTube Music without an account.".into(),
+            Ok(()) if self.api.signed_in() => Some(Text::SavedSignedIn),
+            Ok(()) if !self.cfg.cookie.is_empty() => Some(Text::SavedNoSapisid),
+            Ok(()) => Some(Text::SavedSignedOut),
         };
     }
 
-    /// Persists volume/autoplay if they changed.
-    fn sync_prefs(&mut self) {
-        let (v, a) = (self.player.volume(), self.player.autoplay());
-        if (self.cfg.volume - v).abs() > f32::EPSILON || self.cfg.autoplay != a {
+    fn persist_prefs(&mut self) {
+        let v = self.player.volume();
+        let a = self.player.autoplay();
+        let s = self.player.shuffle();
+        let r = self.player.repeat();
+        let changed = (self.cfg.volume - v).abs() > f32::EPSILON
+            || self.cfg.autoplay != a
+            || self.cfg.shuffle != s
+            || self.cfg.repeat != r;
+        if changed {
             self.cfg.volume = v;
             self.cfg.autoplay = a;
-            let _ = self.cfg.save();
+            self.cfg.shuffle = s;
+            self.cfg.repeat = r;
+            if let Err(e) = self.cfg.save() {
+                log::warn!("saving preferences: {e}");
+            }
+        }
+    }
+
+    fn save_cfg_quiet(&self) {
+        if let Err(e) = self.cfg.save() {
+            log::warn!("saving config: {e}");
+        }
+    }
+
+    fn list(&self, which: ListRef) -> &ListView {
+        match which {
+            ListRef::Search => &self.search,
+            ListRef::Liked => &self.liked,
+            ListRef::Page => self.pages.last().unwrap(),
+        }
+    }
+
+    fn apply_list_action(
+        &mut self,
+        ctx: &egui::Context,
+        which: ListRef,
+        action: Option<RowAction>,
+    ) {
+        let Some(action) = action else { return };
+        let (items, title) = {
+            let v = self.list(which);
+            (v.items.clone(), v.title.clone())
+        };
+        match action {
+            RowAction::PlayAll => self.player.play_list(&items, 0, title),
+            RowAction::Open(i) => {
+                let item = &items[i];
+                if item.playable() {
+                    self.player.play_list(&items, i, title);
+                } else if !item.browse_id.is_empty() {
+                    self.open_page(ctx, item);
+                }
+            }
+            RowAction::PlayNext(i) => self.player.play_next(items[i].clone()),
+            RowAction::Enqueue(i) => self.player.enqueue(items[i].clone()),
+            RowAction::Remove(_) => {}
+        }
+    }
+
+    fn handle_player_bar_actions(&mut self, ctx: &egui::Context, actions: Vec<PlayerBarAction>) {
+        for act in actions {
+            match act {
+                PlayerBarAction::TogglePause => self.player.toggle_pause(),
+                PlayerBarAction::Prev => self.player.prev(),
+                PlayerBarAction::Next => self.player.next(),
+                PlayerBarAction::Seek(to) => self.player.seek(to),
+                PlayerBarAction::SetVolume(v) => self.player.set_volume(v),
+                PlayerBarAction::SetAutoplay(on) => self.player.set_autoplay(on),
+                PlayerBarAction::ToggleShuffle => self.player.toggle_shuffle(),
+                PlayerBarAction::CycleRepeat => self.player.cycle_repeat(),
+                PlayerBarAction::ToggleLike => self.toggle_like_current(ctx),
+                PlayerBarAction::OpenLyrics => {
+                    self.cfg.right_panel_open = true;
+                    self.right_tab = RightTab::Lyrics;
+                    self.save_cfg_quiet();
+                }
+                PlayerBarAction::OpenQueue => {
+                    self.cfg.right_panel_open = true;
+                    self.right_tab = RightTab::UpNext;
+                    self.save_cfg_quiet();
+                }
+                PlayerBarAction::ToggleRightPanel => {
+                    self.cfg.right_panel_open = !self.cfg.right_panel_open;
+                    self.save_cfg_quiet();
+                }
+            }
         }
     }
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.ime_dedup.filter(raw_input);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.player.update();
         self.receive(ctx);
@@ -271,28 +517,131 @@ impl eframe::App for App {
         if self.play_on_results && !self.search.loading && !self.search.items.is_empty() {
             self.play_on_results = false;
             let items = self.search.items.clone();
-            self.player.play_list(&items, 0);
+            let title = self.search.title.clone();
+            self.player.play_list(&items, 0, title);
         }
+        self.ensure_current_details(ctx);
         self.shortcuts(ctx);
 
-        egui::TopBottomPanel::bottom("player")
-            .exact_height(88.0)
+        let locale = self.locale;
+        let current_liked = self
+            .player
+            .current()
+            .is_some_and(|c| self.liked_ids.contains(&c.video_id));
+        let player_err = self.player.error().map(|e| tr_player_error(locale, e));
+        let window_wide = ctx.input(|i| i.content_rect().width() >= RIGHT_PANEL_AUTO_HIDE_BELOW);
+        let show_right = self.cfg.right_panel_open && window_wide;
+
+        let bar_actions = egui::TopBottomPanel::bottom("player")
+            .exact_height(PLAYER_BAR_HEIGHT)
             .frame(
                 egui::Frame::new()
                     .fill(BAR)
+                    .stroke(border_stroke())
                     .inner_margin(egui::Margin::symmetric(16, 10)),
             )
-            .show(ctx, |ui| self.player_bar(ui));
+            .show(ctx, |ui| {
+                panels::player_bar::show(
+                    ui,
+                    PlayerBarProps {
+                        current: self.player.current(),
+                        playing: self.player.playing(),
+                        loading: self.player.loading(),
+                        error: player_err.as_deref(),
+                        position: self.player.position(),
+                        duration: self.player.duration(),
+                        volume: self.player.volume(),
+                        autoplay: self.player.autoplay(),
+                        shuffle: self.player.shuffle(),
+                        repeat: self.player.repeat(),
+                        liked: current_liked,
+                        right_panel_open: show_right,
+                        seek_drag: &mut self.seek_drag,
+                        locale,
+                    },
+                )
+            })
+            .inner;
+        self.handle_player_bar_actions(ctx, bar_actions);
 
         egui::SidePanel::left("nav")
-            .exact_width(210.0)
+            .exact_width(SIDEBAR_WIDTH)
             .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(SIDE)
+                    .stroke(border_stroke())
                     .inner_margin(egui::Margin::same(10)),
             )
-            .show(ctx, |ui| self.sidebar(ui));
+            .show(ctx, |ui| {
+                if let Some(nav) = panels::sidebar::show(
+                    ui,
+                    self.nav,
+                    !self.pages.is_empty(),
+                    self.player.queue().len(),
+                    locale,
+                ) {
+                    self.nav = nav;
+                    self.pages.clear();
+                    if nav == Nav::Search {
+                        self.focus_search = true;
+                    }
+                }
+            });
+
+        if show_right {
+            let cur_id = self.player.current().map(|c| c.video_id.clone());
+            let details = cur_id.as_deref().and_then(|id| self.details_cache.get(id));
+            let loading_details =
+                cur_id.as_deref().is_some() && cur_id.as_deref() == self.details_loading.as_deref();
+            let resp = egui::SidePanel::right("now_playing")
+                .default_width(self.cfg.right_panel_width)
+                .width_range(RIGHT_PANEL_MIN_WIDTH..=RIGHT_PANEL_MAX_WIDTH)
+                .resizable(true)
+                .frame(
+                    egui::Frame::new()
+                        .fill(SIDE)
+                        .stroke(border_stroke())
+                        .inner_margin(egui::Margin::same(14)),
+                )
+                .show(ctx, |ui| {
+                    panels::now_playing::show(
+                        ui,
+                        NowPlayingProps {
+                            tab: &mut self.right_tab,
+                            context_title: self.player.context_title(),
+                            current: self.player.current(),
+                            queue: self.player.queue().items(),
+                            current_index: self.player.queue().current_index(),
+                            upcoming: self.player.queue().upcoming(3),
+                            artist: details.and_then(|d| d.artist.as_ref()),
+                            lyrics: details.and_then(|d| d.lyrics.as_ref()),
+                            details_loading: loading_details,
+                            liked: current_liked,
+                            locale,
+                        },
+                    )
+                });
+            let new_w = resp.response.rect.width();
+            if (new_w - self.cfg.right_panel_width).abs() > 1.0 {
+                self.cfg.right_panel_width = new_w;
+            }
+            if let Some(act) = resp.inner {
+                match act {
+                    RightPanelAction::Close => {
+                        self.cfg.right_panel_open = false;
+                        self.save_cfg_quiet();
+                    }
+                    RightPanelAction::ToggleLike => self.toggle_like_current(ctx),
+                    RightPanelAction::JumpQueue(i) => self.player.jump(i),
+                    RightPanelAction::RemoveQueue(i) => self.player.remove(i),
+                    RightPanelAction::OpenQueuePage => {
+                        self.nav = Nav::Queue;
+                        self.pages.clear();
+                    }
+                }
+            }
+        }
 
         egui::CentralPanel::default()
             .frame(
@@ -307,409 +656,158 @@ impl eframe::App for App {
             )
             .show(ctx, |ui| {
                 if let Some(err) = self.player.audio_error() {
-                    ui.colored_label(ERROR, format!("Audio unavailable: {err}"));
+                    let msg = format!(
+                        "{}: {}",
+                        tr(locale, Text::AudioUnavailablePrefix),
+                        tr_audio_error(locale, err)
+                    );
+                    ui.colored_label(ERROR, msg);
+                }
+                if let Some(notice) = &self.notice {
+                    let mut dismiss = false;
+                    ui.horizontal(|ui| {
+                        ui.colored_label(ERROR, notice);
+                        if icon_button(
+                            ui,
+                            regular::X,
+                            tr(locale, Text::PanelCloseTip),
+                            13.0,
+                            ERROR,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            dismiss = true;
+                        }
+                    });
+                    if dismiss {
+                        self.notice = None;
+                    }
                 }
                 if !self.pages.is_empty() {
-                    self.page_view(ui);
+                    if icon_button(
+                        ui,
+                        regular::ARROW_LEFT,
+                        tr(locale, Text::BackTip),
+                        18.0,
+                        theme::TEXT,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        self.pages.pop();
+                        return;
+                    }
+                    let page = self.pages.last().unwrap();
+                    let err_txt = page.error.as_ref().map(|e| tr_api_error(locale, e));
+                    let action = list_page(
+                        ui,
+                        ListProps {
+                            title: &page.title,
+                            items: &page.items,
+                            loading: page.loading,
+                            error: err_txt.as_deref(),
+                            current_video_id: self.player.current().map(|c| c.video_id.as_str()),
+                            locale,
+                        },
+                    );
+                    self.apply_list_action(ctx, ListRef::Page, action);
                     return;
                 }
+
                 match self.nav {
-                    Nav::Search => self.search_view(ui),
+                    Nav::Search => {
+                        let err_txt = self.search.error.as_ref().map(|e| tr_api_error(locale, e));
+                        let out = pages::search::show(
+                            ui,
+                            &mut self.query,
+                            &mut self.filter,
+                            &mut self.focus_search,
+                            self.search.ticket != 0,
+                            &self.search.title,
+                            &self.search.items,
+                            self.search.loading,
+                            err_txt.as_deref(),
+                            self.player.current().map(|c| c.video_id.as_str()),
+                            locale,
+                        );
+                        if out.submit {
+                            self.run_search(ctx);
+                        }
+                        self.apply_list_action(ctx, ListRef::Search, out.action);
+                    }
                     Nav::Liked => {
                         if self.liked.ticket == 0 {
-                            self.load_liked(ui.ctx());
+                            self.load_liked(ctx);
                         }
-                        let action = list_page(ui, &self.liked, self.player.current());
-                        self.apply(ui.ctx(), ListRef::Liked, action);
+                        let err_txt = self.liked.error.as_ref().map(|e| tr_api_error(locale, e));
+                        let title = if self.liked.title.is_empty() {
+                            tr(locale, Text::LikedTitle)
+                        } else {
+                            &self.liked.title
+                        };
+                        let action = list_page(
+                            ui,
+                            ListProps {
+                                title,
+                                items: &self.liked.items,
+                                loading: self.liked.loading,
+                                error: err_txt.as_deref(),
+                                current_video_id: self
+                                    .player
+                                    .current()
+                                    .map(|c| c.video_id.as_str()),
+                                locale,
+                            },
+                        );
+                        self.apply_list_action(ctx, ListRef::Liked, action);
                     }
-                    Nav::Queue => self.queue_view(ui),
-                    Nav::Settings => self.settings_view(ui),
+                    Nav::Queue => {
+                        let action = pages::queue::show(
+                            ui,
+                            self.player.queue().items(),
+                            self.player.queue().current_index(),
+                            locale,
+                        );
+                        match action {
+                            Some(QueueAction::Clear) => self.player.clear(),
+                            Some(QueueAction::Jump(i)) => self.player.jump(i),
+                            Some(QueueAction::Remove(i)) => self.player.remove(i),
+                            None => {}
+                        }
+                    }
+                    Nav::Settings => {
+                        let msg = match (&self.save_err, self.save_msg) {
+                            (Some(e), _) => format!("{}: {e}", tr(locale, Text::SaveFailedPrefix)),
+                            (None, Some(t)) => tr(locale, t).to_owned(),
+                            (None, None) => String::new(),
+                        };
+                        let action = pages::settings::show(
+                            ui,
+                            SettingsState {
+                                signed_in: self.api.signed_in(),
+                                language: &mut self.cfg.language,
+                                cookie_edit: &mut self.cookie_edit,
+                                args_edit: &mut self.args_edit,
+                                save_msg: &msg,
+                                locale,
+                            },
+                        );
+                        match action {
+                            Some(SettingsAction::Save) => self.save_settings(),
+                            Some(SettingsAction::LanguageChanged) => {
+                                self.locale = self.cfg.language.resolve();
+                                self.save_cfg_quiet();
+                            }
+                            None => {}
+                        }
+                    }
                 }
             });
 
         if self.player.playing() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
-        if log::log_enabled!(log::Level::Debug) {
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static FRAMES: AtomicU64 = AtomicU64::new(0);
-            let n = FRAMES.fetch_add(1, Ordering::Relaxed);
-            if n % 20 == 0 {
-                log::debug!("frame {n} at {:.1}s, repaint causes: {:?}", ctx.input(|i| i.time), ctx.repaint_causes());
-            }
-        }
-        self.sync_prefs();
+        self.persist_prefs();
     }
-}
-
-#[derive(Clone, Copy)]
-enum ListRef {
-    Search,
-    Liked,
-    Page,
-}
-
-impl App {
-    fn list(&self, which: ListRef) -> &ListView {
-        match which {
-            ListRef::Search => &self.search,
-            ListRef::Liked => &self.liked,
-            ListRef::Page => self.pages.last().unwrap(),
-        }
-    }
-
-    fn apply(&mut self, ctx: &egui::Context, which: ListRef, action: Option<RowAction>) {
-        let Some(action) = action else { return };
-        let items = &self.list(which).items;
-        match action {
-            RowAction::PlayAll => {
-                let items = items.clone();
-                self.player.play_list(&items, 0);
-            }
-            RowAction::Open(i) => {
-                let item = items[i].clone();
-                if item.playable() {
-                    let items = items.clone();
-                    self.player.play_list(&items, i);
-                } else if !item.browse_id.is_empty() {
-                    self.open_page(ctx, &item);
-                }
-            }
-            RowAction::PlayNext(i) => {
-                let item = items[i].clone();
-                self.player.play_next(item);
-            }
-            RowAction::Enqueue(i) => {
-                let item = items[i].clone();
-                self.player.enqueue(item);
-            }
-            RowAction::Remove(_) => {}
-        }
-    }
-
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.label(RichText::new("♫").size(26.0).color(ACCENT));
-            ui.label(RichText::new("Cobham Music").size(19.0).strong());
-        });
-        ui.add_space(18.0);
-        let entries = [
-            (Nav::Search, "🔍", "Search"),
-            (Nav::Liked, "👍", "Liked songs"),
-            (Nav::Queue, "☰", "Queue"),
-            (Nav::Settings, "⚙", "Settings"),
-        ];
-        for (nav, icon, name) in entries {
-            let label = if nav == Nav::Queue && !self.player.queue().is_empty() {
-                format!("{name}  ({})", self.player.queue().len())
-            } else {
-                name.to_owned()
-            };
-            if widgets::nav_item(ui, icon, &label, self.nav == nav && self.pages.is_empty())
-                .clicked()
-            {
-                self.nav = nav;
-                self.pages.clear();
-                if nav == Nav::Search {
-                    self.focus_search = true;
-                }
-            }
-        }
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(4.0);
-            let hint = "Space  play / pause\nLeft / Right  seek 5 s\nShift + Left / Right  prev / next\nCtrl + F  search";
-            ui.label(RichText::new(hint).size(11.5).color(DIM));
-        });
-    }
-
-    fn search_view(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let mut submit = false;
-        ui.horizontal(|ui| {
-            let edit = egui::TextEdit::singleline(&mut self.query)
-                .hint_text("Search songs, albums, artists…")
-                .desired_width(ui.available_width() - 48.0)
-                .margin(vec2(12.0, 9.0))
-                .font(egui::TextStyle::Body);
-            let resp = ui.add(edit);
-            if std::mem::take(&mut self.focus_search) {
-                resp.request_focus();
-            }
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                submit = true;
-            }
-            if icon_button(ui, "🔍", "Search", 18.0).clicked() {
-                submit = true;
-            }
-        });
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            for f in Filter::ALL {
-                if widgets::chip(ui, f.label(), self.filter == f).clicked() && self.filter != f {
-                    self.filter = f;
-                    submit = true;
-                }
-            }
-        });
-        ui.add_space(6.0);
-        if submit {
-            self.run_search(&ctx);
-        }
-        if self.search.ticket == 0 {
-            ui.centered_and_justified(|ui| {
-                ui.label(
-                    RichText::new("Search YouTube Music to start listening")
-                        .color(DIM)
-                        .size(16.0),
-                );
-            });
-            return;
-        }
-        let action = list_page(ui, &self.search, self.player.current());
-        self.apply(&ctx, ListRef::Search, action);
-    }
-
-    fn page_view(&mut self, ui: &mut egui::Ui) {
-        if icon_button(ui, "⬅", "Back", 18.0).clicked() {
-            self.pages.pop();
-            return;
-        }
-        let action = list_page(ui, self.pages.last().unwrap(), self.player.current());
-        self.apply(ui.ctx(), ListRef::Page, action);
-    }
-
-    fn queue_view(&mut self, ui: &mut egui::Ui) {
-        let q = self.player.queue();
-        let mut clear = false;
-        ui.horizontal(|ui| {
-            ui.heading(format!("Queue ({})", q.len()));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !q.is_empty() && widgets::pill_button(ui, "Clear", false).clicked() {
-                    clear = true;
-                }
-            });
-        });
-        ui.add_space(8.0);
-        if q.is_empty() {
-            ui.label(RichText::new("The queue is empty. Add songs from search.").color(DIM));
-            return;
-        }
-        let current = q.current_index();
-        let action = item_list(ui, q.items(), |i, _| Some(i) == current, true);
-        if clear {
-            self.player.clear();
-        }
-        match action {
-            Some(RowAction::Open(i)) => self.player.jump(i),
-            Some(RowAction::Remove(i)) => self.player.remove(i),
-            _ => {}
-        }
-    }
-
-    fn settings_view(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Settings");
-        ui.add_space(12.0);
-        let status = if self.api.signed_in() {
-            "Signed in (cookie)"
-        } else {
-            "Not signed in"
-        };
-        ui.label(RichText::new(format!("Account: {status}")).color(DIM));
-        ui.add_space(16.0);
-
-        ui.label(RichText::new("YouTube Music cookie").strong());
-        ui.label(
-            RichText::new(format!(
-                "Open music.youtube.com signed in, press F12 › Network, select any request to \
-                 music.youtube.com and copy its whole “Cookie” request header here. \
-                 It is stored only in {}.",
-                Config::path().display()
-            ))
-            .color(DIM)
-            .size(13.0),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut self.cookie_edit)
-                .password(true)
-                .hint_text("SAPISID=…; __Secure-3PAPISID=…; …")
-                .desired_width(f32::INFINITY)
-                .margin(vec2(10.0, 8.0)),
-        );
-        ui.add_space(18.0);
-
-        ui.label(RichText::new("Extra yt-dlp arguments").strong());
-        ui.label(
-            RichText::new(
-                "Optional, e.g. --cookies-from-browser firefox (helps with age-restricted songs).",
-            )
-            .color(DIM)
-            .size(13.0),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut self.args_edit)
-                .hint_text("--cookies-from-browser firefox")
-                .desired_width(f32::INFINITY)
-                .margin(vec2(10.0, 8.0)),
-        );
-        ui.add_space(18.0);
-        ui.horizontal(|ui| {
-            if widgets::pill_button(ui, "Save", true).clicked() {
-                self.save_settings();
-            }
-            ui.label(RichText::new(&self.save_msg).color(DIM));
-        });
-    }
-
-    fn player_bar(&mut self, ui: &mut egui::Ui) {
-        let full = ui.available_rect_before_wrap();
-        let w = full.width();
-        let (left_w, mid_w) = (w * 0.30, w * 0.42);
-        let right_w = w - left_w - mid_w;
-        let h = full.height();
-
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            // Now playing
-            ui.allocate_ui_with_layout(
-                vec2(left_w, h),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    let Some(cur) = self.player.current().cloned() else {
-                        ui.label(RichText::new("Nothing playing").color(DIM));
-                        return;
-                    };
-                    widgets::thumb(ui, &cur.thumbnail, 58.0, false);
-                    ui.vertical(|ui| {
-                        ui.add_space(6.0);
-                        ui.add(
-                            egui::Label::new(RichText::new(&cur.title).strong().size(15.0))
-                                .truncate(),
-                        );
-                        let (text, color) = match (self.player.error(), self.player.loading()) {
-                            (Some(e), _) => (e.to_owned(), ERROR),
-                            (None, true) => ("Loading…".to_owned(), DIM),
-                            _ => (cur.artists.clone(), DIM),
-                        };
-                        ui.add(
-                            egui::Label::new(RichText::new(text).color(color).size(13.0))
-                                .truncate(),
-                        );
-                    });
-                },
-            );
-
-            // Transport + seek bar
-            ui.allocate_ui_with_layout(vec2(mid_w, h), Layout::top_down(Align::Center), |ui| {
-                ui.horizontal(|ui| {
-                    let bw = 3.0 * 40.0 + 2.0 * 12.0;
-                    ui.add_space((ui.available_width() - bw) / 2.0);
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    if icon_button(ui, "⏮", "Previous (Shift+←)", 20.0).clicked() {
-                        self.player.prev();
-                    }
-                    let (icon, tip) = if self.player.playing() {
-                        ("⏸", "Pause (Space)")
-                    } else {
-                        ("▶", "Play (Space)")
-                    };
-                    if widgets::play_button(ui, icon).on_hover_text(tip).clicked() {
-                        self.player.toggle_pause();
-                    }
-                    if icon_button(ui, "⏭", "Next (Shift+→)", 20.0).clicked() {
-                        self.player.next();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    let dur = self.player.duration().as_secs_f32();
-                    let pos = self.player.position().as_secs_f32();
-                    let mut v = self.seek_drag.unwrap_or(pos);
-                    ui.add_sized(
-                        [44.0, 16.0],
-                        egui::Label::new(RichText::new(fmt_duration(v)).size(12.0).color(DIM)),
-                    );
-                    ui.spacing_mut().slider_width = (ui.available_width() - 52.0).max(40.0);
-                    let resp = ui.add_enabled(
-                        dur > 0.0,
-                        egui::Slider::new(&mut v, 0.0..=dur.max(1.0)).show_value(false),
-                    );
-                    if resp.dragged() {
-                        self.seek_drag = Some(v);
-                    } else if resp.drag_stopped() || resp.changed() {
-                        self.seek_drag = None;
-                        self.player.seek(Duration::from_secs_f32(v));
-                    }
-                    ui.add_sized(
-                        [44.0, 16.0],
-                        egui::Label::new(RichText::new(fmt_duration(dur)).size(12.0).color(DIM)),
-                    );
-                });
-            });
-
-            // Volume + autoplay
-            ui.allocate_ui_with_layout(
-                vec2(right_w, h),
-                Layout::right_to_left(Align::Center),
-                |ui| {
-                    let mut vol = self.player.volume();
-                    ui.spacing_mut().slider_width = 100.0;
-                    if ui
-                        .add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false))
-                        .changed()
-                    {
-                        self.player.set_volume(vol);
-                    }
-                    let speaker = if vol == 0.0 { "🔇" } else { "🔊" };
-                    ui.label(RichText::new(speaker).color(DIM));
-                    ui.add_space(16.0);
-                    let mut auto = self.player.autoplay();
-                    if ui
-                        .checkbox(&mut auto, RichText::new("Autoplay").color(DIM).size(13.0))
-                        .on_hover_text("When the queue ends, keep playing similar songs")
-                        .changed()
-                    {
-                        self.player.set_autoplay(auto);
-                    }
-                },
-            );
-        });
-        let _ = ui.interact(full, ui.id().with("bar"), Sense::hover());
-    }
-}
-
-/// Title row, loading/error states and the list itself.
-fn list_page(ui: &mut egui::Ui, view: &ListView, current: Option<&Item>) -> Option<RowAction> {
-    let mut action = None;
-    let playable = view.items.iter().any(Item::playable);
-    ui.horizontal(|ui| {
-        ui.add(egui::Label::new(RichText::new(&view.title).heading()).truncate());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if playable && widgets::pill_button(ui, "▶  Play all", true).clicked() {
-                action = Some(RowAction::PlayAll);
-            }
-        });
-    });
-    ui.add_space(8.0);
-    if view.loading {
-        ui.centered_and_justified(|ui| ui.add(egui::Spinner::new().size(32.0)));
-        return None;
-    }
-    if let Some(e) = &view.error {
-        ui.colored_label(ERROR, e);
-        return None;
-    }
-    if view.items.is_empty() {
-        ui.label(RichText::new("Nothing here.").color(DIM));
-        return None;
-    }
-    let cur = current.map(|c| c.video_id.as_str());
-    item_list(
-        ui,
-        &view.items,
-        |_, it| it.playable() && Some(it.video_id.as_str()) == cur,
-        false,
-    )
-    .or(action)
 }

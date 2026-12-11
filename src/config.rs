@@ -4,7 +4,12 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Clone)]
+use crate::i18n::Language;
+use crate::queue::RepeatMode;
+
+pub const DEFAULT_RIGHT_PANEL_WIDTH: f32 = 340.0;
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct Config {
     /// The `Cookie` header of a signed-in music.youtube.com tab.
@@ -13,6 +18,11 @@ pub struct Config {
     pub ytdlp_args: String,
     pub volume: f32,
     pub autoplay: bool,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    pub right_panel_open: bool,
+    pub right_panel_width: f32,
+    pub language: Language,
 }
 
 impl Default for Config {
@@ -22,6 +32,11 @@ impl Default for Config {
             ytdlp_args: String::new(),
             volume: 0.8,
             autoplay: true,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            right_panel_open: true,
+            right_panel_width: DEFAULT_RIGHT_PANEL_WIDTH,
+            language: Language::Auto,
         }
     }
 }

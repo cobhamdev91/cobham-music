@@ -7,7 +7,6 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, anyhow};
 use rodio::source::SeekError;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions};
@@ -17,6 +16,8 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
+
+use crate::error::AudioError;
 
 pub struct AacSource {
     format: Box<dyn FormatReader>,
@@ -31,7 +32,7 @@ pub struct AacSource {
 }
 
 impl AacSource {
-    pub fn new(bytes: Arc<[u8]>) -> Result<Self> {
+    pub fn new(bytes: Arc<[u8]>) -> Result<Self, AudioError> {
         let mss = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
         let mut hint = Hint::new();
         hint.with_extension("m4a");
@@ -45,11 +46,11 @@ impl AacSource {
                 },
                 &MetadataOptions::default(),
             )
-            .map_err(|e| anyhow!("unsupported audio: {e}"))?;
+            .map_err(|e| AudioError::UnsupportedFormat(e.to_string()))?;
         let format = probed.format;
-        let track = format.default_track().context("no audio track")?;
+        let track = format.default_track().ok_or(AudioError::NoAudioTrack)?;
         let params = &track.codec_params;
-        let rate = params.sample_rate.context("unknown sample rate")?;
+        let rate = params.sample_rate.ok_or(AudioError::UnknownSampleRate)?;
         let channels = params.channels.map_or(2, |c| c.count() as u16);
         let duration = params.time_base.zip(params.n_frames).map(|(tb, n)| {
             let t = tb.calc_time(n);
@@ -57,7 +58,7 @@ impl AacSource {
         });
         let decoder = symphonia::default::get_codecs()
             .make(params, &DecoderOptions::default())
-            .map_err(|e| anyhow!("no decoder: {e}"))?;
+            .map_err(|e| AudioError::NoDecoder(e.to_string()))?;
         let track_id = track.id;
         Ok(Self {
             format,

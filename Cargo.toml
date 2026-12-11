@@ -6,9 +6,9 @@ description = "A lightweight native YouTube Music client"
 publish = false
 
 [dependencies]
-anyhow = "1"
 eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "persistence"] }
 egui = "0.33"
+egui-phosphor = { version = "0.11", features = ["regular", "fill"] }
 egui_extras = { version = "0.33", default-features = false, features = ["http", "image"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 log = "0.4"
