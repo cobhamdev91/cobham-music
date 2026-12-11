@@ -22,7 +22,7 @@
           "date": "2026-12-11",
           "localizedDescription": "Initial iOS release powered by shared Rust core (cobham-ios-ffi), pure-Rust InnerTube stream resolution, synced lyrics, offline downloads, and background audio.",
           "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/v0.1.0/CobhamMusic-iOS.ipa",
-          "size": 12000000,
+          "size": 2193297,
           "minOSVersion": "16.0"
         }
       ],
