@@ -37,9 +37,10 @@ pub struct NowPlayingProps<'a> {
     pub palette: AmbientPalette,
     pub queue: &'a [Item],
     pub current_index: Option<usize>,
-    pub upcoming: &'a [Item],
+    pub upcoming: &'a [(usize, Item)],
     pub artist: Option<&'a ArtistInfo>,
     pub lyrics: Option<&'a LyricsData>,
+    pub lyric_offset_ms: i32,
     pub details_loading: bool,
     pub liked: bool,
     pub downloaded: bool,
@@ -54,6 +55,7 @@ pub enum RightPanelAction {
     ToggleLike,
     ToggleDownload,
     Seek(Duration),
+    AdjustLyricsOffset(i32),
     JumpQueue(usize),
     RemoveQueue(usize),
     OpenQueuePage,
@@ -132,6 +134,7 @@ pub fn show(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<RightPanelAction>
             ui,
             props.lyrics,
             props.position,
+            props.lyric_offset_ms,
             props.details_loading,
             props.lyrics_last_active,
             locale,
@@ -293,7 +296,9 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
                     });
                     ui.add_space(8.0);
                     if let Some(lyr) = props.lyrics {
-                        for (line, is_active) in lyr.preview_lines(props.position, 4) {
+                        for (line, is_active) in
+                            lyr.preview_lines_with_offset(props.position, props.lyric_offset_ms, 4)
+                        {
                             let col = if is_active {
                                 Color32::WHITE
                             } else {
@@ -375,10 +380,9 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
                             .color(MUTED),
                     );
                 } else {
-                    let base = props.current_index.map_or(0, |i| i + 1);
-                    for (offset, it) in props.upcoming.iter().enumerate() {
+                    for (queue_idx, it) in props.upcoming {
                         if compact_track_row(ui, it, false).clicked() {
-                            action = Some(RightPanelAction::JumpQueue(base + offset));
+                            action = Some(RightPanelAction::JumpQueue(*queue_idx));
                         }
                     }
                 }
@@ -438,6 +442,7 @@ fn show_lyrics_tab(
     ui: &mut Ui,
     lyrics: Option<&LyricsData>,
     pos: Duration,
+    offset_ms: i32,
     loading: bool,
     last_active: &mut Option<usize>,
     locale: Locale,
@@ -450,7 +455,35 @@ fn show_lyrics_tab(
         ui.label(RichText::new(tr(locale, Text::NoLyrics)).color(DIM));
         return None;
     };
-    synced_lyrics_view(ui, "rp_lyrics", lyr, pos, false, last_active).map(RightPanelAction::Seek)
+    let mut action = None;
+    if lyr.is_synced() {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tr(locale, Text::LyricsOffsetTip))
+                    .size(11.5)
+                    .color(MUTED),
+            );
+            if ui.small_button("-0.2s").clicked() {
+                action = Some(RightPanelAction::AdjustLyricsOffset(offset_ms - 200));
+            }
+            let lbl = if offset_ms == 0 {
+                "0.0s".to_owned()
+            } else {
+                format!("{:+.1}s", offset_ms as f32 / 1000.0)
+            };
+            if ui.small_button(lbl).clicked() {
+                action = Some(RightPanelAction::AdjustLyricsOffset(0));
+            }
+            if ui.small_button("+0.2s").clicked() {
+                action = Some(RightPanelAction::AdjustLyricsOffset(offset_ms + 200));
+            }
+        });
+        ui.add_space(6.0);
+    }
+    if let Some(to) = synced_lyrics_view(ui, "rp_lyrics", lyr, pos, offset_ms, false, last_active) {
+        action = Some(RightPanelAction::Seek(to));
+    }
+    action
 }
 
 fn compact_track_row(ui: &mut Ui, it: &Item, active: bool) -> egui::Response {

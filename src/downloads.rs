@@ -2,11 +2,13 @@
 //!
 //! Stores downloaded AAC tracks (`<video_id>.m4a`) alongside a compact
 //! `index.json` manifest in the user's local data directory so saved songs
-//! play instantaneously with zero network calls.
+//! play instantaneously with zero network calls. Keeps an in-memory index
+//! cache so `load_track` avoids re-parsing `index.json` on every play.
 
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +26,7 @@ pub struct DownloadedTrack {
 #[derive(Clone, Debug)]
 pub struct DownloadStore {
     dir: PathBuf,
+    cache: Arc<RwLock<Option<Vec<DownloadedTrack>>>>,
 }
 
 impl Default for DownloadStore {
@@ -48,7 +51,10 @@ impl DownloadStore {
     }
 
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            cache: Arc::new(RwLock::new(None)),
+        }
     }
 
     fn index_path(&self) -> PathBuf {
@@ -67,13 +73,26 @@ impl DownloadStore {
         self.audio_path(video_id).is_some_and(|p| p.is_file())
     }
 
-    pub fn list(&self) -> Vec<DownloadedTrack> {
+    fn load_index_disk(&self) -> Vec<DownloadedTrack> {
         let raw = match fs::read(self.index_path()) {
             Ok(b) => b,
             Err(_) => return Vec::new(),
         };
         let mut entries: Vec<DownloadedTrack> = serde_json::from_slice(&raw).unwrap_or_default();
         entries.retain(|e| self.contains(&e.item.video_id));
+        entries
+    }
+
+    pub fn list(&self) -> Vec<DownloadedTrack> {
+        if let Ok(guard) = self.cache.read()
+            && let Some(cached) = guard.as_ref()
+        {
+            return cached.clone();
+        }
+        let entries = self.load_index_disk();
+        if let Ok(mut guard) = self.cache.write() {
+            *guard = Some(entries.clone());
+        }
         entries
     }
 
@@ -93,6 +112,7 @@ impl DownloadStore {
         Some(Track {
             bytes: bytes.into(),
             duration: Duration::from_secs_f64(duration_secs.max(0.0)),
+            loudness_db: None,
         })
     }
 
@@ -115,6 +135,9 @@ impl DownloadStore {
         entries.retain(|e| e.item.video_id != item.video_id);
         entries.insert(0, entry.clone());
         self.write_index(&entries)?;
+        if let Ok(mut guard) = self.cache.write() {
+            *guard = Some(entries);
+        }
         Ok(entry)
     }
 
@@ -126,7 +149,11 @@ impl DownloadStore {
         }
         let mut entries = self.list();
         entries.retain(|e| e.item.video_id != video_id);
-        self.write_index(&entries)
+        self.write_index(&entries)?;
+        if let Ok(mut guard) = self.cache.write() {
+            *guard = Some(entries);
+        }
+        Ok(())
     }
 
     fn write_index(&self, entries: &[DownloadedTrack]) -> io::Result<()> {
@@ -183,6 +210,7 @@ mod tests {
         let track = Track {
             bytes: Arc::from(vec![0xAA; 2048]),
             duration: Duration::from_secs(212),
+            loudness_db: None,
         };
         let saved = store.save(&item, &track).unwrap();
         assert_eq!(saved.size_bytes, 2048);
@@ -215,6 +243,7 @@ mod tests {
         let track = Track {
             bytes: Arc::from(vec![1, 2, 3]),
             duration: Duration::from_secs(10),
+            loudness_db: None,
         };
         assert!(store.save(&bad, &track).is_err());
         let _ = fs::remove_dir_all(&store.dir);

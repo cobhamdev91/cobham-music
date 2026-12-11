@@ -39,17 +39,35 @@ struct BrowsePageView: View {
                     }
 
                     if let items = page?.items, items.contains(where: \.playable) {
-                        Button {
-                            player.playList(items, startAt: 0, context: page?.title ?? seed.title)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "play.fill")
-                                Text(l10n.playAll).fontWeight(.semibold)
+                        HStack(spacing: 10) {
+                            Button {
+                                player.playList(items, startAt: 0, context: page?.title ?? seed.title)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "play.fill")
+                                    Text(l10n.playAll).fontWeight(.semibold)
+                                }
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 22)
+                                .padding(.vertical, 11)
+                                .background(Color.white, in: Capsule())
                             }
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 26)
-                            .padding(.vertical, 11)
-                            .background(Color.white, in: Capsule())
+                            .buttonStyle(.plain)
+
+                            Button {
+                                player.downloadAll(items)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.down.circle")
+                                    Text(l10n.downloadAll).fontWeight(.semibold)
+                                }
+                                .font(.subheadline)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 11)
+                                .background(Color.white.opacity(0.14), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
                         .padding(.top, 4)
                     }

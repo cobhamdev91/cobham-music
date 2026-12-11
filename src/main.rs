@@ -10,7 +10,7 @@ mod player;
 mod ui;
 
 pub use cobham_music::{
-    api, decode, downloads, eq, error, i18n, innertube_stream, lyrics, queue, stream,
+    api, decode, downloads, eq, error, i18n, innertube_stream, lyrics, queue, session, stream,
 };
 
 fn main() -> eframe::Result {

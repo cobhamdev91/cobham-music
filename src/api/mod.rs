@@ -10,6 +10,7 @@ use sha1::{Digest, Sha1};
 use crate::error::ApiError;
 use crate::lyrics::{self, LyricsData};
 pub use parse::{AccountInfo, ArtistInfo, Feed, Item, Kind, Lyrics, ShelfStyle, sized_thumbnail};
+pub type HttpClient = reqwest::blocking::Client;
 
 const ORIGIN: &str = "https://music.youtube.com";
 const CLIENT_NAME: &str = "WEB_REMIX";
@@ -80,17 +81,31 @@ pub struct Client {
 
 impl Client {
     pub fn with_lang(cookie: &str, hl: &'static str) -> Self {
-        let http = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .user_agent(USER_AGENT)
-            .gzip(true)
-            .build()
-            .expect("http client");
+        let http = Self::build_http_client();
+        Self::with_http_and_lang(http, cookie, hl)
+    }
+
+    /// Creates a client reusing a caller-owned pooled `reqwest::blocking::Client`
+    /// (preserves HTTP/2 & TLS keep-alive across repeated FFI calls).
+    pub fn with_http_and_lang(
+        http: reqwest::blocking::Client,
+        cookie: &str,
+        hl: &'static str,
+    ) -> Self {
         Self {
             http,
             cookie: cookie.trim().to_owned(),
             hl,
         }
+    }
+
+    pub fn build_http_client() -> reqwest::blocking::Client {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .user_agent(USER_AGENT)
+            .gzip(true)
+            .build()
+            .expect("http client")
     }
 
     fn sapisid(&self) -> Option<&str> {
@@ -114,7 +129,12 @@ impl Client {
         Some(format!("SAPISIDHASH {ts}_{hex}"))
     }
 
-    fn call(&self, endpoint: &str, mut body: Value) -> Result<Value, ApiError> {
+    fn call_with_query(
+        &self,
+        endpoint: &str,
+        extra_query: Option<(&str, &str)>,
+        mut body: Value,
+    ) -> Result<Value, ApiError> {
         body["context"] = json!({
             "client": { "clientName": CLIENT_NAME, "clientVersion": CLIENT_VERSION, "hl": self.hl },
             "user": {},
@@ -124,8 +144,11 @@ impl Client {
             .post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false"))
             .header("Origin", ORIGIN)
             .header("X-Origin", ORIGIN)
-            .header("Referer", format!("{ORIGIN}/"))
-            .json(&body);
+            .header("Referer", format!("{ORIGIN}/"));
+        if let Some((k, v)) = extra_query {
+            req = req.query(&[(k, v)]);
+        }
+        req = req.json(&body);
         if !self.cookie.is_empty() {
             req = req.header("Cookie", &self.cookie);
             if let Some(auth) = self.auth_header() {
@@ -153,6 +176,10 @@ impl Client {
         })
     }
 
+    fn call(&self, endpoint: &str, body: Value) -> Result<Value, ApiError> {
+        self.call_with_query(endpoint, None, body)
+    }
+
     pub fn search(&self, query: &str, filter: Filter) -> Result<Vec<Item>, ApiError> {
         let root = self.call(
             "search",
@@ -161,8 +188,18 @@ impl Client {
         Ok(parse::list_items(&root))
     }
 
+    /// Returns autocomplete search suggestions for `query`.
+    pub fn search_suggestions(&self, query: &str) -> Result<Vec<String>, ApiError> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let root = self.call("music/get_search_suggestions", json!({ "input": trimmed }))?;
+        Ok(parse::search_suggestions(&root))
+    }
+
     /// Opens an album (`MPREb_…`), artist (`UC…`) or playlist (`VL…`) and
-    /// returns its playable rows (for artists: the top songs).
+    /// returns its playable rows (following up to 4 continuation pages for large playlists).
     pub fn browse(&self, browse_id: &str) -> Result<Page, ApiError> {
         if !is_valid_id(browse_id) {
             return Err(ApiError::InvalidId);
@@ -170,11 +207,16 @@ impl Client {
         let root = self.call("browse", json!({ "browseId": browse_id }))?;
         let header = parse::page_header(&root);
         let is_album = browse_id.starts_with("MPRE");
-        let items = parse::list_items(&root)
-            .into_iter()
-            .filter(Item::playable)
-            .map(|mut it| {
-                // Album rows carry no artist or artwork of their own.
+        let is_playlist = browse_id.starts_with("VL") || browse_id == "LM";
+
+        let mut items: Vec<Item> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut append_from = |node: &Value| -> usize {
+            let mut added = 0;
+            for mut it in parse::list_items(node).into_iter().filter(Item::playable) {
+                if !seen.insert(it.video_id.clone()) {
+                    continue;
+                }
                 if it.artists.is_empty() {
                     it.artists.clone_from(&header.artist);
                 }
@@ -187,9 +229,36 @@ impl Client {
                         it.album.clone_from(&header.title);
                     }
                 }
-                it
-            })
-            .collect();
+                items.push(it);
+                added += 1;
+            }
+            added
+        };
+
+        append_from(&root);
+
+        if is_playlist {
+            let mut next_tok = parse::continuation_token(&root);
+            for _ in 0..4 {
+                let Some(tok) = next_tok.take() else {
+                    break;
+                };
+                match self.call_with_query(
+                    "browse",
+                    Some(("continuation", tok.as_str())),
+                    json!({}),
+                ) {
+                    Ok(cont_root) => {
+                        if append_from(&cont_root) == 0 {
+                            break;
+                        }
+                        next_tok = parse::continuation_token(&cont_root);
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+
         Ok(Page {
             title: header.title,
             items,
@@ -256,6 +325,39 @@ impl Client {
         Ok(parse::library_playlists(&root))
     }
 
+    /// Loads the signed-in user's saved albums (`FEmusic_liked_albums`).
+    pub fn library_albums(&self) -> Result<Vec<Item>, ApiError> {
+        if !self.signed_in() {
+            return Err(ApiError::NotSignedIn);
+        }
+        let root = self.call("browse", json!({ "browseId": "FEmusic_liked_albums" }))?;
+        Ok(parse::library_items(&root))
+    }
+
+    /// Loads the signed-in user's subscribed/library artists.
+    pub fn library_artists(&self) -> Result<Vec<Item>, ApiError> {
+        if !self.signed_in() {
+            return Err(ApiError::NotSignedIn);
+        }
+        let root = self.call(
+            "browse",
+            json!({ "browseId": "FEmusic_library_corpus_track_artists" }),
+        )?;
+        Ok(parse::library_items(&root))
+    }
+
+    /// Loads the signed-in user's recently played songs (`FEmusic_history`).
+    pub fn history(&self) -> Result<Vec<Item>, ApiError> {
+        if !self.signed_in() {
+            return Err(ApiError::NotSignedIn);
+        }
+        let root = self.call("browse", json!({ "browseId": "FEmusic_history" }))?;
+        Ok(parse::list_items(&root)
+            .into_iter()
+            .filter(Item::playable)
+            .collect())
+    }
+
     /// Loads the signed-in account's display name, handle and avatar.
     pub fn account(&self) -> Result<Option<AccountInfo>, ApiError> {
         if !self.signed_in() {
@@ -265,14 +367,17 @@ impl Client {
         Ok(parse::account_info(&root))
     }
 
-    /// Fetches artist details, synced lyrics (LRCLIB with YouTube Music fallback),
+    /// Fetches artist details, synced lyrics (local cache -> LRCLIB -> YouTube Music fallback),
     /// and like status for the Now Playing views. Non-fatal sub-requests degrade gracefully.
     pub fn track_details(&self, item: &Item) -> TrackDetails {
         let mut details = TrackDetails::default();
         let dur_secs = lyrics::parse_duration_secs(&item.duration);
 
-        // Try time-synced lyrics from LRCLIB first.
-        let mut synced = lyrics::fetch_lrclib(&self.http, &item.title, &item.artists, dur_secs);
+        // Check local disk cache before querying LRCLIB over the network.
+        let cached = lyrics::load_cached(&item.video_id);
+        let mut synced = cached
+            .clone()
+            .or_else(|| lyrics::fetch_lrclib(&self.http, &item.title, &item.artists, dur_secs));
 
         if is_valid_id(&item.video_id)
             && let Ok(next_root) = self.call(
@@ -290,6 +395,11 @@ impl Client {
             {
                 synced = Some(LyricsData::from_plain(yt_lyr));
             }
+        }
+        if cached.is_none()
+            && let Some(ref lyr) = synced
+        {
+            lyrics::save_cached(&item.video_id, lyr);
         }
         details.lyrics = synced;
 

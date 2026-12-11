@@ -697,6 +697,73 @@ pub fn library_playlists(root: &Value) -> Vec<Item> {
     out
 }
 
+/// Parses `FEmusic_liked_albums` or `FEmusic_library_corpus_track_artists` into browsable items.
+pub fn library_items(root: &Value) -> Vec<Item> {
+    let mut out = Vec::new();
+    walk(root, &mut |m| {
+        if let Some(r) = m.get("musicTwoRowItemRenderer") {
+            if let Some(it) = two_row_item(r)
+                && (!it.browse_id.is_empty() || it.playable())
+            {
+                out.push(it);
+            }
+            return false;
+        }
+        if let Some(r) = m.get("musicResponsiveListItemRenderer") {
+            if let Some(it) = list_item(r)
+                && (!it.browse_id.is_empty() || it.playable())
+            {
+                out.push(it);
+            }
+            return false;
+        }
+        true
+    });
+    out
+}
+
+/// Extracts the first `nextContinuationData.continuation` token from a browse response.
+pub fn continuation_token(root: &Value) -> Option<String> {
+    let mut found: Option<String> = None;
+    walk(root, &mut |m| {
+        if found.is_some() {
+            return false;
+        }
+        if let Some(nc) = m.get("nextContinuationData")
+            && let Some(tok) = nc.get("continuation").and_then(Value::as_str)
+            && !tok.trim().is_empty()
+        {
+            found = Some(tok.trim().to_owned());
+            return false;
+        }
+        true
+    });
+    found
+}
+
+/// Parses `music/get_search_suggestions` into deduplicated suggestion query strings.
+pub fn search_suggestions(root: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    walk(root, &mut |m| {
+        for key in ["searchSuggestionRenderer", "historySuggestionRenderer"] {
+            if let Some(r) = m.get(key) {
+                let query = r
+                    .pointer("/navigationEndpoint/searchEndpoint/query")
+                    .and_then(Value::as_str)
+                    .map(unescape)
+                    .unwrap_or_else(|| text(r.get("suggestion")));
+                let trimmed = query.trim();
+                if !trimmed.is_empty() && !out.iter().any(|s| s == trimmed) {
+                    out.push(trimmed.to_owned());
+                }
+                return false;
+            }
+        }
+        true
+    });
+    out
+}
+
 /// Parses `account/account_menu` into the signed-in user's name, handle and avatar.
 pub fn account_info(root: &Value) -> Option<AccountInfo> {
     let h = find(root, "activeAccountHeaderRenderer")?;
@@ -875,5 +942,33 @@ mod tests {
         assert!(is_duration("1:02:03"));
         assert!(!is_duration("3"));
         assert!(!is_duration("a:bc"));
+    }
+
+    #[test]
+    fn parses_continuation_and_search_suggestions() {
+        let page = json!({
+            "continuations": [{ "nextContinuationData": { "continuation": "4qmFsgJ_token" } }]
+        });
+        assert_eq!(continuation_token(&page).as_deref(), Some("4qmFsgJ_token"));
+
+        let sugg = json!({
+            "contents": [{
+                "searchSuggestionsSectionRenderer": {
+                    "contents": [
+                        { "searchSuggestionRenderer": {
+                            "suggestion": { "runs": [{ "text": "son tung " }, { "text": "mtp" }] },
+                            "navigationEndpoint": { "searchEndpoint": { "query": "son tung mtp" } }
+                        }},
+                        { "historySuggestionRenderer": {
+                            "suggestion": { "runs": [{ "text": "den vau" }] }
+                        }},
+                        { "searchSuggestionRenderer": {
+                            "suggestion": { "runs": [{ "text": "son tung mtp" }] }
+                        }}
+                    ]
+                }
+            }]
+        });
+        assert_eq!(search_suggestions(&sugg), vec!["son tung mtp", "den vau"]);
     }
 }

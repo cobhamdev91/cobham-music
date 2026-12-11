@@ -6,7 +6,7 @@
     "vi": "Ứng dụng nghe nhạc YouTube Music thuần Rust siêu nhẹ, có lời đồng bộ, EQ 6 băng tần và tải nghe ngoại tuyến",
     "en": "Lightweight native Rust YouTube Music desktop client with synced lyrics, 6-band EQ, MPRIS2 and offline downloads"
   },
-  "version": "0.1.0",
+  "version": "0.2.0",
   "category": "media",
   "tags": [
     "music",

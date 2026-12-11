@@ -1,6 +1,8 @@
+import AVKit
 import SwiftUI
 
-/// Responsive full-screen Now Playing sheet adapting cleanly to iPhone SE, Pro Max, and landscape.
+/// Responsive full-screen Now Playing sheet with Like sync, Sleep Timer, Playback Speed,
+/// AirPlay route picker, synced Lyrics with timing offset controls, and drag-to-reorder Queue.
 struct NowPlayingSheet: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.dismiss) private var dismiss
@@ -31,25 +33,24 @@ struct NowPlayingSheet: View {
 
     private func portraitLayout(item: MusicItem, size: CGSize, l10n: L10n) -> some View {
         let compactHeight = size.height < 700
-        let artSize = min(size.width - 56, size.height * (compactHeight ? 0.30 : 0.35), 320)
+        let artSize = min(size.width - 56, size.height * (compactHeight ? 0.28 : 0.34), 310)
 
-        return VStack(spacing: compactHeight ? 10 : 14) {
+        return VStack(spacing: compactHeight ? 8 : 12) {
             topChrome(item: item, l10n: l10n)
             tabPicker(l10n: l10n)
 
-            // Flexible center stage: never overflows transport controls below.
             Group {
                 switch tab {
                 case .cover:
-                    VStack(spacing: compactHeight ? 12 : 18) {
+                    VStack(spacing: compactHeight ? 10 : 16) {
                         Spacer(minLength: 4)
                         CoverArtwork(urlString: item.thumbnail, size: artSize, cornerRadius: 16)
                             .shadow(color: .black.opacity(0.5), radius: 22, y: 12)
 
-                        // Live 1-line synced lyric preview pill under cover
+                        let offsetMs = player.lyricOffset(for: item.videoId)
                         if let lyrics = player.details?.lyrics,
                            lyrics.isSynced,
-                           let idx = lyrics.activeIndex(at: player.position),
+                           let idx = lyrics.activeIndex(at: player.position, offsetMs: offsetMs),
                            !lyrics.lines[idx].text.isEmpty {
                             Button { tab = .lyrics } label: {
                                 Text(lyrics.lines[idx].text)
@@ -67,14 +68,13 @@ struct NowPlayingSheet: View {
                         Spacer(minLength: 4)
                     }
                 case .lyrics:
-                    lyricsStage(l10n: l10n)
+                    lyricsStage(item: item, l10n: l10n)
                 case .upNext:
                     queueStage(l10n: l10n)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Track title + actions + scrubber + transport (always visible)
             trackHeader(item: item)
             if let err = player.errorMessage {
                 Text(err)
@@ -86,14 +86,15 @@ struct NowPlayingSheet: View {
             }
             scrubberBlock
             transportBlock(compact: compactHeight)
-                .padding(.bottom, compactHeight ? 10 : 18)
+            utilityStrip(l10n: l10n)
+                .padding(.bottom, compactHeight ? 8 : 14)
         }
     }
 
-    // MARK: - Landscape Layout (Side-by-Side, Zero Vertical Clipping)
+    // MARK: - Landscape Layout
 
     private func landscapeLayout(item: MusicItem, size: CGSize, l10n: L10n) -> some View {
-        let artSize = min(size.height * 0.28, size.width * 0.22, 160)
+        let artSize = min(size.height * 0.26, size.width * 0.20, 150)
         return VStack(spacing: 6) {
             topChrome(item: item, l10n: l10n)
             HStack(spacing: 18) {
@@ -120,7 +121,7 @@ struct NowPlayingSheet: View {
                     if tab == .upNext {
                         queueStage(l10n: l10n)
                     } else {
-                        lyricsStage(l10n: l10n)
+                        lyricsStage(item: item, l10n: l10n)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -185,19 +186,33 @@ struct NowPlayingSheet: View {
     }
 
     private func trackHeader(item: MusicItem) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(item.title)
-                .font(.title3.bold())
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Text(item.artists)
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.72))
-                .lineLimit(1)
-                .truncationMode(.tail)
+        let liked = player.isLiked(item.videoId)
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title)
+                    .font(.title3.bold())
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(item.artists)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.72))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
+
+            Button { player.toggleLikeCurrent() } label: {
+                Image(systemName: liked ? "heart.fill" : "heart")
+                    .font(.title3)
+                    .foregroundStyle(liked ? AppTheme.accent : .white.opacity(0.85))
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 24)
     }
 
@@ -260,12 +275,12 @@ struct NowPlayingSheet: View {
 
             Button { player.togglePlayPause() } label: {
                 ZStack {
-                    Circle().fill(.white).frame(width: compact ? 54 : 64, height: compact ? 54 : 64)
+                    Circle().fill(.white).frame(width: compact ? 52 : 62, height: compact ? 52 : 62)
                     if player.isLoading {
                         ProgressView().tint(.black)
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: compact ? 22 : 26, weight: .bold))
+                            .font(.system(size: compact ? 21 : 25, weight: .bold))
                             .foregroundStyle(.black)
                             .offset(x: player.isPlaying ? 0 : 2)
                     }
@@ -301,22 +316,91 @@ struct NowPlayingSheet: View {
         .padding(.horizontal, 24)
     }
 
-    private func lyricsStage(l10n: L10n) -> some View {
-        Group {
+    /// Bottom utility row: AirPlay route picker, Sleep Timer menu, and Playback Speed menu.
+    private func utilityStrip(l10n: L10n) -> some View {
+        HStack(spacing: 16) {
+            AirPlayRouteButton()
+                .frame(width: 32, height: 32)
+
+            Spacer()
+
+            Menu {
+                Button(l10n.sleepOff) { player.setSleepTimer(.off) }
+                ForEach([15, 30, 45, 60], id: \.self) { mins in
+                    Button(l10n.sleepMinutesLabel(mins)) { player.setSleepTimer(.minutes(mins)) }
+                }
+                Button(l10n.sleepEndOfTrack) { player.setSleepTimer(.endOfTrack) }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "moon.zzz.fill")
+                    if let mins = player.sleepRemainingMinutes {
+                        Text("\(mins)m")
+                    } else if player.sleepEndOfTrack {
+                        Text("1♪")
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(player.isSleepActive ? AppTheme.accent : .white.opacity(0.75))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.white.opacity(0.10), in: Capsule())
+            }
+
+            Menu {
+                ForEach([Float(0.75), 1.0, 1.25, 1.5, 2.0], id: \.self) { sp in
+                    Button(speedLabel(sp)) { player.playbackSpeed = sp }
+                }
+            } label: {
+                Text(speedLabel(player.playbackSpeed))
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(abs(player.playbackSpeed - 1.0) > 0.01 ? AppTheme.accent : .white.opacity(0.75))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.10), in: Capsule())
+            }
+        }
+        .padding(.horizontal, 24)
+    }
+
+    private func speedLabel(_ sp: Float) -> String {
+        if abs(sp - 1.0) < 0.01 { return "1×" }
+        if abs(sp - 1.5) < 0.01 { return "1.5×" }
+        if abs(sp - 2.0) < 0.01 { return "2×" }
+        return String(format: "%.2g×", sp)
+    }
+
+    private func lyricsStage(item: MusicItem, l10n: L10n) -> some View {
+        let offsetMs = player.lyricOffset(for: item.videoId)
+        return Group {
             if let lyrics = player.details?.lyrics {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 16) {
                             if lyrics.isSynced {
-                                HStack(spacing: 6) {
+                                HStack(spacing: 8) {
                                     Text(l10n.syncedBadge)
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
                                         .background(Color.white.opacity(0.16), in: Capsule())
+
+                                    Spacer()
+
+                                    HStack(spacing: 6) {
+                                        Button("-0.2s") { player.adjustCurrentLyricOffset(by: -200) }
+                                        Button(offsetMs == 0 ? "0.0s" : String(format: "%+.1fs", Double(offsetMs) / 1000.0)) {
+                                            player.resetCurrentLyricOffset()
+                                        }
+                                        Button("+0.2s") { player.adjustCurrentLyricOffset(by: 200) }
+                                    }
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.white.opacity(0.12), in: Capsule())
                                 }
-                                let active = lyrics.activeIndex(at: player.position)
+                                let active = lyrics.activeIndex(at: player.position, offsetMs: offsetMs)
                                 ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { idx, line in
                                     let isActive = idx == active
                                     Button {
@@ -341,7 +425,7 @@ struct NowPlayingSheet: View {
                         .padding(.horizontal, 24)
                         .padding(.vertical, 14)
                     }
-                    .onChange(of: lyrics.activeIndex(at: player.position)) { newIdx in
+                    .onChange(of: lyrics.activeIndex(at: player.position, offsetMs: offsetMs)) { newIdx in
                         if let idx = newIdx {
                             withAnimation(.easeInOut(duration: 0.25)) {
                                 proxy.scrollTo(idx, anchor: .center)
@@ -407,10 +491,26 @@ struct NowPlayingSheet: View {
                     .onDelete { offsets in
                         player.removeFromQueue(at: offsets)
                     }
+                    .onMove { from, to in
+                        player.moveInQueue(from: from, to: to)
+                    }
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
             }
         }
     }
+}
+
+/// Native iOS AirPlay / Bluetooth audio output route picker.
+private struct AirPlayRouteButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = UIColor.white.withAlphaComponent(0.8)
+        picker.activeTintColor = UIColor(AppTheme.accent)
+        picker.prioritizesVideoDevices = false
+        return picker
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }

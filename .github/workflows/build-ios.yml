@@ -41,7 +41,7 @@ jobs:
         id: ver
         run: |
           python3 - <<'PY'
-          import json, os
+          import json, os, re
           from pathlib import Path
 
           m = json.loads(Path("cobham-app.json").read_text(encoding="utf-8"))
@@ -54,10 +54,10 @@ jobs:
           # Stamp exact version + monotonic build number into ios/project.yml before XcodeGen
           proj = Path("ios/project.yml")
           txt = proj.read_text(encoding="utf-8")
-          txt = txt.replace('MARKETING_VERSION: "0.1.0"', f'MARKETING_VERSION: "{app_ver}"')
-          txt = txt.replace('CFBundleShortVersionString: "0.1.0"', f'CFBundleShortVersionString: "{app_ver}"')
-          txt = txt.replace('CURRENT_PROJECT_VERSION: "1"', f'CURRENT_PROJECT_VERSION: "{build_num}"')
-          txt = txt.replace('CFBundleVersion: "1"', f'CFBundleVersion: "{build_num}"')
+          txt = re.sub(r'MARKETING_VERSION:\s*"[^"]+"', f'MARKETING_VERSION: "{app_ver}"', txt)
+          txt = re.sub(r'CFBundleShortVersionString:\s*"[^"]+"', f'CFBundleShortVersionString: "{app_ver}"', txt)
+          txt = re.sub(r'CURRENT_PROJECT_VERSION:\s*"[^"]+"', f'CURRENT_PROJECT_VERSION: "{build_num}"', txt)
+          txt = re.sub(r'CFBundleVersion:\s*"[^"]+"', f'CFBundleVersion: "{build_num}"', txt)
           proj.write_text(txt, encoding="utf-8")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:

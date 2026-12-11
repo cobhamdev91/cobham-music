@@ -38,6 +38,7 @@ pub struct FullNowPlayingProps<'a> {
     pub current_index: Option<usize>,
     pub artist: Option<&'a ArtistInfo>,
     pub lyrics: Option<&'a LyricsData>,
+    pub lyric_offset_ms: i32,
     pub details_loading: bool,
     pub locale: Locale,
 }
@@ -48,6 +49,7 @@ pub enum FullNowPlayingAction {
     ToggleLike,
     ToggleDownload,
     Seek(Duration),
+    AdjustLyricsOffset(i32),
     JumpQueue(usize),
     RemoveQueue(usize),
     SetAutoplay(bool),
@@ -258,6 +260,25 @@ pub fn show(ui: &mut Ui, props: FullNowPlayingProps<'_>) -> Option<FullNowPlayin
                                 Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0xd0),
                             ));
                         });
+                    ui.add_space(6.0);
+                    if ui.small_button("-0.2s").clicked() {
+                        action = Some(FullNowPlayingAction::AdjustLyricsOffset(
+                            props.lyric_offset_ms - 200,
+                        ));
+                    }
+                    let off_lbl = if props.lyric_offset_ms == 0 {
+                        "0.0s".to_owned()
+                    } else {
+                        format!("{:+.1}s", props.lyric_offset_ms as f32 / 1000.0)
+                    };
+                    if ui.small_button(off_lbl).clicked() {
+                        action = Some(FullNowPlayingAction::AdjustLyricsOffset(0));
+                    }
+                    if ui.small_button("+0.2s").clicked() {
+                        action = Some(FullNowPlayingAction::AdjustLyricsOffset(
+                            props.lyric_offset_ms + 200,
+                        ));
+                    }
                 }
             });
             ui.add_space(12.0);
@@ -272,6 +293,7 @@ pub fn show(ui: &mut Ui, props: FullNowPlayingProps<'_>) -> Option<FullNowPlayin
                             "full_lyrics",
                             lyr,
                             props.position,
+                            props.lyric_offset_ms,
                             true,
                             props.lyrics_last_active,
                         ) {

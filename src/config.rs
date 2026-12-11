@@ -1,5 +1,6 @@
 //! Settings saved between runs.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,12 @@ pub struct Config {
     pub language: Language,
     pub audio_quality: AudioQuality,
     pub eq: EqSettings,
+    /// Normalize track loudness using YouTube's `loudnessDb` metadata.
+    pub normalize_volume: bool,
+    /// Playback speed multiplier (`0.5`..=`2.0`, default `1.0`).
+    pub playback_speed: f32,
+    /// Per-track lyric timing offsets in milliseconds (`video_id` -> `offset_ms`).
+    pub lyric_offsets: HashMap<String, i32>,
 }
 
 impl Default for Config {
@@ -43,6 +50,9 @@ impl Default for Config {
             language: Language::Auto,
             audio_quality: AudioQuality::High,
             eq: EqSettings::default(),
+            normalize_volume: true,
+            playback_speed: 1.0,
+            lyric_offsets: HashMap::new(),
         }
     }
 }

@@ -6,15 +6,26 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::api::{Client, Item};
 use crate::audio::{Audio, AudioOutput, Status};
 use crate::downloads::DownloadStore;
 use crate::eq::EqSettings;
 use crate::error::{ApiError, AudioError, PlayerError, StreamError};
+use crate::innertube_stream::normalization_gain;
 use crate::queue::{Queue, RepeatMode};
+use crate::session::SessionSnapshot;
 use crate::stream::{self, AudioQuality, Track};
+
+/// Sleep timer options.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SleepTimerMode {
+    #[default]
+    Off,
+    Minutes(u64),
+    EndOfTrack,
+}
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -30,6 +41,7 @@ pub trait RadioSource: Send + Sync {
 
 struct StreamLoader {
     http: reqwest::blocking::Client,
+    cookie: String,
     ytdlp_args: Vec<String>,
     quality: AudioQuality,
     downloads: DownloadStore,
@@ -40,7 +52,13 @@ impl TrackLoader for StreamLoader {
         if let Some(local) = self.downloads.load_track(video_id) {
             return Ok(local);
         }
-        stream::fetch(&self.http, video_id, &self.ytdlp_args, self.quality)
+        stream::fetch_with_cookie(
+            &self.http,
+            &self.cookie,
+            video_id,
+            &self.ytdlp_args,
+            self.quality,
+        )
     }
 }
 
@@ -65,23 +83,19 @@ enum Event {
 /// song can be prefetched.
 #[derive(Default)]
 struct Cache {
-    map: HashMap<String, (Arc<[u8]>, Duration)>,
+    map: HashMap<String, Track>,
     order: VecDeque<String>,
 }
 
 impl Cache {
     const MAX: usize = 6;
 
-    fn get(&self, id: &str) -> Option<(Arc<[u8]>, Duration)> {
+    fn get(&self, id: &str) -> Option<Track> {
         self.map.get(id).cloned()
     }
 
     fn put(&mut self, id: String, track: Track) {
-        if self
-            .map
-            .insert(id.clone(), (track.bytes, track.duration))
-            .is_none()
-        {
+        if self.map.insert(id.clone(), track).is_none() {
             self.order.push_back(id);
         }
         while self.order.len() > Self::MAX {
@@ -101,6 +115,8 @@ pub struct PlayerPrefs {
     pub repeat: RepeatMode,
     pub quality: AudioQuality,
     pub eq: EqSettings,
+    pub normalize_volume: bool,
+    pub playback_speed: f32,
 }
 
 pub struct Player {
@@ -122,6 +138,11 @@ pub struct Player {
     duration: Duration,
     error: Option<PlayerError>,
     volume: f32,
+    speed: f32,
+    normalize_volume: bool,
+    track_loudness_db: Option<f32>,
+    sleep_deadline: Option<Instant>,
+    sleep_end_of_track: bool,
     autoplay: bool,
     context_title: String,
     radio_pending: bool,
@@ -132,6 +153,7 @@ pub struct Player {
 impl Player {
     pub fn new(
         api: Client,
+        cookie: String,
         ytdlp_args: Vec<String>,
         downloads: DownloadStore,
         prefs: PlayerPrefs,
@@ -145,6 +167,7 @@ impl Player {
         let http = stream::http_client();
         let loader: Arc<dyn TrackLoader> = Arc::new(StreamLoader {
             http: http.clone(),
+            cookie,
             ytdlp_args,
             quality: prefs.quality,
             downloads,
@@ -171,8 +194,10 @@ impl Player {
         wake: Wake,
     ) -> Self {
         let volume = prefs.volume.clamp(0.0, 1.0);
+        let speed = prefs.playback_speed.clamp(0.5, 2.0);
         if let Ok(a) = &audio {
             a.set_volume(volume * volume);
+            a.set_speed(speed);
         }
         queue.set_shuffle(prefs.shuffle);
         queue.set_repeat(prefs.repeat);
@@ -193,6 +218,11 @@ impl Player {
             duration: Duration::ZERO,
             error: None,
             volume,
+            speed,
+            normalize_volume: prefs.normalize_volume,
+            track_loudness_db: None,
+            sleep_deadline: None,
+            sleep_end_of_track: false,
             autoplay: prefs.autoplay,
             context_title: String::new(),
             radio_pending: false,
@@ -204,6 +234,7 @@ impl Player {
     pub fn set_api(
         &mut self,
         api: Client,
+        cookie: String,
         ytdlp_args: Vec<String>,
         quality: AudioQuality,
         downloads: DownloadStore,
@@ -211,6 +242,7 @@ impl Player {
         self.radio = Arc::new(api);
         self.loader = Arc::new(StreamLoader {
             http: self.http.clone(),
+            cookie,
             ytdlp_args,
             quality,
             downloads,
@@ -225,9 +257,96 @@ impl Player {
 
     /// Returns the already-downloaded audio buffer if `video_id` is in RAM cache.
     pub fn cached_track(&self, video_id: &str) -> Option<Track> {
-        self.cache
-            .get(video_id)
-            .map(|(bytes, duration)| Track { bytes, duration })
+        self.cache.get(video_id)
+    }
+
+    fn apply_effective_volume(&self) {
+        let gain = if self.normalize_volume {
+            normalization_gain(self.track_loudness_db)
+        } else {
+            1.0
+        };
+        let effective = (self.volume * self.volume * gain).clamp(0.0, 1.5);
+        if let Ok(a) = &self.audio {
+            a.set_volume(effective);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    pub fn set_speed(&mut self, speed: f32) {
+        self.speed = speed.clamp(0.5, 2.0);
+        if let Ok(a) = &self.audio {
+            a.set_speed(self.speed);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn normalize_volume(&self) -> bool {
+        self.normalize_volume
+    }
+
+    pub fn set_normalize_volume(&mut self, on: bool) {
+        self.normalize_volume = on;
+        self.apply_effective_volume();
+    }
+
+    pub fn set_sleep_timer(&mut self, mode: SleepTimerMode) {
+        match mode {
+            SleepTimerMode::Off => {
+                self.sleep_deadline = None;
+                self.sleep_end_of_track = false;
+            }
+            SleepTimerMode::Minutes(mins) => {
+                self.sleep_deadline = Some(Instant::now() + Duration::from_secs(mins.max(1) * 60));
+                self.sleep_end_of_track = false;
+            }
+            SleepTimerMode::EndOfTrack => {
+                self.sleep_deadline = None;
+                self.sleep_end_of_track = true;
+            }
+        }
+    }
+
+    pub fn sleep_end_of_track(&self) -> bool {
+        self.sleep_end_of_track
+    }
+
+    pub fn sleep_remaining(&self) -> Option<Duration> {
+        self.sleep_deadline
+            .map(|d| d.saturating_duration_since(Instant::now()))
+    }
+
+    #[cfg(test)]
+    pub fn sleep_active(&self) -> bool {
+        self.sleep_deadline.is_some() || self.sleep_end_of_track
+    }
+
+    pub fn session_snapshot(&self) -> SessionSnapshot {
+        SessionSnapshot {
+            items: self.queue.items().to_vec(),
+            current_index: self.queue.current_index(),
+            position_secs: self.position().as_secs_f64(),
+            context_title: self.context_title.clone(),
+        }
+    }
+
+    /// Restores a previously saved queue (paused on startup until user presses Play).
+    pub fn restore_session(&mut self, snap: SessionSnapshot) {
+        if snap.is_empty() {
+            return;
+        }
+        self.context_title = snap.context_title;
+        self.queue.restore(snap.items, snap.current_index);
+    }
+
+    pub fn move_item(&mut self, from: usize, to: usize) {
+        if self.queue.move_item(from, to) {
+            self.prefetch_next();
+        }
     }
 
     pub fn set_playing(&mut self, play: bool) {
@@ -405,9 +524,7 @@ impl Player {
 
     pub fn set_volume(&mut self, v: f32) {
         self.volume = v.clamp(0.0, 1.0);
-        if let Ok(a) = &self.audio {
-            a.set_volume(self.volume * self.volume); // closer to how loudness is heard
-        }
+        self.apply_effective_volume();
     }
 
     pub fn set_autoplay(&mut self, on: bool) {
@@ -434,8 +551,8 @@ impl Player {
         if let Ok(a) = &self.audio {
             a.stop();
         }
-        if let Some((bytes, dur)) = self.cache.get(&id) {
-            self.start(bytes, dur);
+        if let Some(track) = self.cache.get(&id) {
+            self.start(track);
         } else {
             self.duration = Duration::ZERO;
             self.want = Some(id.clone());
@@ -443,11 +560,13 @@ impl Player {
         }
     }
 
-    fn start(&mut self, bytes: Arc<[u8]>, duration: Duration) {
+    fn start(&mut self, track: Track) {
         self.want = None;
-        self.duration = duration;
+        self.duration = track.duration;
+        self.track_loudness_db = track.loudness_db;
+        self.apply_effective_volume();
         if let Ok(a) = &self.audio {
-            a.load(bytes, self.tag);
+            a.load(track.bytes, self.tag);
         }
         self.prefetch_next();
     }
@@ -503,10 +622,9 @@ impl Player {
                     let wanted = self.want.as_deref() == Some(video_id.as_str());
                     match result {
                         Ok(track) => {
-                            let (bytes, dur) = (track.bytes.clone(), track.duration);
-                            self.cache.put(video_id, track);
+                            self.cache.put(video_id, track.clone());
                             if wanted {
-                                self.start(bytes, dur);
+                                self.start(track);
                             }
                         }
                         Err(e) if wanted => {
@@ -543,12 +661,23 @@ impl Player {
         {
             self.error = Some(PlayerError::Audio(e));
         }
+        if let Some(deadline) = self.sleep_deadline
+            && Instant::now() >= deadline
+        {
+            self.sleep_deadline = None;
+            self.set_playing(false);
+        }
         if let Some(s) = self.status()
             && s.finished
             && self.ended_tag != self.tag
         {
             self.ended_tag = self.tag;
-            self.advance(true);
+            if self.sleep_end_of_track {
+                self.sleep_end_of_track = false;
+                self.set_playing(false);
+            } else {
+                self.advance(true);
+            }
         }
         if self.autoplay
             && self.error.is_none()
@@ -607,6 +736,7 @@ mod tests {
             st.finished = false;
         }
         fn set_volume(&self, _v: f32) {}
+        fn set_speed(&self, _speed: f32) {}
         fn set_eq(&self, _eq: EqSettings) {}
         fn stop(&self) {
             let mut st = self.state.lock().unwrap();
@@ -632,6 +762,7 @@ mod tests {
             Ok(Track {
                 bytes: Arc::from(vec![1, 2, 3]),
                 duration: Duration::from_secs(180),
+                loudness_db: None,
             })
         }
     }
@@ -688,6 +819,9 @@ mod tests {
             fn set_volume(&self, v: f32) {
                 self.0.set_volume(v);
             }
+            fn set_speed(&self, sp: f32) {
+                self.0.set_speed(sp);
+            }
             fn set_eq(&self, eq: EqSettings) {
                 self.0.set_eq(eq);
             }
@@ -709,6 +843,8 @@ mod tests {
             repeat: RepeatMode::Off,
             quality: AudioQuality::High,
             eq: EqSettings::default(),
+            normalize_volume: true,
+            playback_speed: 1.0,
         };
         let mut p = Player::with_deps(
             Ok(Box::new(SharedAudio(audio.clone()))),
@@ -742,6 +878,8 @@ mod tests {
             repeat: RepeatMode::Off,
             quality: AudioQuality::High,
             eq: EqSettings::default(),
+            normalize_volume: true,
+            playback_speed: 1.0,
         };
         let mut p = Player::with_deps(
             Ok(Box::new(FakeAudio::new())),
@@ -772,5 +910,40 @@ mod tests {
             p.error(),
             Some(&PlayerError::Autoplay(ApiError::NotSignedIn))
         );
+    }
+
+    #[test]
+    fn supports_speed_normalization_sleep_timer_and_queue_move() {
+        let prefs = PlayerPrefs {
+            volume: 0.8,
+            autoplay: false,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            quality: AudioQuality::High,
+            eq: EqSettings::default(),
+            normalize_volume: true,
+            playback_speed: 1.0,
+        };
+        let mut p = Player::with_deps(
+            Ok(Box::new(FakeAudio::new())),
+            Arc::new(FakeRadio { result: Ok(vec![]) }),
+            Arc::new(FakeLoader { fail_id: None }),
+            stream::http_client(),
+            Queue::with_seed(1),
+            prefs,
+            Arc::new(|| {}),
+        );
+        p.set_speed(1.5);
+        assert!((p.speed() - 1.5).abs() < 0.01);
+        p.set_normalize_volume(false);
+        assert!(!p.normalize_volume());
+        p.set_sleep_timer(SleepTimerMode::EndOfTrack);
+        assert!(p.sleep_active());
+        p.set_sleep_timer(SleepTimerMode::Off);
+        assert!(!p.sleep_active());
+
+        p.play_list(&[song("a"), song("b"), song("c")], 0, "Q");
+        p.move_item(2, 1);
+        assert_eq!(p.queue().items()[1].video_id, "c");
     }
 }

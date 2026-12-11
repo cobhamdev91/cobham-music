@@ -5,6 +5,12 @@ struct FFIEnvelope<T: Decodable>: Decodable {
     let error: String?
 }
 
+struct AccountInfo: Codable, Equatable {
+    let name: String
+    let handle: String
+    let avatar: String
+}
+
 struct MusicItem: Codable, Identifiable, Hashable {
     var id: String { videoId.isEmpty ? "\(browseId)-\(title)" : videoId }
 
@@ -84,9 +90,10 @@ struct LyricsData: Codable {
 
     var isSynced: Bool { !lines.isEmpty }
 
-    func activeIndex(at seconds: Double) -> Int? {
+    func activeIndex(at seconds: Double, offsetMs: Int = 0) -> Int? {
         guard !lines.isEmpty else { return nil }
-        let lead = seconds + 0.18
+        let lead = seconds + 0.18 + Double(offsetMs) / 1000.0
+        guard lead >= 0 else { return nil }
         var active: Int?
         for (idx, line) in lines.enumerated() where line.timeSecs <= lead {
             active = idx
@@ -109,6 +116,7 @@ struct ResolvedStream: Codable {
     let durationSecs: Double
     let contentLength: UInt64?
     let userAgent: String
+    let loudnessDb: Double?
 
     enum CodingKeys: String, CodingKey {
         case url, bitrate
@@ -117,6 +125,7 @@ struct ResolvedStream: Codable {
         case durationSecs = "duration_secs"
         case contentLength = "content_length"
         case userAgent = "user_agent"
+        case loudnessDb = "loudness_db"
     }
 }
 
@@ -125,6 +134,19 @@ struct DownloadedItem: Codable, Identifiable {
     let item: MusicItem
     let durationSecs: Double
     let sizeBytes: UInt64
+}
+
+struct SavedPlaybackSession: Codable {
+    let items: [MusicItem]
+    let currentIndex: Int?
+    let positionSecs: Double
+    let contextTitle: String
+}
+
+enum SleepTimerOption: Equatable {
+    case off
+    case minutes(Int)
+    case endOfTrack
 }
 
 enum AudioQualityOption: String, CaseIterable, Identifiable {

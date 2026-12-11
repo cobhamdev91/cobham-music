@@ -10,4 +10,5 @@ pub mod i18n;
 pub mod innertube_stream;
 pub mod lyrics;
 pub mod queue;
+pub mod session;
 pub mod stream;

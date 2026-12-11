@@ -200,6 +200,14 @@ pub enum Text {
     AudioUnavailablePrefix,
     SaveFailedPrefix,
     LikeNeedSignIn,
+
+    NormalizeVolumeLabel,
+    NormalizeVolumeHint,
+    PlaybackSpeedLabel,
+    SleepTimerLabel,
+    SleepTimerOff,
+    SleepTimerEndOfTrack,
+    LyricsOffsetTip,
 }
 
 /// Looks up the localized string for `text`.
@@ -480,6 +488,25 @@ pub fn tr(locale: Locale, text: Text) -> &'static str {
         (Locale::Vi, SaveFailedPrefix) => "Không thể lưu",
         (Locale::En, LikeNeedSignIn) => "Sign in with a cookie in Settings to like songs.",
         (Locale::Vi, LikeNeedSignIn) => "Hãy dán cookie trong Cài đặt để thích bài hát.",
+
+        (Locale::En, NormalizeVolumeLabel) => "Volume normalization",
+        (Locale::Vi, NormalizeVolumeLabel) => "Chuẩn hóa âm lượng",
+        (Locale::En, NormalizeVolumeHint) => {
+            "Balance loudness automatically across quiet and loud tracks."
+        }
+        (Locale::Vi, NormalizeVolumeHint) => {
+            "Tự động cân bằng âm lượng giữa các bài hát nhỏ và to."
+        }
+        (Locale::En, PlaybackSpeedLabel) => "Playback speed",
+        (Locale::Vi, PlaybackSpeedLabel) => "Tốc độ phát",
+        (Locale::En, SleepTimerLabel) => "Sleep timer",
+        (Locale::Vi, SleepTimerLabel) => "Hẹn giờ tắt nhạc",
+        (Locale::En, SleepTimerOff) => "Off",
+        (Locale::Vi, SleepTimerOff) => "Tắt",
+        (Locale::En, SleepTimerEndOfTrack) => "End of track",
+        (Locale::Vi, SleepTimerEndOfTrack) => "Hết bài này",
+        (Locale::En, LyricsOffsetTip) => "Sync offset",
+        (Locale::Vi, LyricsOffsetTip) => "Chỉnh độ trễ lời",
     }
 }
 

@@ -1,4 +1,8 @@
 //! The play queue: pure data and rules, no I/O, so it is easy to test.
+//!
+//! Uses a deterministic Fisher-Yates shuffle deck when shuffle is enabled so
+//! every track plays once per cycle, `peek_next_index` stays predictable for
+//! next-track prefetching, and `insert_next` plays immediately next.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,12 +30,16 @@ impl RepeatMode {
     }
 }
 
-/// Ordered list of queued tracks with current cursor, repeat and shuffle state.
+/// Ordered list of queued tracks with current cursor, repeat and shuffle deck state.
 pub struct Queue {
     items: Vec<Item>,
     current: Option<usize>,
     history: Vec<usize>,
     shuffle: bool,
+    /// Pre-shuffled Fisher-Yates playback order of indices into `items`.
+    order: Vec<usize>,
+    /// Cursor inside `order` pointing to `current` when `shuffle == true`.
+    order_pos: usize,
     repeat: RepeatMode,
     rng: u64,
 }
@@ -53,6 +61,8 @@ impl Queue {
             current: None,
             history: Vec::new(),
             shuffle: false,
+            order: Vec::new(),
+            order_pos: 0,
             repeat: RepeatMode::Off,
             rng: seed.max(1),
         }
@@ -65,6 +75,7 @@ impl Queue {
     pub fn len(&self) -> usize {
         self.items.len()
     }
+
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
@@ -82,7 +93,16 @@ impl Queue {
     }
 
     pub fn set_shuffle(&mut self, on: bool) {
+        if self.shuffle == on {
+            return;
+        }
         self.shuffle = on;
+        if on {
+            self.rebuild_shuffle_deck(self.current);
+        } else {
+            self.order.clear();
+            self.order_pos = 0;
+        }
     }
 
     pub fn repeat(&self) -> RepeatMode {
@@ -93,14 +113,41 @@ impl Queue {
         self.repeat = mode;
     }
 
-    /// Up to `limit` tracks coming after the current one, for preview cards.
-    pub fn upcoming(&self, limit: usize) -> &[Item] {
+    /// Up to `limit` tracks coming after the current one, honoring shuffle order.
+    pub fn upcoming(&self, limit: usize) -> Vec<(usize, Item)> {
         let Some(cur) = self.current else {
-            return &[];
+            return Vec::new();
         };
+        if self.shuffle && !self.order.is_empty() {
+            let start = (self.order_pos + 1).min(self.order.len());
+            return self.order[start..]
+                .iter()
+                .take(limit)
+                .filter_map(|&idx| self.items.get(idx).cloned().map(|it| (idx, it)))
+                .collect();
+        }
         let from = (cur + 1).min(self.items.len());
         let to = (from + limit).min(self.items.len());
-        &self.items[from..to]
+        (from..to)
+            .map(|idx| (idx, self.items[idx].clone()))
+            .collect()
+    }
+
+    /// Restores a previously saved queue and cursor without resetting shuffle flag.
+    pub fn restore(&mut self, items: Vec<Item>, current: Option<usize>) {
+        self.items = items.into_iter().filter(Item::playable).collect();
+        self.history.clear();
+        self.current = if self.items.is_empty() {
+            None
+        } else {
+            Some(current.unwrap_or(0).min(self.items.len() - 1))
+        };
+        if self.shuffle {
+            self.rebuild_shuffle_deck(self.current);
+        } else {
+            self.order.clear();
+            self.order_pos = 0;
+        }
     }
 
     /// Replaces the queue with the playable `items` and selects the one that
@@ -117,6 +164,12 @@ impl Queue {
         } else {
             Some(start.saturating_sub(skipped).min(self.items.len() - 1))
         };
+        if self.shuffle {
+            self.rebuild_shuffle_deck(self.current);
+        } else {
+            self.order.clear();
+            self.order_pos = 0;
+        }
         self.current()
     }
 
@@ -125,23 +178,77 @@ impl Queue {
         if !item.playable() {
             return false;
         }
+        let idx = self.items.len();
         self.items.push(item);
         if self.current.is_none() {
-            self.current = Some(self.items.len() - 1);
+            self.current = Some(idx);
+            if self.shuffle {
+                self.rebuild_shuffle_deck(self.current);
+            }
             return true;
+        }
+        if self.shuffle {
+            self.order.push(idx);
         }
         false
     }
 
-    /// Inserts right after the current item.
+    /// Inserts right after the current item (and immediately next in shuffle deck).
     pub fn insert_next(&mut self, item: Item) -> bool {
         match self.current {
             Some(i) if item.playable() => {
-                self.items.insert(i + 1, item);
+                let ins = i + 1;
+                self.items.insert(ins, item);
+                for h in &mut self.history {
+                    if *h >= ins {
+                        *h += 1;
+                    }
+                }
+                if self.shuffle {
+                    for o in &mut self.order {
+                        if *o >= ins {
+                            *o += 1;
+                        }
+                    }
+                    let pos = (self.order_pos + 1).min(self.order.len());
+                    self.order.insert(pos, ins);
+                }
                 false
             }
             _ => self.push(item),
         }
+    }
+
+    /// Moves a track from `from` to `to`, keeping `current`, `history`, and shuffle deck consistent.
+    pub fn move_item(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.items.len() || to >= self.items.len() || from == to {
+            return false;
+        }
+        let item = self.items.remove(from);
+        self.items.insert(to, item);
+
+        let remap = |idx: usize| -> usize {
+            if idx == from {
+                to
+            } else if from < to && idx > from && idx <= to {
+                idx - 1
+            } else if to < from && idx >= to && idx < from {
+                idx + 1
+            } else {
+                idx
+            }
+        };
+
+        if let Some(c) = self.current {
+            self.current = Some(remap(c));
+        }
+        for h in &mut self.history {
+            *h = remap(*h);
+        }
+        for o in &mut self.order {
+            *o = remap(*o);
+        }
+        true
     }
 
     /// Removes an item; returns true if it was the current one (so the caller
@@ -159,13 +266,43 @@ impl Queue {
             }
             std::cmp::Ordering::Less => true,
         });
+
+        if self.shuffle && !self.order.is_empty() {
+            let mut removed_pos = None;
+            for (pos, &o) in self.order.iter().enumerate() {
+                if o == index {
+                    removed_pos = Some(pos);
+                    break;
+                }
+            }
+            if let Some(rp) = removed_pos {
+                self.order.remove(rp);
+                if rp < self.order_pos {
+                    self.order_pos -= 1;
+                } else if self.order_pos >= self.order.len() && !self.order.is_empty() {
+                    self.order_pos = self.order.len() - 1;
+                }
+            }
+            for o in &mut self.order {
+                if *o > index {
+                    *o -= 1;
+                }
+            }
+        }
+
         match self.current {
             Some(c) if index < c => {
                 self.current = Some(c - 1);
                 false
             }
             Some(c) if index == c => {
-                if c >= self.items.len() {
+                if self.items.is_empty() {
+                    self.current = None;
+                } else if self.shuffle && !self.order.is_empty() {
+                    let pos = self.order_pos.min(self.order.len() - 1);
+                    self.order_pos = pos;
+                    self.current = Some(self.order[pos]);
+                } else if c >= self.items.len() {
                     self.current = None;
                 }
                 true
@@ -177,6 +314,8 @@ impl Queue {
     pub fn clear(&mut self) {
         self.items.clear();
         self.history.clear();
+        self.order.clear();
+        self.order_pos = 0;
         self.current = None;
     }
 
@@ -188,6 +327,13 @@ impl Queue {
                 self.history.push(prev);
             }
             self.current = Some(index);
+            if self.shuffle {
+                if let Some(pos) = self.order.iter().position(|&o| o == index) {
+                    self.order_pos = pos;
+                } else {
+                    self.rebuild_shuffle_deck(Some(index));
+                }
+            }
         }
         self.current()
     }
@@ -204,7 +350,24 @@ impl Queue {
             return self.current();
         }
         let next = if self.shuffle && self.items.len() > 1 {
-            Some(self.pick_shuffled())
+            if self.order.len() != self.items.len() {
+                self.rebuild_shuffle_deck(self.current);
+            }
+            if self.order_pos + 1 < self.order.len() {
+                self.order_pos += 1;
+                Some(self.order[self.order_pos])
+            } else if self.repeat == RepeatMode::All {
+                let prev = self.current;
+                self.rebuild_shuffle_deck(None);
+                // Avoid repeating the track that just finished as the first track of the new cycle.
+                if prev.is_some() && self.order.first().copied() == prev && self.order.len() > 1 {
+                    self.order.swap(0, 1);
+                }
+                self.order_pos = 0;
+                Some(self.order[0])
+            } else {
+                None
+            }
         } else {
             match self.current {
                 Some(c) if c + 1 < self.items.len() => Some(c + 1),
@@ -225,7 +388,20 @@ impl Queue {
             && prev < self.items.len()
         {
             self.current = Some(prev);
+            if self.shuffle
+                && let Some(pos) = self.order.iter().position(|&o| o == prev)
+            {
+                self.order_pos = pos;
+            }
             return self.current();
+        }
+        if self.shuffle && !self.order.is_empty() {
+            if self.order_pos > 0 {
+                self.order_pos -= 1;
+                self.current = Some(self.order[self.order_pos]);
+                return self.current();
+            }
+            return None;
         }
         match self.current {
             Some(c) if c > 0 => {
@@ -236,9 +412,18 @@ impl Queue {
         }
     }
 
-    /// Index of the track that would follow `current` sequentially (for prefetch).
+    /// Index of the next track to play (sequential or next in shuffle deck) for prefetching.
     pub fn peek_next_index(&self) -> Option<usize> {
-        if self.items.is_empty() || self.shuffle {
+        if self.items.is_empty() {
+            return None;
+        }
+        if self.shuffle && self.items.len() > 1 && self.order.len() == self.items.len() {
+            if self.order_pos + 1 < self.order.len() {
+                return Some(self.order[self.order_pos + 1]);
+            }
+            if self.repeat == RepeatMode::All {
+                return self.order.first().copied();
+            }
             return None;
         }
         match self.current {
@@ -253,27 +438,51 @@ impl Queue {
         let before = self.items.len();
         for it in items {
             if it.playable() && !self.items.iter().any(|q| q.video_id == it.video_id) {
+                let idx = self.items.len();
                 self.items.push(it);
+                if self.shuffle {
+                    self.order.push(idx);
+                }
             }
         }
         self.items.len() - before
     }
 
-    fn pick_shuffled(&mut self) -> usize {
-        // xorshift64: fast, deterministic when seeded.
+    fn next_rand(&mut self) -> u64 {
         let mut x = self.rng;
         x ^= x << 13;
         x ^= x >> 7;
         x ^= x << 17;
-        self.rng = x;
-        let cur = self.current.unwrap_or(0);
-        let choice = (x as usize) % (self.items.len() - 1);
-        if choice >= cur { choice + 1 } else { choice }
+        self.rng = x.max(1);
+        self.rng
+    }
+
+    fn rebuild_shuffle_deck(&mut self, pin_first: Option<usize>) {
+        self.order.clear();
+        self.order_pos = 0;
+        let n = self.items.len();
+        if n == 0 {
+            return;
+        }
+        let mut rest: Vec<usize> = (0..n).filter(|&i| Some(i) != pin_first).collect();
+        // Fisher-Yates shuffle
+        for i in (1..rest.len()).rev() {
+            let j = (self.next_rand() as usize) % (i + 1);
+            rest.swap(i, j);
+        }
+        if let Some(first) = pin_first
+            && first < n
+        {
+            self.order.push(first);
+        }
+        self.order.extend(rest);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
     use crate::api::Kind;
 
@@ -313,12 +522,13 @@ mod tests {
     }
 
     #[test]
-    fn insert_next_goes_after_current() {
+    fn insert_next_goes_after_current_including_shuffle() {
         let mut q = Queue::with_seed(1);
-        q.replace(&[song("a"), song("c")], 0);
+        q.replace(&[song("a"), song("c"), song("d")], 0);
+        q.set_shuffle(true);
         q.insert_next(song("b"));
-        let ids: Vec<_> = q.items().iter().map(|i| i.video_id.as_str()).collect();
-        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(q.peek_next_index(), Some(1));
+        assert_eq!(q.advance(false).unwrap().video_id, "b");
     }
 
     #[test]
@@ -351,14 +561,34 @@ mod tests {
     }
 
     #[test]
-    fn shuffle_never_picks_same_track_and_back_restores() {
+    fn shuffle_deck_visits_every_track_once_and_supports_prefetch() {
         let mut q = Queue::with_seed(42);
         q.replace(&[song("a"), song("b"), song("c"), song("d")], 0);
         q.set_shuffle(true);
-        let first_id = q.items()[q.current_index().unwrap()].video_id.clone();
-        let second = q.advance(false).unwrap().video_id.clone();
-        assert_ne!(second, "a");
-        assert_eq!(q.back().unwrap().video_id, first_id);
+
+        let mut seen = HashSet::new();
+        seen.insert(q.current().unwrap().video_id.clone());
+        for _ in 0..3 {
+            let peek = q.peek_next_index().expect("shuffle prefetch must work");
+            let peek_id = q.items()[peek].video_id.clone();
+            let next_id = q.advance(false).unwrap().video_id.clone();
+            assert_eq!(peek_id, next_id);
+            assert!(seen.insert(next_id), "shuffle must not repeat within cycle");
+        }
+        assert_eq!(seen.len(), 4);
+        assert!(q.advance(false).is_none(), "ends cycle when repeat is off");
+        assert!(q.back().is_some());
+    }
+
+    #[test]
+    fn move_item_preserves_current_track() {
+        let mut q = Queue::with_seed(1);
+        q.replace(&[song("a"), song("b"), song("c")], 1);
+        assert!(q.move_item(1, 0));
+        assert_eq!(q.current_index(), Some(0));
+        assert_eq!(q.current().unwrap().video_id, "b");
+        let ids: Vec<_> = q.items().iter().map(|i| i.video_id.as_str()).collect();
+        assert_eq!(ids, ["b", "a", "c"]);
     }
 
     #[test]

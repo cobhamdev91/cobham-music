@@ -5,7 +5,7 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject private var player: AudioPlayerManager
 
-    enum AppTab: Hashable { case home, search, downloads, settings }
+    enum AppTab: Hashable { case home, search, library, downloads, settings }
     @State private var selectedTab: AppTab = .home
     @State private var showNowPlaying = false
 
@@ -20,6 +20,9 @@ struct ContentView: View {
                 SearchView()
                     .opacity(selectedTab == .search ? 1 : 0)
                     .allowsHitTesting(selectedTab == .search)
+                LibraryView()
+                    .opacity(selectedTab == .library ? 1 : 0)
+                    .allowsHitTesting(selectedTab == .library)
                 DownloadsView()
                     .opacity(selectedTab == .downloads ? 1 : 0)
                     .allowsHitTesting(selectedTab == .downloads)
@@ -62,6 +65,7 @@ private struct MobileTabBar: View {
             HStack(spacing: 0) {
                 tabButton(.home, icon: "house.fill", title: l10n.tabHome)
                 tabButton(.search, icon: "magnifyingglass", title: l10n.tabSearch)
+                tabButton(.library, icon: "books.vertical.fill", title: l10n.tabLibrary)
                 tabButton(
                     .downloads,
                     icon: "arrow.down.circle.fill",
@@ -89,8 +93,8 @@ private struct MobileTabBar: View {
             VStack(spacing: 4) {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: icon)
-                        .font(.system(size: 19, weight: .semibold))
-                        .frame(width: 28, height: 22)
+                        .font(.system(size: 18, weight: .semibold))
+                        .frame(width: 26, height: 22)
                     if let badge {
                         Text("\(min(badge, 99))")
                             .font(.system(size: 9, weight: .bold))
@@ -102,9 +106,9 @@ private struct MobileTabBar: View {
                     }
                 }
                 Text(title)
-                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                    .font(.system(size: 10, weight: active ? .semibold : .medium))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.75)
             }
             .foregroundStyle(active ? AppTheme.accent : AppTheme.textSecondary)
             .frame(maxWidth: .infinity)

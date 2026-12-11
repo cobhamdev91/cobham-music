@@ -33,11 +33,12 @@ impl AudioQuality {
     }
 }
 
-/// Downloaded audio buffer and its duration.
+/// Downloaded audio buffer, duration, and optional loudness metadata.
 #[derive(Clone)]
 pub struct Track {
     pub bytes: Arc<[u8]>,
     pub duration: Duration,
+    pub loudness_db: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +50,8 @@ struct Info {
     http_headers: HashMap<String, String>,
     #[serde(default)]
     filesize: Option<u64>,
+    #[serde(default)]
+    loudness_db: Option<f32>,
 }
 
 /// Validates a YouTube video ID before embedding it in a URL or passing to `yt-dlp`.
@@ -59,12 +62,23 @@ pub fn is_valid_video_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Cross-platform executable lookup on `PATH` (supports Unix `:` and Windows `;` + `.exe`/`.cmd`).
 fn which(bin: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os("PATH")?
-        .to_str()?
-        .split(':')
-        .map(|d| std::path::Path::new(d).join(bin))
-        .find(|p| p.is_file())
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(bin);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        for ext in ["exe", "cmd", "bat"] {
+            let with_ext = dir.join(format!("{bin}.{ext}"));
+            if with_ext.is_file() {
+                return Some(with_ext);
+            }
+        }
+    }
+    None
 }
 
 fn resolve(
@@ -169,13 +183,27 @@ pub fn fetch(
     extra_args: &[String],
     quality: AudioQuality,
 ) -> Result<Track, StreamError> {
+    fetch_with_cookie(http, "", video_id, extra_args, quality)
+}
+
+/// Resolves and downloads audio, passing an optional session `cookie` to the pure-Rust
+/// InnerTube fallback when `yt-dlp` is not installed.
+pub fn fetch_with_cookie(
+    http: &reqwest::blocking::Client,
+    cookie: &str,
+    video_id: &str,
+    extra_args: &[String],
+    quality: AudioQuality,
+) -> Result<Track, StreamError> {
     let mut last_err = None;
     for attempt in 1..=3 {
         let info = match resolve(video_id, extra_args, quality) {
             Ok(i) => i,
             Err(StreamError::YtdlpNotFound) => {
                 // Automatic pure-Rust fallback when yt-dlp is unavailable.
-                let s = crate::innertube_stream::resolve_ios_stream(http, video_id, quality)?;
+                let s = crate::innertube_stream::resolve_ios_stream_with_cookie(
+                    http, cookie, video_id, quality,
+                )?;
                 let mut headers = HashMap::new();
                 headers.insert("User-Agent".to_owned(), s.user_agent);
                 Info {
@@ -183,6 +211,7 @@ pub fn fetch(
                     duration: s.duration_secs,
                     http_headers: headers,
                     filesize: s.content_length,
+                    loudness_db: s.loudness_db,
                 }
             }
             Err(e) => return Err(e),
@@ -192,6 +221,7 @@ pub fn fetch(
                 return Ok(Track {
                     bytes: bytes.into(),
                     duration: Duration::from_secs_f64(info.duration.max(0.0)),
+                    loudness_db: info.loudness_db,
                 });
             }
             Err(e) => {

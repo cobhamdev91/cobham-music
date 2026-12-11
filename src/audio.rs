@@ -33,6 +33,7 @@ pub trait AudioOutput {
     fn pause(&self);
     fn seek(&self, to: Duration);
     fn set_volume(&self, v: f32);
+    fn set_speed(&self, speed: f32);
     fn set_eq(&self, eq: EqSettings);
     fn stop(&self);
     fn status(&self) -> Status;
@@ -45,6 +46,7 @@ enum Cmd {
     Pause,
     Seek(Duration),
     Volume(f32),
+    Speed(f32),
     Stop,
 }
 
@@ -115,6 +117,9 @@ impl AudioOutput for Audio {
     fn set_volume(&self, v: f32) {
         self.send(Cmd::Volume(v));
     }
+    fn set_speed(&self, speed: f32) {
+        self.send(Cmd::Speed(speed));
+    }
     fn set_eq(&self, eq: EqSettings) {
         self.eq.update(eq);
     }
@@ -141,10 +146,11 @@ fn run(
 ) {
     let mut sink: Option<Sink> = None;
     let mut volume = 1.0_f32;
+    let mut speed = 1.0_f32;
     let mut finished_reported = false;
     let mut tag = 0;
     loop {
-        match rx.recv_timeout(Duration::from_millis(100)) {
+        match rx.recv_timeout(Duration::from_millis(40)) {
             Ok(cmd) => match cmd {
                 Cmd::Load { bytes, tag: t } => {
                     if let Some(old) = sink.take() {
@@ -152,7 +158,7 @@ fn run(
                     }
                     tag = t;
                     finished_reported = false;
-                    match new_sink(handle, bytes, volume, eq.clone()) {
+                    match new_sink(handle, bytes, volume, speed, eq.clone()) {
                         Ok(s) => sink = Some(s),
                         Err(e) => *error.lock().unwrap() = Some(e),
                     }
@@ -171,6 +177,10 @@ fn run(
                 Cmd::Volume(v) => {
                     volume = v;
                     sink.iter().for_each(|s| s.set_volume(v));
+                }
+                Cmd::Speed(sp) => {
+                    speed = sp.clamp(0.5, 2.0);
+                    sink.iter().for_each(|s| s.set_speed(speed));
                 }
                 Cmd::Stop => {
                     if let Some(old) = sink.take() {
@@ -207,10 +217,12 @@ fn new_sink(
     handle: &rodio::OutputStreamHandle,
     bytes: Arc<[u8]>,
     volume: f32,
+    speed: f32,
     eq: EqHandle,
 ) -> Result<Sink, AudioError> {
     let sink = Sink::try_new(handle).map_err(|e| AudioError::DeviceUnavailable(e.to_string()))?;
     sink.set_volume(volume);
+    sink.set_speed(speed);
     sink.append(EqSource::new(AacSource::new(bytes)?, eq));
     Ok(sink)
 }

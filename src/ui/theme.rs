@@ -115,18 +115,23 @@ fn install_fonts(ctx: &egui::Context, with_cjk: bool) {
         "/usr/share/fonts/google-noto/NotoSans-Medium.ttf",
         "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
         "C:\\Windows\\Fonts\\seguisb.ttf",
+        "/System/Library/Fonts/SFNS.ttf",
+        "/System/Library/Fonts/HelveticaNeue.ttc",
     ];
     const BOLD: &[&str] = &[
         "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
         "C:\\Windows\\Fonts\\segoeuib.ttf",
+        "/System/Library/Fonts/SFNS.ttf",
+        "/System/Library/Fonts/HelveticaNeue.ttc",
     ];
     const CJK: &[&str] = &[
         "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc",
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
         "C:\\Windows\\Fonts\\msyh.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
     ];
 
     let mut fonts = FontDefinitions::default();

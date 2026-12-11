@@ -23,6 +23,7 @@ pub enum RowAction {
     Open(usize),
     PlayNext(usize),
     Enqueue(usize),
+    #[allow(dead_code)]
     Remove(usize),
 }
 
@@ -440,11 +441,12 @@ pub fn synced_lyrics_view(
     id_salt: &str,
     lyrics: &LyricsData,
     pos: Duration,
+    offset_ms: i32,
     large: bool,
     last_active: &mut Option<usize>,
 ) -> Option<Duration> {
     let mut seek_to = None;
-    let active = lyrics.active_index(pos);
+    let active = lyrics.active_index_with_offset(pos, offset_ms);
     let active_changed = active.is_some() && active != *last_active;
     if active.is_some() {
         *last_active = active;
@@ -462,7 +464,7 @@ pub fn synced_lyrics_view(
                 let active_size = if large { 26.5 } else { 16.5 };
                 let line_gap = if large { 18.0 } else { 10.0 };
                 let progress = active
-                    .map(|idx| lyrics.active_line_progress(idx, pos))
+                    .map(|idx| lyrics.active_line_progress_with_offset(idx, pos, offset_ms))
                     .unwrap_or(0.0);
 
                 for (i, line) in lyrics.lines.iter().enumerate() {

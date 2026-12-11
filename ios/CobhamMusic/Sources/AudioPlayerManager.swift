@@ -5,9 +5,10 @@ import SwiftUI
 import UIKit
 
 /// Manages iOS background audio playback (`AVPlayer` + `AVAudioSession`),
-/// Lock Screen / Dynamic Island metadata (`MPNowPlayingInfoCenter`),
-/// queue & shuffle/repeat modes, ambient cover palette, synced lyrics,
-/// and local sandboxed offline downloads.
+/// interruption & route-change resilience, Lock Screen / Dynamic Island metadata,
+/// Fisher-Yates shuffle deck with next-track prefetching, session resume,
+/// Keychain-backed account state, Like sync, Sleep Timer, Playback Speed,
+/// Loudness Normalization, synced lyrics with timing offsets, and offline downloads.
 @MainActor
 final class AudioPlayerManager: ObservableObject {
     @Published var queue: [MusicItem] = []
@@ -25,11 +26,22 @@ final class AudioPlayerManager: ObservableObject {
     @Published var downloads: [DownloadedItem] = []
     @Published var downloadingIDs: Set<String> = []
 
+    @Published var account: AccountInfo?
+    @Published var likedIDs: Set<String> = []
+    @Published var sleepDeadline: Date?
+    @Published var sleepEndOfTrack: Bool = false
+    @Published var lyricOffsets: [String: Int] = {
+        (UserDefaults.standard.dictionary(forKey: "lyric_offsets") as? [String: Int]) ?? [:]
+    }()
+
     @Published var quality: AudioQualityOption = {
         let raw = UserDefaults.standard.string(forKey: "audio_quality") ?? "high"
         return AudioQualityOption(rawValue: raw) ?? .high
     }() {
-        didSet { UserDefaults.standard.set(quality.rawValue, forKey: "audio_quality") }
+        didSet {
+            UserDefaults.standard.set(quality.rawValue, forKey: "audio_quality")
+            streamCache.removeAll()
+        }
     }
 
     @Published var language: AppLanguage = {
@@ -39,8 +51,39 @@ final class AudioPlayerManager: ObservableObject {
         didSet { UserDefaults.standard.set(language.rawValue, forKey: "app_language") }
     }
 
-    @Published var cookie: String = UserDefaults.standard.string(forKey: "ytm_cookie") ?? "" {
-        didSet { UserDefaults.standard.set(cookie, forKey: "ytm_cookie") }
+    @Published var normalizeVolume: Bool = {
+        if UserDefaults.standard.object(forKey: "normalize_volume") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "normalize_volume")
+    }() {
+        didSet {
+            UserDefaults.standard.set(normalizeVolume, forKey: "normalize_volume")
+            applyLoudnessVolume()
+        }
+    }
+
+    @Published var playbackSpeed: Float = {
+        let saved = UserDefaults.standard.float(forKey: "playback_speed")
+        return (0.5...2.0).contains(saved) ? saved : 1.0
+    }() {
+        didSet {
+            let clamped = min(max(playbackSpeed, 0.5), 2.0)
+            UserDefaults.standard.set(clamped, forKey: "playback_speed")
+            if isPlaying {
+                player.rate = clamped
+                updateNowPlayingElapsed()
+            }
+        }
+    }
+
+    @Published var cookie: String = KeychainStore.loadCookie() {
+        didSet {
+            KeychainStore.saveCookie(cookie)
+            streamCache.removeAll()
+        }
+    }
+
+    var isSignedIn: Bool {
+        KeychainStore.hasValidYoutubeSession(cookie)
     }
 
     var l10n: L10n { L10n(language: language) }
@@ -54,12 +97,41 @@ final class AudioPlayerManager: ObservableObject {
         downloads.reduce(0) { $0 + $1.sizeBytes }
     }
 
+    var sleepRemainingMinutes: Int? {
+        guard let deadline = sleepDeadline else { return nil }
+        let rem = deadline.timeIntervalSinceNow
+        guard rem > 0 else { return nil }
+        return max(1, Int(ceil(rem / 60.0)))
+    }
+
+    var isSleepActive: Bool {
+        sleepDeadline != nil || sleepEndOfTrack
+    }
+
     private let player = AVPlayer()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
     private var loadTask: Task<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
+
+    private var shuffleOrder: [Int] = []
+    private var shufflePos: Int = 0
+    private var playHistory: [Int] = []
+    private var currentLoudnessDb: Double?
+    private var pendingResumeSeek: Double?
+    private var hasLoadedCurrentItem = false
+    private var lastSavedSessionAt = Date.distantPast
+
+    private struct CachedStream {
+        let stream: ResolvedStream
+        let fetchedAt: Date
+    }
+    private var streamCache: [String: CachedStream] = [:]
+    private let streamCacheTTL: TimeInterval = 15 * 60
 
     private var downloadsDir: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -70,16 +142,124 @@ final class AudioPlayerManager: ObservableObject {
         downloadsDir.appendingPathComponent("index.json")
     }
 
+    private var sessionURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("session.json")
+    }
+
     init() {
         configureAudioSession()
         configureRemoteCommands()
         installObservers()
         reloadDownloads()
+        restoreSession()
+        if isSignedIn {
+            Task { await refreshAccount() }
+        }
     }
+
+    // MARK: - Account & Likes
+
+    func applySignedInCookie(_ newCookie: String) {
+        cookie = newCookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        likedIDs.removeAll()
+        Task { await refreshAccount() }
+    }
+
+    func signOut() {
+        cookie = ""
+        account = nil
+        likedIDs.removeAll()
+    }
+
+    func refreshAccount() async {
+        guard isSignedIn else {
+            account = nil
+            return
+        }
+        let c = cookie
+        let l = language.hlCode
+        if let info = try? await CoreBridge.account(cookie: c, lang: l) {
+            account = info
+        }
+    }
+
+    func isLiked(_ videoId: String) -> Bool {
+        likedIDs.contains(videoId)
+    }
+
+    func toggleLikeCurrent() {
+        guard let item = current else { return }
+        guard isSignedIn else {
+            errorMessage = l10n.likeRequiresSignIn
+            return
+        }
+        let id = item.videoId
+        let nextLike = !likedIDs.contains(id)
+        if nextLike {
+            likedIDs.insert(id)
+        } else {
+            likedIDs.remove(id)
+        }
+        let c = cookie
+        let l = language.hlCode
+        Task {
+            do {
+                _ = try await CoreBridge.setLike(videoId: id, like: nextLike, cookie: c, lang: l)
+            } catch {
+                // Roll back optimistic toggle on network/API failure
+                if nextLike {
+                    likedIDs.remove(id)
+                } else {
+                    likedIDs.insert(id)
+                }
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: - Sleep Timer & Lyrics Offset
+
+    func setSleepTimer(_ option: SleepTimerOption) {
+        switch option {
+        case .off:
+            sleepDeadline = nil
+            sleepEndOfTrack = false
+        case .minutes(let mins):
+            sleepDeadline = Date().addingTimeInterval(TimeInterval(max(1, mins) * 60))
+            sleepEndOfTrack = false
+        case .endOfTrack:
+            sleepDeadline = nil
+            sleepEndOfTrack = true
+        }
+    }
+
+    func lyricOffset(for videoId: String) -> Int {
+        lyricOffsets[videoId] ?? 0
+    }
+
+    func adjustCurrentLyricOffset(by deltaMs: Int) {
+        guard let id = current?.videoId else { return }
+        let next = min(max((lyricOffsets[id] ?? 0) + deltaMs, -10_000), 10_000)
+        if next == 0 {
+            lyricOffsets.removeValue(forKey: id)
+        } else {
+            lyricOffsets[id] = next
+        }
+        UserDefaults.standard.set(lyricOffsets, forKey: "lyric_offsets")
+    }
+
+    func resetCurrentLyricOffset() {
+        guard let id = current?.videoId else { return }
+        lyricOffsets.removeValue(forKey: id)
+        UserDefaults.standard.set(lyricOffsets, forKey: "lyric_offsets")
+    }
+
+    // MARK: - Audio Session, Interruptions & Remote Commands
 
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default)
+        try? session.setCategory(.playback, mode: .default, options: [.allowAirPlay, .allowBluetoothA2DP])
         try? session.setActive(true)
     }
 
@@ -120,6 +300,13 @@ final class AudioPlayerManager: ObservableObject {
             if sec.isFinite && sec >= 0 {
                 self.position = sec
                 self.updateNowPlayingElapsed()
+                if let deadline = self.sleepDeadline, Date() >= deadline {
+                    self.sleepDeadline = nil
+                    self.pause()
+                }
+                if self.isPlaying && Date().timeIntervalSince(self.lastSavedSessionAt) > 10 {
+                    self.saveSession()
+                }
             }
         }
         endObserver = NotificationCenter.default.addObserver(
@@ -127,7 +314,15 @@ final class AudioPlayerManager: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.next(automatic: true) }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.sleepEndOfTrack {
+                    self.sleepEndOfTrack = false
+                    self.pause()
+                } else {
+                    self.next(automatic: true)
+                }
+            }
         }
         failObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemFailedToPlayToEndTime,
@@ -141,9 +336,48 @@ final class AudioPlayerManager: ObservableObject {
                 self?.errorMessage = err?.localizedDescription ?? "Playback failed."
             }
         }
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            guard let info = note.userInfo,
+                  let typeVal = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
+            let optsVal = (info[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+            let opts = AVAudioSession.InterruptionOptions(rawValue: optsVal)
+            Task { @MainActor in
+                guard let self else { return }
+                switch type {
+                case .began:
+                    self.isPlaying = false
+                    self.updateNowPlayingInfo()
+                case .ended:
+                    if opts.contains(.shouldResume) {
+                        self.resume()
+                    }
+                @unknown default:
+                    break
+                }
+            }
+        }
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            guard let info = note.userInfo,
+                  let reasonVal = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal) else { return }
+            if reason == .oldDeviceUnavailable {
+                Task { @MainActor in
+                    self?.pause()
+                }
+            }
+        }
     }
 
-    // MARK: - Queue & Transport
+    // MARK: - Queue, Shuffle Deck & Transport
 
     func playList(_ items: [MusicItem], startAt index: Int, context: String = "") {
         let playable = items.filter(\.playable)
@@ -151,34 +385,82 @@ final class AudioPlayerManager: ObservableObject {
         let targetId = items.indices.contains(index) ? items[index].videoId : playable[0].videoId
         contextTitle = context
         queue = playable
+        playHistory.removeAll()
         currentIndex = playable.firstIndex(where: { $0.videoId == targetId }) ?? 0
+        if shuffle {
+            rebuildShuffleDeck(pinFirst: currentIndex)
+        } else {
+            shuffleOrder.removeAll()
+            shufflePos = 0
+        }
+        pendingResumeSeek = nil
         loadCurrent()
     }
 
     func playNext(_ item: MusicItem) {
         guard item.playable else { return }
         if let idx = currentIndex {
-            queue.insert(item, at: min(idx + 1, queue.count))
+            let ins = min(idx + 1, queue.count)
+            queue.insert(item, at: ins)
+            playHistory = playHistory.map { $0 >= ins ? $0 + 1 : $0 }
+            if shuffle {
+                shuffleOrder = shuffleOrder.map { $0 >= ins ? $0 + 1 : $0 }
+                let pos = min(shufflePos + 1, shuffleOrder.count)
+                shuffleOrder.insert(ins, at: pos)
+            }
+            saveSession()
+            prefetchNext()
         } else {
             queue = [item]
             currentIndex = 0
+            if shuffle { rebuildShuffleDeck(pinFirst: 0) }
             loadCurrent()
         }
     }
 
     func enqueue(_ item: MusicItem) {
         guard item.playable else { return }
+        let idx = queue.count
         queue.append(item)
         if currentIndex == nil {
             currentIndex = 0
+            if shuffle { rebuildShuffleDeck(pinFirst: 0) }
             loadCurrent()
+        } else {
+            if shuffle { shuffleOrder.append(idx) }
+            saveSession()
+            prefetchNext()
         }
     }
 
     func jump(to index: Int) {
         guard queue.indices.contains(index) else { return }
+        if let prev = currentIndex, prev != index {
+            playHistory.append(prev)
+        }
         currentIndex = index
+        if shuffle {
+            if let pos = shuffleOrder.firstIndex(of: index) {
+                shufflePos = pos
+            } else {
+                rebuildShuffleDeck(pinFirst: index)
+            }
+        }
+        pendingResumeSeek = nil
         loadCurrent()
+    }
+
+    func moveInQueue(from source: IndexSet, to destination: Int) {
+        let currentId = current?.videoId
+        queue.move(fromOffsets: source, toOffset: destination)
+        if let currentId {
+            currentIndex = queue.firstIndex(where: { $0.videoId == currentId })
+        }
+        if shuffle {
+            rebuildShuffleDeck(pinFirst: currentIndex)
+        }
+        saveSession()
+        prefetchNext()
     }
 
     func removeFromQueue(at offsets: IndexSet) {
@@ -186,28 +468,47 @@ final class AudioPlayerManager: ObservableObject {
         let oldCurrent = currentIndex
         let removingCurrent = oldCurrent.map { offsets.contains($0) } ?? false
         queue.remove(atOffsets: offsets)
+        playHistory.removeAll()
         if queue.isEmpty {
             currentIndex = nil
+            shuffleOrder.removeAll()
+            shufflePos = 0
+            hasLoadedCurrentItem = false
             pause()
             player.replaceCurrentItem(with: nil)
             ambientPalette = .default
+            saveSession()
             return
         }
         if let old = oldCurrent {
             let shifted = old - offsets.filter { $0 < old }.count
             currentIndex = min(shifted, queue.count - 1)
+            if shuffle {
+                rebuildShuffleDeck(pinFirst: currentIndex)
+            }
             if removingCurrent {
                 loadCurrent()
+            } else {
+                saveSession()
+                prefetchNext()
             }
         }
     }
 
     func toggleShuffle() {
         shuffle.toggle()
+        if shuffle {
+            rebuildShuffleDeck(pinFirst: currentIndex)
+        } else {
+            shuffleOrder.removeAll()
+            shufflePos = 0
+        }
+        prefetchNext()
     }
 
     func cycleRepeat() {
         repeatMode = repeatMode.next
+        prefetchNext()
     }
 
     func togglePlayPause() {
@@ -218,11 +519,17 @@ final class AudioPlayerManager: ObservableObject {
         player.pause()
         isPlaying = false
         updateNowPlayingInfo()
+        saveSession()
     }
 
     func resume() {
+        if !hasLoadedCurrentItem && current != nil {
+            loadCurrent()
+            return
+        }
         try? AVAudioSession.sharedInstance().setActive(true)
         player.play()
+        player.rate = playbackSpeed
         isPlaying = true
         updateNowPlayingInfo()
     }
@@ -242,21 +549,44 @@ final class AudioPlayerManager: ObservableObject {
             return
         }
         if shuffle && queue.count > 1 {
-            var nextIdx = Int.random(in: 0..<queue.count)
-            if nextIdx == idx {
-                nextIdx = (idx + 1) % queue.count
+            if shuffleOrder.count != queue.count {
+                rebuildShuffleDeck(pinFirst: idx)
             }
-            currentIndex = nextIdx
+            if shufflePos + 1 < shuffleOrder.count {
+                playHistory.append(idx)
+                shufflePos += 1
+                currentIndex = shuffleOrder[shufflePos]
+                pendingResumeSeek = nil
+                loadCurrent()
+                return
+            } else if repeatMode == .all {
+                playHistory.append(idx)
+                rebuildShuffleDeck(pinFirst: nil)
+                if shuffleOrder.first == idx && shuffleOrder.count > 1 {
+                    shuffleOrder.swapAt(0, 1)
+                }
+                shufflePos = 0
+                currentIndex = shuffleOrder[0]
+                pendingResumeSeek = nil
+                loadCurrent()
+                return
+            }
+        } else if idx + 1 < queue.count {
+            playHistory.append(idx)
+            currentIndex = idx + 1
+            pendingResumeSeek = nil
+            loadCurrent()
+            return
+        } else if repeatMode == .all {
+            playHistory.append(idx)
+            currentIndex = 0
+            pendingResumeSeek = nil
             loadCurrent()
             return
         }
-        if idx + 1 < queue.count {
-            currentIndex = idx + 1
-            loadCurrent()
-        } else if repeatMode == .all {
-            currentIndex = 0
-            loadCurrent()
-        } else if let seed = current?.videoId {
+
+        // Queue reached end -> fetch YouTube Music autoplay radio
+        if let seed = current?.videoId {
             let activeCookie = cookie
             let activeLang = language.hlCode
             Task {
@@ -265,8 +595,15 @@ final class AudioPlayerManager: ObservableObject {
                     let existing = Set(queue.map(\.videoId))
                     let fresh = more.filter { $0.playable && !existing.contains($0.videoId) }
                     if !fresh.isEmpty {
+                        let startNew = queue.count
                         queue.append(contentsOf: fresh)
-                        currentIndex = idx + 1
+                        if shuffle {
+                            shuffleOrder.append(contentsOf: startNew..<queue.count)
+                            shufflePos = startNew
+                        }
+                        playHistory.append(idx)
+                        currentIndex = startNew
+                        pendingResumeSeek = nil
                         loadCurrent()
                     }
                 }
@@ -279,12 +616,89 @@ final class AudioPlayerManager: ObservableObject {
             seek(to: 0)
             return
         }
+        if let prev = playHistory.popLast(), queue.indices.contains(prev) {
+            currentIndex = prev
+            if shuffle, let pos = shuffleOrder.firstIndex(of: prev) {
+                shufflePos = pos
+            }
+            pendingResumeSeek = nil
+            loadCurrent()
+            return
+        }
         guard let idx = currentIndex, idx > 0 else {
             seek(to: 0)
             return
         }
         currentIndex = idx - 1
+        pendingResumeSeek = nil
         loadCurrent()
+    }
+
+    private func rebuildShuffleDeck(pinFirst: Int?) {
+        shuffleOrder.removeAll()
+        shufflePos = 0
+        guard !queue.isEmpty else { return }
+        var rest = Array(0..<queue.count).filter { $0 != pinFirst }
+        rest.shuffle()
+        if let first = pinFirst, queue.indices.contains(first) {
+            shuffleOrder.append(first)
+        }
+        shuffleOrder.append(contentsOf: rest)
+    }
+
+    private func peekNextIndex() -> Int? {
+        guard !queue.isEmpty else { return nil }
+        if shuffle && queue.count > 1 && shuffleOrder.count == queue.count {
+            if shufflePos + 1 < shuffleOrder.count {
+                return shuffleOrder[shufflePos + 1]
+            }
+            return repeatMode == .all ? shuffleOrder.first : nil
+        }
+        guard let idx = currentIndex else { return nil }
+        if idx + 1 < queue.count { return idx + 1 }
+        return repeatMode == .all ? 0 : nil
+    }
+
+    // MARK: - Stream Resolution, Prefetch & Loudness
+
+    private func applyLoudnessVolume() {
+        guard normalizeVolume, let db = currentLoudnessDb, db.isFinite else {
+            player.volume = 1.0
+            return
+        }
+        // AVPlayer.volume ranges 0.0...1.0; attenuate loud masters cleanly toward -14 LUFS.
+        let corrDb = min(0.0, max(-12.0, -db))
+        let gain = Float(pow(10.0, corrDb / 20.0))
+        player.volume = min(max(gain, 0.2), 1.0)
+    }
+
+    private func cachedStream(for videoId: String) -> ResolvedStream? {
+        guard let entry = streamCache[videoId] else { return nil }
+        if Date().timeIntervalSince(entry.fetchedAt) > streamCacheTTL {
+            streamCache.removeValue(forKey: videoId)
+            return nil
+        }
+        return entry.stream
+    }
+
+    private func prefetchNext() {
+        prefetchTask?.cancel()
+        guard let nextIdx = peekNextIndex(), queue.indices.contains(nextIdx) else { return }
+        let nextItem = queue[nextIdx]
+        if isDownloaded(nextItem.videoId) || cachedStream(for: nextItem.videoId) != nil {
+            return
+        }
+        let activeQuality = quality
+        let activeCookie = cookie
+        prefetchTask = Task {
+            if let stream = try? await CoreBridge.resolveStream(
+                videoId: nextItem.videoId,
+                quality: activeQuality,
+                cookie: activeCookie
+            ) {
+                streamCache[nextItem.videoId] = CachedStream(stream: stream, fetchedAt: Date())
+            }
+        }
     }
 
     private func observeItem(_ playerItem: AVPlayerItem, trackId: String) {
@@ -300,9 +714,14 @@ final class AudioPlayerManager: ObservableObject {
                         self.duration = dur
                         self.updateNowPlayingInfo()
                     }
+                    if let target = self.pendingResumeSeek, target > 1 {
+                        self.pendingResumeSeek = nil
+                        self.seek(to: target)
+                    }
                 case .failed:
                     self.isLoading = false
                     self.isPlaying = false
+                    self.streamCache.removeValue(forKey: trackId)
                     self.errorMessage = item.error?.localizedDescription ?? "Unable to play this audio stream."
                 default:
                     break
@@ -319,18 +738,28 @@ final class AudioPlayerManager: ObservableObject {
         details = nil
         position = 0
         duration = 0
+        currentLoudnessDb = nil
         isLoading = true
+        hasLoadedCurrentItem = true
+        saveSession()
 
         let activeCookie = cookie
         let activeLang = language.hlCode
         let activeQuality = quality
 
         loadTask = Task {
-            // Load synced lyrics & artist details in parallel.
+            // Load synced lyrics, artist bio & like status in parallel.
             Task {
                 if let fetched = try? await CoreBridge.trackDetails(item: item, cookie: activeCookie, lang: activeLang),
                    current?.videoId == item.videoId {
                     self.details = fetched
+                    if let liked = fetched.liked {
+                        if liked {
+                            self.likedIDs.insert(item.videoId)
+                        } else {
+                            self.likedIDs.remove(item.videoId)
+                        }
+                    }
                 }
             }
 
@@ -339,29 +768,44 @@ final class AudioPlayerManager: ObservableObject {
                 let playerItem = AVPlayerItem(url: localURL)
                 observeItem(playerItem, trackId: item.videoId)
                 player.replaceCurrentItem(with: playerItem)
+                applyLoudnessVolume()
                 duration = downloads.first(where: { $0.item.videoId == item.videoId })?.durationSecs ?? 0
                 isLoading = false
                 resume()
                 updateNowPlayingInfo()
+                prefetchNext()
                 return
             }
 
             do {
-                let stream = try await CoreBridge.resolveStream(videoId: item.videoId, quality: activeQuality)
+                let stream: ResolvedStream
+                if let hit = cachedStream(for: item.videoId) {
+                    stream = hit
+                } else {
+                    let fetched = try await CoreBridge.resolveStream(
+                        videoId: item.videoId,
+                        quality: activeQuality,
+                        cookie: activeCookie
+                    )
+                    streamCache[item.videoId] = CachedStream(stream: fetched, fetchedAt: Date())
+                    stream = fetched
+                }
                 guard !Task.isCancelled, current?.videoId == item.videoId else { return }
-                // Prefer native Apple audio-only HLS (.m3u8) for instant iOS AVPlayer playback.
                 let playURLString = stream.hlsUrl ?? stream.url
                 guard let url = URL(string: playURLString) else {
                     isLoading = false
                     errorMessage = "Invalid audio stream URL."
                     return
                 }
+                currentLoudnessDb = stream.loudnessDb
+                applyLoudnessVolume()
                 let playerItem = AVPlayerItem(url: url)
                 observeItem(playerItem, trackId: item.videoId)
                 player.replaceCurrentItem(with: playerItem)
                 duration = stream.durationSecs
                 resume()
                 updateNowPlayingInfo()
+                prefetchNext()
             } catch {
                 guard !Task.isCancelled else { return }
                 isLoading = false
@@ -370,10 +814,66 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    // MARK: - Session Persistence
+
+    private func saveSession() {
+        lastSavedSessionAt = Date()
+        guard !queue.isEmpty else {
+            try? FileManager.default.removeItem(at: sessionURL)
+            return
+        }
+        let maxItems = 150
+        var savedItems = queue
+        var savedIdx = currentIndex
+        if savedItems.count > maxItems {
+            let cur = savedIdx ?? 0
+            let start = max(0, cur - 20)
+            let end = min(savedItems.count, start + maxItems)
+            savedItems = Array(savedItems[start..<end])
+            savedIdx = max(0, cur - start)
+        }
+        let snap = SavedPlaybackSession(
+            items: savedItems,
+            currentIndex: savedIdx,
+            positionSecs: position,
+            contextTitle: contextTitle
+        )
+        if let data = try? JSONEncoder().encode(snap) {
+            try? data.write(to: sessionURL, options: .atomic)
+        }
+    }
+
+    private func restoreSession() {
+        guard let data = try? Data(contentsOf: sessionURL),
+              let snap = try? JSONDecoder().decode(SavedPlaybackSession.self, from: data),
+              !snap.items.isEmpty else { return }
+        queue = snap.items.filter(\.playable)
+        guard !queue.isEmpty else { return }
+        if let idx = snap.currentIndex {
+            currentIndex = min(max(0, idx), queue.count - 1)
+        } else {
+            currentIndex = 0
+        }
+        contextTitle = snap.contextTitle
+        position = max(0, snap.positionSecs)
+        pendingResumeSeek = snap.positionSecs > 2 ? snap.positionSecs : nil
+        hasLoadedCurrentItem = false
+    }
+
     // MARK: - Offline Downloads
 
     func isDownloaded(_ videoId: String) -> Bool {
         downloads.contains(where: { $0.item.videoId == videoId })
+    }
+
+    func downloadAll(_ items: [MusicItem]) {
+        let targets = items.filter { $0.playable && !isDownloaded($0.videoId) && !downloadingIDs.contains($0.videoId) }
+        guard !targets.isEmpty else { return }
+        Task {
+            for item in targets {
+                await downloadSingle(item)
+            }
+        }
     }
 
     func toggleDownload(for item: MusicItem) {
@@ -381,34 +881,41 @@ final class AudioPlayerManager: ObservableObject {
             removeDownload(videoId: item.videoId)
             return
         }
-        guard !downloadingIDs.contains(item.videoId) else { return }
+        Task { await downloadSingle(item) }
+    }
+
+    private func downloadSingle(_ item: MusicItem) async {
+        guard !downloadingIDs.contains(item.videoId), !isDownloaded(item.videoId) else { return }
         downloadingIDs.insert(item.videoId)
+        defer { downloadingIDs.remove(item.videoId) }
         let activeQuality = quality
-        Task {
-            defer { downloadingIDs.remove(item.videoId) }
-            do {
-                let stream = try await CoreBridge.resolveStream(videoId: item.videoId, quality: activeQuality)
-                guard let url = URL(string: stream.url), let dest = localAudioURL(for: item.videoId) else { return }
-                var req = URLRequest(url: url)
-                req.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    throw NSError(
-                        domain: "CobhamDownload",
-                        code: http.statusCode,
-                        userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"]
-                    )
-                }
-                guard !data.isEmpty else { return }
-                try FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
-                try data.write(to: dest, options: .atomic)
-                let entry = DownloadedItem(item: item, durationSecs: stream.durationSecs, sizeBytes: UInt64(data.count))
-                downloads.removeAll(where: { $0.item.videoId == item.videoId })
-                downloads.insert(entry, at: 0)
-                saveDownloadsIndex()
-            } catch {
-                errorMessage = error.localizedDescription
+        let activeCookie = cookie
+        do {
+            let stream = try await CoreBridge.resolveStream(
+                videoId: item.videoId,
+                quality: activeQuality,
+                cookie: activeCookie
+            )
+            guard let url = URL(string: stream.url), let dest = localAudioURL(for: item.videoId) else { return }
+            var req = URLRequest(url: url)
+            req.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                throw NSError(
+                    domain: "CobhamDownload",
+                    code: http.statusCode,
+                    userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"]
+                )
             }
+            guard !data.isEmpty else { return }
+            try FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+            try data.write(to: dest, options: .atomic)
+            let entry = DownloadedItem(item: item, durationSecs: stream.durationSecs, sizeBytes: UInt64(data.count))
+            downloads.removeAll(where: { $0.item.videoId == item.videoId })
+            downloads.insert(entry, at: 0)
+            saveDownloadsIndex()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 
@@ -460,7 +967,7 @@ final class AudioPlayerManager: ObservableObject {
             MPMediaItemPropertyAlbumTitle: item.album,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(playbackSpeed) : 0.0,
         ]
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
 
@@ -484,7 +991,7 @@ final class AudioPlayerManager: ObservableObject {
     private func updateNowPlayingElapsed() {
         guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
-        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(playbackSpeed) : 0.0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 }

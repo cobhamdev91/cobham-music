@@ -6,15 +6,22 @@ use crate::config::Config;
 use crate::i18n::{
     Language, Locale, Text, format_cookie_help, format_ytdlp_help, tr, tr_language, tr_quality,
 };
+use crate::player::SleepTimerMode;
 use crate::stream::AudioQuality;
 use crate::ui::theme::{CARD, DIM, TEXT, bold_text, hairline_stroke, semibold_text};
 use crate::ui::widgets::{chip, pill_button};
 use egui_phosphor::regular;
 
+const SPEEDS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
+
 pub struct SettingsState<'a> {
     pub signed_in: bool,
     pub language: &'a mut Language,
     pub quality: &'a mut AudioQuality,
+    pub normalize_volume: &'a mut bool,
+    pub playback_speed: &'a mut f32,
+    pub sleep_remaining_mins: Option<u64>,
+    pub sleep_end_of_track: bool,
     pub eq_enabled: bool,
     pub cookie_edit: &'a mut String,
     pub args_edit: &'a mut String,
@@ -26,6 +33,9 @@ pub enum SettingsAction {
     Save,
     LanguageChanged,
     QualityChanged,
+    NormalizeChanged,
+    SpeedChanged,
+    SetSleepTimer(SleepTimerMode),
     OpenEq,
     OpenSignIn,
     SignOut,
@@ -94,6 +104,85 @@ pub fn show(ui: &mut Ui, st: SettingsState<'_>) -> Option<SettingsAction> {
             }
         });
         ui.add_space(12.0);
+        if ui
+            .checkbox(
+                st.normalize_volume,
+                semibold_text(tr(locale, Text::NormalizeVolumeLabel), 13.5, TEXT),
+            )
+            .changed()
+        {
+            action = Some(SettingsAction::NormalizeChanged);
+        }
+        ui.label(
+            RichText::new(tr(locale, Text::NormalizeVolumeHint))
+                .color(DIM)
+                .size(12.0),
+        );
+        ui.add_space(14.0);
+
+        ui.label(semibold_text(
+            tr(locale, Text::PlaybackSpeedLabel),
+            14.5,
+            TEXT,
+        ));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for sp in SPEEDS {
+                let selected = (*st.playback_speed - sp).abs() < 0.01;
+                let lbl = format!("{sp:.2}x")
+                    .trim_end_matches('0')
+                    .trim_end_matches('.')
+                    .to_owned();
+                let lbl = if lbl.ends_with('x') {
+                    lbl
+                } else {
+                    format!("{lbl}x")
+                };
+                if chip(ui, &lbl, selected).clicked() && !selected {
+                    *st.playback_speed = sp;
+                    action = Some(SettingsAction::SpeedChanged);
+                }
+            }
+        });
+        ui.add_space(14.0);
+
+        let sleep_header = match (st.sleep_remaining_mins, st.sleep_end_of_track) {
+            (Some(m), _) => format!("{} ({m}m)", tr(locale, Text::SleepTimerLabel)),
+            (None, true) => format!(
+                "{} ({})",
+                tr(locale, Text::SleepTimerLabel),
+                tr(locale, Text::SleepTimerEndOfTrack)
+            ),
+            (None, false) => tr(locale, Text::SleepTimerLabel).to_owned(),
+        };
+        ui.label(semibold_text(sleep_header, 14.5, TEXT));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let is_off = st.sleep_remaining_mins.is_none() && !st.sleep_end_of_track;
+            if chip(ui, tr(locale, Text::SleepTimerOff), is_off).clicked() {
+                action = Some(SettingsAction::SetSleepTimer(SleepTimerMode::Off));
+            }
+            for mins in [15u64, 30, 45, 60] {
+                let lbl = format!("{mins}m");
+                let sel = st
+                    .sleep_remaining_mins
+                    .is_some_and(|r| r <= mins && r + 15 > mins);
+                if chip(ui, &lbl, sel).clicked() {
+                    action = Some(SettingsAction::SetSleepTimer(SleepTimerMode::Minutes(mins)));
+                }
+            }
+            if chip(
+                ui,
+                tr(locale, Text::SleepTimerEndOfTrack),
+                st.sleep_end_of_track,
+            )
+            .clicked()
+            {
+                action = Some(SettingsAction::SetSleepTimer(SleepTimerMode::EndOfTrack));
+            }
+        });
+        ui.add_space(14.0);
+
         if pill_button(
             ui,
             tr(locale, Text::OpenEqualizerBtn),

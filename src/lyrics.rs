@@ -1,25 +1,37 @@
-//! Time-synced lyrics (LRC) parsing and LRCLIB lookup.
+//! Time-synced lyrics (LRC) parsing, LRCLIB lookup, timing offsets, and local disk cache.
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::api::Lyrics;
+use crate::stream::is_valid_video_id;
 
 fn serialize_duration_secs<S: serde::Serializer>(d: &Duration, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_f64(d.as_secs_f64())
 }
 
+fn deserialize_duration_secs<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+    let secs = f64::deserialize(d)?;
+    Ok(Duration::from_secs_f64(secs.max(0.0)))
+}
+
 /// One timestamped lyric line.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncedLine {
-    #[serde(rename = "time_secs", serialize_with = "serialize_duration_secs")]
+    #[serde(
+        rename = "time_secs",
+        serialize_with = "serialize_duration_secs",
+        deserialize_with = "deserialize_duration_secs"
+    )]
     pub time: Duration,
     pub text: String,
 }
 
 /// Lyrics attached to a track: either time-synced lines or plain static text.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LyricsData {
     pub lines: Vec<SyncedLine>,
     pub plain: String,
@@ -41,17 +53,36 @@ impl LyricsData {
 
     /// Returns the index of the line active at `pos` (largest timestamp <= `pos`).
     pub fn active_index(&self, pos: Duration) -> Option<usize> {
+        self.active_index_with_offset(pos, 0)
+    }
+
+    /// Returns the active line index applying a per-track timing offset in milliseconds
+    /// (positive shifts lyrics earlier / advances highlight; negative delays highlight).
+    pub fn active_index_with_offset(&self, pos: Duration, offset_ms: i32) -> Option<usize> {
         if self.lines.is_empty() {
             return None;
         }
         // Look slightly ahead (~180ms) so the highlight feels snappy on beat.
-        let adjusted = pos + Duration::from_millis(180);
+        let base_ms = pos.as_millis() as i64 + 180 + i64::from(offset_ms);
+        if base_ms < 0 {
+            return None;
+        }
+        let adjusted = Duration::from_millis(base_ms as u64);
         let idx = self.lines.partition_point(|l| l.time <= adjusted);
         idx.checked_sub(1)
     }
 
     /// Progress (0.0..=1.0) through the active line toward the next line's start.
     pub fn active_line_progress(&self, idx: usize, pos: Duration) -> f32 {
+        self.active_line_progress_with_offset(idx, pos, 0)
+    }
+
+    pub fn active_line_progress_with_offset(
+        &self,
+        idx: usize,
+        pos: Duration,
+        offset_ms: i32,
+    ) -> f32 {
         let Some(cur) = self.lines.get(idx) else {
             return 0.0;
         };
@@ -60,23 +91,31 @@ impl LyricsData {
             .get(idx + 1)
             .map_or(cur.time + Duration::from_secs(4), |n| n.time);
         let span = end.saturating_sub(cur.time).as_secs_f32().max(0.4);
-        let elapsed = pos.saturating_sub(cur.time).as_secs_f32();
+        let adj_ms = (pos.as_millis() as i64 + i64::from(offset_ms)).max(0) as u64;
+        let elapsed = Duration::from_millis(adj_ms)
+            .saturating_sub(cur.time)
+            .as_secs_f32();
         (elapsed / span).clamp(0.0, 1.0)
     }
 
     /// Short preview lines centered around the active line (or top 4 plain lines).
     pub fn preview_lines(&self, pos: Duration, count: usize) -> Vec<(String, bool)> {
+        self.preview_lines_with_offset(pos, 0, count)
+    }
+
+    pub fn preview_lines_with_offset(
+        &self,
+        pos: Duration,
+        offset_ms: i32,
+        count: usize,
+    ) -> Vec<(String, bool)> {
         if self.is_synced() {
-            let active = self.active_index(pos).unwrap_or(0);
+            let active_opt = self.active_index_with_offset(pos, offset_ms);
+            let active = active_opt.unwrap_or(0);
             let start = active.saturating_sub(1);
             let end = (start + count).min(self.lines.len());
             return (start..end)
-                .map(|i| {
-                    (
-                        self.lines[i].text.clone(),
-                        Some(i) == self.active_index(pos),
-                    )
-                })
+                .map(|i| (self.lines[i].text.clone(), Some(i) == active_opt))
                 .collect();
         }
         self.plain
@@ -86,6 +125,51 @@ impl LyricsData {
             .map(|l| (l.trim().to_owned(), false))
             .collect()
     }
+}
+
+/// Directory storing cached lyrics JSON files keyed by validated `video_id`.
+pub fn cache_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("COBHAM_DATA_DIR") {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("lyrics_cache");
+        }
+    }
+    directories::ProjectDirs::from("", "", "cobham-music")
+        .map(|d| d.cache_dir().join("lyrics"))
+        .unwrap_or_else(|| std::env::temp_dir().join("cobham-music-lyrics"))
+}
+
+pub fn load_cached_in(dir: &Path, video_id: &str) -> Option<LyricsData> {
+    if !is_valid_video_id(video_id) {
+        return None;
+    }
+    let bytes = fs::read(dir.join(format!("{video_id}.json"))).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub fn save_cached_in(dir: &Path, video_id: &str, data: &LyricsData) {
+    if !is_valid_video_id(video_id) || (data.lines.is_empty() && data.plain.trim().is_empty()) {
+        return;
+    }
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let path = dir.join(format!("{video_id}.json"));
+    let tmp = dir.join(format!(".{video_id}.json.tmp"));
+    if let Ok(json) = serde_json::to_vec(data)
+        && fs::write(&tmp, json).is_ok()
+    {
+        let _ = fs::rename(tmp, path);
+    }
+}
+
+pub fn load_cached(video_id: &str) -> Option<LyricsData> {
+    load_cached_in(&cache_dir(), video_id)
+}
+
+pub fn save_cached(video_id: &str, data: &LyricsData) {
+    save_cached_in(&cache_dir(), video_id, data);
 }
 
 /// Parses standard LRC text (`[mm:ss.xx] line`) into sorted [`SyncedLine`]s.
@@ -171,7 +255,7 @@ pub fn fetch_lrclib(
     }
     let resp = http
         .get("https://lrclib.net/api/search")
-        .header("User-Agent", "cobham-music/0.1")
+        .header("User-Agent", "cobham-music/0.2")
         .query(&params)
         .send()
         .ok()?;
@@ -278,7 +362,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_lrc_timestamps_and_tracks_active_line() {
+    fn parses_lrc_timestamps_and_tracks_active_line_with_offset() {
         let sample = "\
 [ar:Sơn Tùng M-TP]
 [00:21.19] Em là ai từ đâu bước đến nơi đây
@@ -299,6 +383,32 @@ mod tests {
         assert_eq!(data.active_index(Duration::from_secs(22)), Some(0));
         assert_eq!(data.active_index(Duration::from_secs(27)), Some(1));
         assert_eq!(data.active_index(Duration::from_secs(40)), Some(2));
+        // Shifting forward +5s at 22s lands on line 1 (26.33s)
+        assert_eq!(
+            data.active_index_with_offset(Duration::from_secs(22), 5000),
+            Some(1)
+        );
+        // Shifting backward -2s at 22s lands before line 0
+        assert_eq!(
+            data.active_index_with_offset(Duration::from_secs(22), -2000),
+            None
+        );
+    }
+
+    #[test]
+    fn caches_lyrics_roundtrip_and_rejects_bad_ids() {
+        let dir = std::env::temp_dir().join(format!("cobham-lyr-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let data = LyricsData {
+            lines: parse_lrc("[00:10.00] Hello world"),
+            plain: "Hello world".into(),
+            source: "Source: LRCLIB".into(),
+        };
+        save_cached_in(&dir, "dQw4w9WgXcQ", &data);
+        let loaded = load_cached_in(&dir, "dQw4w9WgXcQ").unwrap();
+        assert_eq!(loaded, data);
+        assert!(load_cached_in(&dir, "../evil").is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

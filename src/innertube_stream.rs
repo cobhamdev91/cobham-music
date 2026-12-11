@@ -8,14 +8,16 @@
 //!   and desktop fallback.
 
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha1::{Digest, Sha1};
 
 use crate::error::StreamError;
 use crate::stream::{AudioQuality, is_valid_video_id};
 
+const ORIGIN: &str = "https://www.youtube.com";
 const VISITOR_URL: &str = "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false";
 const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const VISIONOS_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) \
@@ -35,6 +37,37 @@ pub struct ResolvedStream {
     pub duration_secs: f64,
     pub content_length: Option<u64>,
     pub user_agent: String,
+    /// YouTube's loudness offset relative to -14 LUFS (positive = louder than target).
+    #[serde(default)]
+    pub loudness_db: Option<f32>,
+}
+
+/// Converts YouTube's `loudnessDb` (relative to -14 LUFS) into a linear volume gain.
+///
+/// Positive `loudnessDb` attenuates loud masters; negative gently boosts quiet tracks,
+/// clamped to `[-12 dB, +6 dB]` to avoid clipping or pumping.
+pub fn normalization_gain(loudness_db: Option<f32>) -> f32 {
+    let Some(db) = loudness_db else {
+        return 1.0;
+    };
+    if !db.is_finite() {
+        return 1.0;
+    }
+    let correction_db = (-db).clamp(-12.0, 6.0);
+    10.0_f32.powf(correction_db / 20.0)
+}
+
+fn sapisid_auth_header(cookie: &str) -> Option<String> {
+    let sid = cookie.split(';').find_map(|part| {
+        let (k, v) = part.trim().split_once('=')?;
+        matches!(k, "__Secure-3PAPISID" | "SAPISID")
+            .then_some(v)
+            .filter(|v| !v.is_empty())
+    })?;
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let hash = Sha1::digest(format!("{ts} {sid} {ORIGIN}"));
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    Some(format!("SAPISIDHASH {ts}_{hex}"))
 }
 
 fn fetch_visitor_data(http: &reqwest::blocking::Client, force_refresh: bool) -> Option<String> {
@@ -74,72 +107,36 @@ pub fn resolve_ios_stream(
     video_id: &str,
     quality: AudioQuality,
 ) -> Result<ResolvedStream, StreamError> {
+    resolve_ios_stream_with_cookie(http, "", video_id, quality)
+}
+
+/// Resolves playable audio stream URLs, attempting authenticated playback first when
+/// `cookie` carries a valid YouTube session and falling back to anonymous `VISIONOS`.
+pub fn resolve_ios_stream_with_cookie(
+    http: &reqwest::blocking::Client,
+    cookie: &str,
+    video_id: &str,
+    quality: AudioQuality,
+) -> Result<ResolvedStream, StreamError> {
     if !is_valid_video_id(video_id) {
         return Err(StreamError::InvalidVideoId);
     }
 
+    let trimmed_cookie = cookie.trim();
+    let has_auth = !trimmed_cookie.is_empty() && sapisid_auth_header(trimmed_cookie).is_some();
+    if has_auth {
+        if let Ok(resolved) = resolve_once(http, Some(trimmed_cookie), false, video_id, quality) {
+            return Ok(resolved);
+        }
+        log::info!(
+            "authenticated VISIONOS resolve failed for {video_id}, falling back to anonymous"
+        );
+    }
+
     for attempt in 0..2 {
-        let visitor = fetch_visitor_data(http, attempt > 0).unwrap_or_default();
-        let mut client_ctx = json!({
-            "clientName": "VISIONOS",
-            "clientVersion": "1.02",
-            "deviceMake": "Apple",
-            "deviceModel": "RealityDevice17,1",
-            "osName": "visionOS",
-            "osVersion": "26.5.23O471",
-            "hl": "en",
-            "gl": "US"
-        });
-        if !visitor.is_empty() {
-            client_ctx["visitorData"] = Value::String(visitor.clone());
-        }
-        let body = json!({
-            "videoId": video_id,
-            "contentCheckOk": true,
-            "racyCheckOk": true,
-            "context": { "client": client_ctx }
-        });
-
-        let mut req = http
-            .post(PLAYER_URL)
-            .header("User-Agent", VISIONOS_USER_AGENT)
-            .header("X-YouTube-Client-Name", "101")
-            .header("X-YouTube-Client-Version", "1.02");
-        if !visitor.is_empty() {
-            req = req.header("X-Goog-Visitor-Id", &visitor);
-        }
-        let resp = req.json(&body).send().map_err(|e| StreamError::Download {
-            status: e.status().map(|s| s.as_u16()),
-            detail: e.to_string(),
-        })?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(StreamError::Download {
-                status: Some(status.as_u16()),
-                detail: format!("InnerTube player returned HTTP {}", status.as_u16()),
-            });
-        }
-        let json: Value = resp
-            .json()
-            .map_err(|e| StreamError::UnexpectedOutput(e.to_string()))?;
-
-        match select_audio_stream(&json, quality) {
-            Ok(mut resolved) => {
-                if let Some(master_url) = resolved.hls_url.as_deref()
-                    && let Ok(master_resp) = http
-                        .get(master_url)
-                        .header("User-Agent", VISIONOS_USER_AGENT)
-                        .send()
-                    && master_resp.status().is_success()
-                    && let Ok(master_text) = master_resp.text()
-                    && let Some(audio_m3u8) = extract_audio_hls_url(&master_text, quality)
-                {
-                    resolved.hls_url = Some(audio_m3u8);
-                }
-                return Ok(resolved);
-            }
+        match resolve_once(http, None, attempt > 0, video_id, quality) {
+            Ok(resolved) => return Ok(resolved),
             Err(e) if attempt == 0 => {
-                // Retry once with a fresh visitorData token if session was stale.
                 log::info!("VISIONOS resolve attempt 1 failed ({e}), refreshing visitorData");
                 continue;
             }
@@ -147,6 +144,82 @@ pub fn resolve_ios_stream(
         }
     }
     Err(StreamError::EmptyStream)
+}
+
+fn resolve_once(
+    http: &reqwest::blocking::Client,
+    cookie: Option<&str>,
+    force_refresh_visitor: bool,
+    video_id: &str,
+    quality: AudioQuality,
+) -> Result<ResolvedStream, StreamError> {
+    let visitor = fetch_visitor_data(http, force_refresh_visitor).unwrap_or_default();
+    let mut client_ctx = json!({
+        "clientName": "VISIONOS",
+        "clientVersion": "1.02",
+        "deviceMake": "Apple",
+        "deviceModel": "RealityDevice17,1",
+        "osName": "visionOS",
+        "osVersion": "26.5.23O471",
+        "hl": "en",
+        "gl": "US"
+    });
+    if !visitor.is_empty() {
+        client_ctx["visitorData"] = Value::String(visitor.clone());
+    }
+    let body = json!({
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+        "context": { "client": client_ctx }
+    });
+
+    let mut req = http
+        .post(PLAYER_URL)
+        .header("User-Agent", VISIONOS_USER_AGENT)
+        .header("X-YouTube-Client-Name", "101")
+        .header("X-YouTube-Client-Version", "1.02");
+    if !visitor.is_empty() {
+        req = req.header("X-Goog-Visitor-Id", &visitor);
+    }
+    if let Some(c) = cookie
+        && let Some(auth) = sapisid_auth_header(c)
+    {
+        req = req
+            .header("Cookie", c)
+            .header("Authorization", auth)
+            .header("Origin", ORIGIN)
+            .header("X-Origin", ORIGIN)
+            .header("X-Goog-AuthUser", "0");
+    }
+    let resp = req.json(&body).send().map_err(|e| StreamError::Download {
+        status: e.status().map(|s| s.as_u16()),
+        detail: e.to_string(),
+    })?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(StreamError::Download {
+            status: Some(status.as_u16()),
+            detail: format!("InnerTube player returned HTTP {}", status.as_u16()),
+        });
+    }
+    let json: Value = resp
+        .json()
+        .map_err(|e| StreamError::UnexpectedOutput(e.to_string()))?;
+
+    let mut resolved = select_audio_stream(&json, quality)?;
+    if let Some(master_url) = resolved.hls_url.as_deref()
+        && let Ok(master_resp) = http
+            .get(master_url)
+            .header("User-Agent", VISIONOS_USER_AGENT)
+            .send()
+        && master_resp.status().is_success()
+        && let Ok(master_text) = master_resp.text()
+        && let Some(audio_m3u8) = extract_audio_hls_url(&master_text, quality)
+    {
+        resolved.hls_url = Some(audio_m3u8);
+    }
+    Ok(resolved)
 }
 
 /// Extracts an audio-only `.m3u8` variant URL from a master HLS manifest.
@@ -196,6 +269,12 @@ pub fn select_audio_stream(
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or(0.0);
 
+    let loudness_db = root
+        .pointer("/playerConfig/audioConfig/loudnessDb")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite());
+
     let hls_manifest = root
         .pointer("/streamingData/hlsManifestUrl")
         .and_then(Value::as_str)
@@ -237,6 +316,7 @@ pub fn select_audio_stream(
                 duration_secs: approx_dur,
                 content_length,
                 user_agent: VISIONOS_USER_AGENT.to_owned(),
+                loudness_db,
             })
         })
         .collect();
@@ -251,6 +331,7 @@ pub fn select_audio_stream(
                 duration_secs,
                 content_length: None,
                 user_agent: VISIONOS_USER_AGENT.to_owned(),
+                loudness_db,
             });
         }
         return Err(StreamError::EmptyStream);
@@ -339,5 +420,25 @@ https://manifest.example.test/video.m3u8
         });
         let err = select_audio_stream(&payload, AudioQuality::High).unwrap_err();
         assert!(matches!(err, StreamError::YtdlpFailed(ref s) if s.contains("Sign in")));
+    }
+
+    #[test]
+    fn parses_loudness_and_computes_safe_normalization_gain() {
+        let payload = json!({
+            "playabilityStatus": { "status": "OK" },
+            "playerConfig": { "audioConfig": { "loudnessDb": 6.0 } },
+            "streamingData": {
+                "adaptiveFormats": [
+                    { "itag": 140, "mimeType": "audio/mp4", "bitrate": 128000, "url": "https://example.test/a" }
+                ]
+            }
+        });
+        let stream = select_audio_stream(&payload, AudioQuality::High).unwrap();
+        assert_eq!(stream.loudness_db, Some(6.0));
+        let atten = normalization_gain(stream.loudness_db);
+        assert!((atten - 0.501).abs() < 0.01);
+        assert_eq!(normalization_gain(None), 1.0);
+        // Extreme quiet track is capped at +6 dB (~2.0x)
+        assert!(normalization_gain(Some(-30.0)) <= 2.01);
     }
 }

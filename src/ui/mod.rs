@@ -27,6 +27,7 @@ use crate::i18n::{
 };
 use crate::mpris::{MediaCommand, MediaController, MediaSnapshot};
 use crate::player::{Player, PlayerPrefs};
+use crate::session::SessionSnapshot;
 use crate::stream;
 use ambient::AmbientPalette;
 use input_filter::ImeDedup;
@@ -175,6 +176,7 @@ pub struct App {
     save_msg: Option<Text>,
     save_err: Option<String>,
     notice: Option<String>,
+    last_session_sig: (usize, Option<usize>, String),
 }
 
 impl App {
@@ -193,10 +195,13 @@ impl App {
             repeat: cfg.repeat,
             quality: cfg.audio_quality,
             eq: cfg.eq.clone(),
+            normalize_volume: cfg.normalize_volume,
+            playback_speed: cfg.playback_speed,
         };
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
-        let player = Player::new(
+        let mut player = Player::new(
             api.clone(),
+            cfg.cookie.clone(),
             cfg.ytdlp_args(),
             download_store.clone(),
             prefs,
@@ -215,6 +220,19 @@ impl App {
             .and_then(|i| args.get(i + 1))
             .cloned();
         let play_on_results = args.iter().any(|a| a == "--play");
+        if startup_query.is_none()
+            && let Some(snap) = SessionSnapshot::load()
+        {
+            player.restore_session(snap);
+        }
+        let last_session_sig = (
+            player.queue().len(),
+            player.queue().current_index(),
+            player
+                .current()
+                .map(|c| c.video_id.clone())
+                .unwrap_or_default(),
+        );
         let expand_on_play = args.iter().any(|a| a == "--expanded");
         let mini_on_play = args.iter().any(|a| a == "--mini");
         let eq_open = args.iter().any(|a| a == "--eq");
@@ -282,6 +300,7 @@ impl App {
             save_msg: None,
             save_err: None,
             notice: None,
+            last_session_sig,
         }
     }
 
@@ -340,10 +359,32 @@ impl App {
     fn update_player_api(&mut self) {
         self.player.set_api(
             self.api.clone(),
+            self.cfg.cookie.clone(),
             self.cfg.ytdlp_args(),
             self.cfg.audio_quality,
             self.download_store.clone(),
         );
+    }
+
+    fn current_lyric_offset(&self) -> i32 {
+        self.player
+            .current()
+            .and_then(|c| self.cfg.lyric_offsets.get(&c.video_id))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn set_current_lyric_offset(&mut self, offset_ms: i32) {
+        let Some(id) = self.player.current().map(|c| c.video_id.clone()) else {
+            return;
+        };
+        let clamped = offset_ms.clamp(-10_000, 10_000);
+        if clamped == 0 {
+            self.cfg.lyric_offsets.remove(&id);
+        } else {
+            self.cfg.lyric_offsets.insert(id, clamped);
+        }
+        self.save_cfg_quiet();
     }
 
     fn toggle_download_current(&mut self, ctx: &egui::Context) {
@@ -960,6 +1001,18 @@ impl App {
             self.cfg.repeat = r;
             self.save_cfg_quiet();
         }
+        let session_sig = (
+            self.player.queue().len(),
+            self.player.queue().current_index(),
+            self.player
+                .current()
+                .map(|c| c.video_id.clone())
+                .unwrap_or_default(),
+        );
+        if session_sig != self.last_session_sig {
+            self.last_session_sig = session_sig;
+            let _ = self.player.session_snapshot().save();
+        }
     }
 
     fn save_cfg_quiet(&self) {
@@ -1260,6 +1313,7 @@ impl eframe::App for App {
             let cur = self.player.current().unwrap().clone();
             let details = self.details_cache.get(&cur.video_id);
             let loading_details = self.details_loading.as_deref() == Some(cur.video_id.as_str());
+            let lyric_offset_ms = self.current_lyric_offset();
             let full_action = egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
@@ -1285,6 +1339,7 @@ impl eframe::App for App {
                             current_index: self.player.queue().current_index(),
                             artist: details.and_then(|d| d.artist.as_ref()),
                             lyrics: details.and_then(|d| d.lyrics.as_ref()),
+                            lyric_offset_ms,
                             details_loading: loading_details,
                             locale,
                         },
@@ -1300,6 +1355,9 @@ impl eframe::App for App {
                     FullNowPlayingAction::ToggleLike => self.toggle_like_current(ctx),
                     FullNowPlayingAction::ToggleDownload => self.toggle_download_current(ctx),
                     FullNowPlayingAction::Seek(to) => self.player.seek(to),
+                    FullNowPlayingAction::AdjustLyricsOffset(ms) => {
+                        self.set_current_lyric_offset(ms);
+                    }
                     FullNowPlayingAction::JumpQueue(i) => self.player.jump(i),
                     FullNowPlayingAction::RemoveQueue(i) => self.player.remove(i),
                     FullNowPlayingAction::SetAutoplay(on) => self.player.set_autoplay(on),
@@ -1359,6 +1417,8 @@ impl eframe::App for App {
                 let details = cur_id.as_deref().and_then(|id| self.details_cache.get(id));
                 let loading_details = cur_id.as_deref().is_some()
                     && cur_id.as_deref() == self.details_loading.as_deref();
+                let upcoming = self.player.queue().upcoming(3);
+                let lyric_offset_ms = self.current_lyric_offset();
                 let resp = egui::SidePanel::right("now_playing")
                     .default_width(self.cfg.right_panel_width)
                     .width_range(RIGHT_PANEL_MIN_WIDTH..=RIGHT_PANEL_MAX_WIDTH)
@@ -1382,9 +1442,10 @@ impl eframe::App for App {
                                 palette,
                                 queue: self.player.queue().items(),
                                 current_index: self.player.queue().current_index(),
-                                upcoming: self.player.queue().upcoming(3),
+                                upcoming: &upcoming,
                                 artist: details.and_then(|d| d.artist.as_ref()),
                                 lyrics: details.and_then(|d| d.lyrics.as_ref()),
+                                lyric_offset_ms,
                                 details_loading: loading_details,
                                 liked: current_liked,
                                 downloaded: current_downloaded,
@@ -1410,6 +1471,9 @@ impl eframe::App for App {
                         RightPanelAction::ToggleLike => self.toggle_like_current(ctx),
                         RightPanelAction::ToggleDownload => self.toggle_download_current(ctx),
                         RightPanelAction::Seek(to) => self.player.seek(to),
+                        RightPanelAction::AdjustLyricsOffset(ms) => {
+                            self.set_current_lyric_offset(ms);
+                        }
                         RightPanelAction::JumpQueue(i) => self.player.jump(i),
                         RightPanelAction::RemoveQueue(i) => self.player.remove(i),
                         RightPanelAction::OpenQueuePage => {
@@ -1654,8 +1718,14 @@ impl eframe::App for App {
                                 Some(QueueAction::Clear) => self.player.clear(),
                                 Some(QueueAction::Jump(i)) => self.player.jump(i),
                                 Some(QueueAction::Remove(i)) => self.player.remove(i),
+                                Some(QueueAction::MoveUp(i)) if i > 0 => {
+                                    self.player.move_item(i, i - 1);
+                                }
+                                Some(QueueAction::MoveDown(i)) => {
+                                    self.player.move_item(i, i + 1);
+                                }
                                 Some(QueueAction::SetAutoplay(on)) => self.player.set_autoplay(on),
-                                None => {}
+                                Some(QueueAction::MoveUp(_)) | None => {}
                             }
                         }
                         Nav::Settings => {
@@ -1666,12 +1736,21 @@ impl eframe::App for App {
                                 (None, Some(t)) => tr(locale, t).to_owned(),
                                 (None, None) => String::new(),
                             };
+                            let sleep_remaining_mins = self
+                                .player
+                                .sleep_remaining()
+                                .map(|d| d.as_secs().div_ceil(60).max(1));
+                            let sleep_end_of_track = self.player.sleep_end_of_track();
                             let action = pages::settings::show(
                                 ui,
                                 SettingsState {
                                     signed_in: self.api.signed_in(),
                                     language: &mut self.cfg.language,
                                     quality: &mut self.cfg.audio_quality,
+                                    normalize_volume: &mut self.cfg.normalize_volume,
+                                    playback_speed: &mut self.cfg.playback_speed,
+                                    sleep_remaining_mins,
+                                    sleep_end_of_track,
                                     eq_enabled: self.cfg.eq.enabled,
                                     cookie_edit: &mut self.cookie_edit,
                                     args_edit: &mut self.args_edit,
@@ -1695,6 +1774,17 @@ impl eframe::App for App {
                                 Some(SettingsAction::QualityChanged) => {
                                     self.update_player_api();
                                     self.save_cfg_quiet();
+                                }
+                                Some(SettingsAction::NormalizeChanged) => {
+                                    self.player.set_normalize_volume(self.cfg.normalize_volume);
+                                    self.save_cfg_quiet();
+                                }
+                                Some(SettingsAction::SpeedChanged) => {
+                                    self.player.set_speed(self.cfg.playback_speed);
+                                    self.save_cfg_quiet();
+                                }
+                                Some(SettingsAction::SetSleepTimer(mode)) => {
+                                    self.player.set_sleep_timer(mode);
                                 }
                                 Some(SettingsAction::OpenEq) => {
                                     self.eq_open = true;

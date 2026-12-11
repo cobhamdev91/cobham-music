@@ -21,10 +21,12 @@ pub struct BrowserOption {
     pub detected: bool,
 }
 
-/// Detects browsers installed on this machine, putting detected ones first.
+/// Detects browsers installed on this machine across Linux, macOS and Windows,
+/// putting detected ones first.
 pub fn detect_browsers() -> Vec<BrowserOption> {
     let home = directories::UserDirs::new().map(|u| u.home_dir().to_path_buf());
     let config_dir = directories::BaseDirs::new().map(|b| b.config_dir().to_path_buf());
+    let data_local = directories::BaseDirs::new().map(|b| b.data_local_dir().to_path_buf());
 
     let mut options = Vec::new();
     let mut push = |label: &str, spec: String, detected: bool| {
@@ -35,41 +37,92 @@ pub fn detect_browsers() -> Vec<BrowserOption> {
         });
     };
 
-    let firefox_found = home
-        .as_ref()
-        .is_some_and(|h| h.join(".mozilla/firefox").is_dir())
-        || config_dir
-            .as_ref()
-            .is_some_and(|c| c.join("mozilla/firefox").is_dir());
-    push("Firefox", "firefox".into(), firefox_found);
+    #[cfg(target_os = "macos")]
+    {
+        let app_sup = home.as_ref().map(|h| h.join("Library/Application Support"));
+        let has = |rel: &str| app_sup.as_ref().is_some_and(|b| b.join(rel).is_dir());
+        push("Safari", "safari".into(), true);
+        push("Firefox", "firefox".into(), has("Firefox"));
+        push("Google Chrome", "chrome".into(), has("Google/Chrome"));
+        push("Brave", "brave".into(), has("BraveSoftware/Brave-Browser"));
+        push("Microsoft Edge", "edge".into(), has("Microsoft Edge"));
+        push("Vivaldi", "vivaldi".into(), has("Vivaldi"));
+        push("Chromium", "chromium".into(), has("Chromium"));
+    }
 
-    if let Some(cfg) = &config_dir {
-        let coccoc = cfg.join("coccoc-browser");
-        if coccoc.is_dir() {
-            push("Cốc Cốc", format!("chrome:{}", coccoc.display()), true);
+    #[cfg(target_os = "windows")]
+    {
+        let has_local = |rel: &str| data_local.as_ref().is_some_and(|b| b.join(rel).is_dir());
+        let has_roam = |rel: &str| config_dir.as_ref().is_some_and(|b| b.join(rel).is_dir());
+        push("Firefox", "firefox".into(), has_roam("Mozilla/Firefox"));
+        if let Some(ref local) = data_local {
+            let coccoc = local.join("CocCoc/Browser/User Data");
+            if coccoc.is_dir() {
+                push("Cốc Cốc", format!("chrome:{}", coccoc.display()), true);
+            }
         }
-        push(
-            "Brave",
-            "brave".into(),
-            cfg.join("BraveSoftware/Brave-Browser").is_dir(),
-        );
         push(
             "Google Chrome",
             "chrome".into(),
-            cfg.join("google-chrome").is_dir(),
+            has_local("Google/Chrome/User Data"),
         );
-        push("Chromium", "chromium".into(), cfg.join("chromium").is_dir());
         push(
             "Microsoft Edge",
             "edge".into(),
-            cfg.join("microsoft-edge").is_dir(),
+            has_local("Microsoft/Edge/User Data"),
         );
-        push("Vivaldi", "vivaldi".into(), cfg.join("vivaldi").is_dir());
-    } else {
-        push("Brave", "brave".into(), false);
-        push("Google Chrome", "chrome".into(), false);
-        push("Chromium", "chromium".into(), false);
-        push("Microsoft Edge", "edge".into(), false);
+        push(
+            "Brave",
+            "brave".into(),
+            has_local("BraveSoftware/Brave-Browser/User Data"),
+        );
+        push("Vivaldi", "vivaldi".into(), has_local("Vivaldi/User Data"));
+        push(
+            "Chromium",
+            "chromium".into(),
+            has_local("Chromium/User Data"),
+        );
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = data_local;
+        let firefox_found = home
+            .as_ref()
+            .is_some_and(|h| h.join(".mozilla/firefox").is_dir())
+            || config_dir
+                .as_ref()
+                .is_some_and(|c| c.join("mozilla/firefox").is_dir());
+        push("Firefox", "firefox".into(), firefox_found);
+
+        if let Some(cfg) = &config_dir {
+            let coccoc = cfg.join("coccoc-browser");
+            if coccoc.is_dir() {
+                push("Cốc Cốc", format!("chrome:{}", coccoc.display()), true);
+            }
+            push(
+                "Brave",
+                "brave".into(),
+                cfg.join("BraveSoftware/Brave-Browser").is_dir(),
+            );
+            push(
+                "Google Chrome",
+                "chrome".into(),
+                cfg.join("google-chrome").is_dir(),
+            );
+            push("Chromium", "chromium".into(), cfg.join("chromium").is_dir());
+            push(
+                "Microsoft Edge",
+                "edge".into(),
+                cfg.join("microsoft-edge").is_dir(),
+            );
+            push("Vivaldi", "vivaldi".into(), cfg.join("vivaldi").is_dir());
+        } else {
+            push("Brave", "brave".into(), false);
+            push("Google Chrome", "chrome".into(), false);
+            push("Chromium", "chromium".into(), false);
+            push("Microsoft Edge", "edge".into(), false);
+        }
     }
 
     // Put detected browsers first while preserving relative order.
