@@ -188,8 +188,8 @@ func (c *Client) Browse(ctx context.Context, browseID string) (string, []Item, e
 // Radio returns an autoplay queue ("Up next") seeded by a song.
 func (c *Client) Radio(ctx context.Context, videoID string) ([]Item, error) {
 	root, err := c.call(ctx, "next", map[string]any{
-		"videoId":    videoID,
-		"playlistId": "RDAMVM" + videoID,
+		"videoId":     videoID,
+		"playlistId":  "RDAMVM" + videoID,
 		"isAudioOnly": true,
 	})
 	if err != nil {
