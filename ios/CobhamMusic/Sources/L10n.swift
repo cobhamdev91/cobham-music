@@ -93,6 +93,19 @@ struct L10n {
     var clearCookie: String { vi ? "Xóa Cookie" : "Clear Cookie" }
 
     var settingsPrivacySection: String { vi ? "Quyền riêng tư & Pháp lý" : "Privacy & Policy" }
+    var settingsUpdatesSection: String { vi ? "Cập nhật không dây (SideStore)" : "Wireless Updates (SideStore)" }
+    var checkForUpdates: String { vi ? "Kiểm tra bản mới" : "Check for updates" }
+    var checkingUpdates: String { vi ? "Đang kiểm tra…" : "Checking…" }
+    var upToDate: String { vi ? "Bạn đang dùng bản mới nhất" : "You're up to date" }
+    var updateAvailableTitle: String { vi ? "Có bản cập nhật mới" : "Update available" }
+    var updateViaSideStore: String { vi ? "Cập nhật qua SideStore" : "Update via SideStore" }
+    var addSourceToSideStore: String { vi ? "Thêm nguồn Cobham Music vào SideStore" : "Add Cobham Music source to SideStore" }
+    var downloadIpaDirectly: String { vi ? "Tải trực tiếp file .ipa" : "Download .ipa directly" }
+    var updatesHint: String {
+        vi
+            ? "Mỗi lần GitHub Actions build xong bản mới, SideStore sẽ tự nhận để bạn bấm Update qua Wi-Fi mà không cần cắm cáp USB."
+            : "Whenever GitHub Actions finishes a new build, SideStore automatically picks it up so you can update over Wi-Fi without USB."
+    }
     var privacySummary: String {
         vi
             ? "Không theo dõi, không quảng cáo, không thu thập dữ liệu. Toàn bộ cài đặt và nhạc tải ngoại tuyến chỉ nằm trong bộ nhớ ứng dụng trên iPhone của bạn."

@@ -35,6 +35,9 @@ targets:
         CFBundleDisplayName: Cobham Music
         CFBundleShortVersionString: "0.1.0"
         CFBundleVersion: "1"
+        LSApplicationQueriesSchemes:
+          - sidestore
+          - altstore
         LSRequiresIPhoneOS: true
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

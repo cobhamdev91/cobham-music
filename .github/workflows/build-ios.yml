@@ -1,7 +1,15 @@
-name: Build iOS IPA (Unsigned for AltStore / SideStore)
+name: Build iOS IPA (Auto-Update SideStore / AltStore)
 
 on:
   push:
+    branches:
+      - main
+    paths:
+      - "ios/**"
+      - "src/**"
+      - "crates/cobham-ios-ffi/**"
+      - "Cargo.toml"
+      - "cobham-app.json"
     tags:
       - "v*"
   workflow_dispatch:
@@ -9,12 +17,18 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-ios:
-    name: Build CobhamMusic.ipa (arm64)
+    name: Build & Publish CobhamMusic-iOS.ipa (arm64)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -23,13 +37,45 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Resolve version and build number
+        id: ver
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          m = json.loads(Path("cobham-app.json").read_text(encoding="utf-8"))
+          app_ver = m["version"]
+          build_num = os.environ["GITHUB_RUN_NUMBER"]
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          is_tag = os.environ.get("GITHUB_REF_TYPE") == "tag" and ref_name.startswith("v")
+          release_tag = ref_name if is_tag else "ios-latest"
+
+          # Stamp exact version + monotonic build number into ios/project.yml before XcodeGen
+          proj = Path("ios/project.yml")
+          txt = proj.read_text(encoding="utf-8")
+          txt = txt.replace('MARKETING_VERSION: "0.1.0"', f'MARKETING_VERSION: "{app_ver}"')
+          txt = txt.replace('CFBundleShortVersionString: "0.1.0"', f'CFBundleShortVersionString: "{app_ver}"')
+          txt = txt.replace('CURRENT_PROJECT_VERSION: "1"', f'CURRENT_PROJECT_VERSION: "{build_num}"')
+          txt = txt.replace('CFBundleVersion: "1"', f'CFBundleVersion: "{build_num}"')
+          proj.write_text(txt, encoding="utf-8")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"app_ver={app_ver}\n")
+              fh.write(f"build_num={build_num}\n")
+              fh.write(f"release_tag={release_tag}\n")
+          PY
+
       - name: Build Rust core staticlib for aarch64-apple-ios
         run: |
           cargo build --release --target aarch64-apple-ios -p cobham-ios-ffi
           mkdir -p ios/Libs
           cp target/aarch64-apple-ios/release/libcobham_ios_ffi.a ios/Libs/
 
-      - name: Generate Xcode project and build unsigned .ipa
+      - name: Generate Xcode project, build unsigned .ipa, and verify Info.plist
+        env:
+          APP_VER: ${{ steps.ver.outputs.app_ver }}
+          BUILD_NUM: ${{ steps.ver.outputs.build_num }}
         run: |
           cd ios
           xcodegen generate
@@ -47,13 +93,14 @@ jobs:
           mkdir -p Payload
           cp -R build/Release-iphoneos/CobhamMusic.app Payload/
           python3 - <<'PY'
-          import plistlib
+          import os, plistlib
           from pathlib import Path
           info = plistlib.loads(Path("Payload/CobhamMusic.app/Info.plist").read_bytes())
           assert "UILaunchScreen" in info, f"UILaunchScreen missing: {list(info.keys())}"
           assert "audio" in info.get("UIBackgroundModes", []), f"UIBackgroundModes missing: {info}"
           assert info.get("CFBundleDisplayName") == "Cobham Music"
-          print("Verified compiled Info.plist: UILaunchScreen & UIBackgroundModes[audio] present.")
+          assert str(info.get("CFBundleVersion")) == os.environ["BUILD_NUM"]
+          print("Verified compiled Info.plist:", info.get("CFBundleShortVersionString"), "build", info.get("CFBundleVersion"))
           PY
           zip -r ../CobhamMusic-iOS.ipa Payload
           shasum -a 256 ../CobhamMusic-iOS.ipa > ../CobhamMusic-iOS.ipa.sha256
@@ -66,13 +113,80 @@ jobs:
             CobhamMusic-iOS.ipa
             CobhamMusic-iOS.ipa.sha256
 
-      - name: Attach IPA to GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish IPA to GitHub Release (ios-latest or tag)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.ver.outputs.release_tag }}
+          APP_VER: ${{ steps.ver.outputs.app_ver }}
+          BUILD_NUM: ${{ steps.ver.outputs.build_num }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            --title "Cobham Music ${GITHUB_REF_NAME}" \
-            --notes "Unsigned iOS IPA for personal sideloading via AltStore / SideStore." \
-            CobhamMusic-iOS.ipa CobhamMusic-iOS.ipa.sha256 \
-            || gh release upload "${GITHUB_REF_NAME}" --clobber CobhamMusic-iOS.ipa CobhamMusic-iOS.ipa.sha256
+          set -euo pipefail
+          TITLE="Cobham Music iOS v${APP_VER} (build ${BUILD_NUM})"
+          NOTES="Unsigned iOS IPA built automatically from commit ${GITHUB_SHA::7}. Install or update wirelessly via SideStore / AltStore."
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" --clobber CobhamMusic-iOS.ipa CobhamMusic-iOS.ipa.sha256
+            gh release edit "${RELEASE_TAG}" --title "${TITLE}" --notes "${NOTES}"
+          else
+            gh release create "${RELEASE_TAG}" \
+              --title "${TITLE}" \
+              --notes "${NOTES}" \
+              CobhamMusic-iOS.ipa CobhamMusic-iOS.ipa.sha256
+          fi
+
+      - name: Update docs/ios/altstore-source.json for 1-tap SideStore wireless updates
+        env:
+          APP_VER: ${{ steps.ver.outputs.app_ver }}
+          BUILD_NUM: ${{ steps.ver.outputs.build_num }}
+          RELEASE_TAG: ${{ steps.ver.outputs.release_tag }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git checkout -- ios/project.yml
+          python3 - <<'PY'
+          import datetime, hashlib, json, os
+          from pathlib import Path
+
+          ipa_path = Path("CobhamMusic-iOS.ipa")
+          size = ipa_path.stat().st_size
+          sha256 = hashlib.sha256(ipa_path.read_bytes()).hexdigest()
+          app_ver = os.environ["APP_VER"]
+          build_num = os.environ["BUILD_NUM"]
+          tag = os.environ["RELEASE_TAG"]
+          repo = os.environ["REPO"]
+          short_sha = os.environ["COMMIT_SHA"][:7]
+          now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          src_path = Path("docs/ios/altstore-source.json")
+          doc = json.loads(src_path.read_text(encoding="utf-8"))
+          new_entry = {
+              "version": app_ver,
+              "buildVersion": str(build_num),
+              "date": now_iso,
+              "localizedDescription": f"Build {build_num} ({short_sha}) — full-screen mobile UI, audio-only HLS playback, synced lyrics, offline downloads, and SideStore auto-updates.",
+              "downloadURL": f"https://github.com/{repo}/releases/download/{tag}/CobhamMusic-iOS.ipa",
+              "size": size,
+              "sha256": sha256,
+              "minOSVersion": "16.0",
+          }
+          versions = doc["apps"][0].get("versions", [])
+          # Keep newest build at index 0, deduping same version+build or rolling ios-latest entry
+          versions = [
+              v for v in versions
+              if not (v.get("version") == app_ver and str(v.get("buildVersion", "")) == str(build_num))
+              and v.get("downloadURL") != new_entry["downloadURL"]
+          ]
+          versions.insert(0, new_entry)
+          doc["apps"][0]["versions"] = versions[:10]
+          src_path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          if git status --porcelain docs/ios/altstore-source.json | grep -q .; then
+            git checkout main || git checkout -B main origin/main
+            git add docs/ios/altstore-source.json
+            git commit -m "chore(ios): update SideStore feed to v${APP_VER} build ${BUILD_NUM} [skip ci]"
+            git push origin HEAD:main
+          fi
