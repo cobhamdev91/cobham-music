@@ -60,6 +60,7 @@ struct BrowsePage: Codable {
 }
 
 struct ArtistInfo: Codable {
+    let artistId: String
     let name: String
     let banner: String
     let monthlyAudience: String
@@ -68,7 +69,56 @@ struct ArtistInfo: Codable {
 
     enum CodingKeys: String, CodingKey {
         case name, banner, subscribers, description
+        case artistId = "artist_id"
         case monthlyAudience = "monthly_audience"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        artistId = try c.decodeIfPresent(String.self, forKey: .artistId) ?? ""
+        name = try c.decode(String.self, forKey: .name)
+        banner = try c.decode(String.self, forKey: .banner)
+        monthlyAudience = try c.decode(String.self, forKey: .monthlyAudience)
+        subscribers = try c.decode(String.self, forKey: .subscribers)
+        description = try c.decode(String.self, forKey: .description)
+    }
+}
+
+struct ArtistPage: Codable {
+    let artistId: String
+    let name: String
+    let banner: String
+    let monthlyAudience: String
+    let subscribers: String
+    let description: String
+    let topSongs: [MusicItem]
+    let topSongsBrowseId: String
+    let shelves: [MusicShelf]
+
+    enum CodingKeys: String, CodingKey {
+        case name, banner, subscribers, description, shelves
+        case artistId = "artist_id"
+        case monthlyAudience = "monthly_audience"
+        case topSongs = "top_songs"
+        case topSongsBrowseId = "top_songs_browse_id"
+    }
+}
+
+struct LyricsExtras: Codable {
+    let roman: [String?]
+    let trans: [String?]
+}
+
+struct ActiveDownload: Identifiable {
+    var id: String { item.videoId }
+    let item: MusicItem
+    var bytesReceived: UInt64
+    var totalBytes: UInt64?
+    var error: String?
+
+    var fraction: Double? {
+        guard let total = totalBytes, total > 0 else { return nil }
+        return min(max(Double(bytesReceived) / Double(total), 0.02), 1.0)
     }
 }
 

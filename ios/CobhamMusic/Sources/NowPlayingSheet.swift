@@ -7,7 +7,7 @@ struct NowPlayingSheet: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.dismiss) private var dismiss
 
-    enum StageTab: Hashable { case cover, lyrics, upNext }
+    enum StageTab: Hashable { case cover, lyrics, upNext, artist }
     @State private var tab: StageTab = .cover
     @State private var dragPosition: Double?
 
@@ -71,18 +71,28 @@ struct NowPlayingSheet: View {
                     lyricsStage(item: item, l10n: l10n)
                 case .upNext:
                     queueStage(l10n: l10n)
+                case .artist:
+                    artistAndRelatedStage(l10n: l10n)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             trackHeader(item: item)
             if let err = player.errorMessage {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.accent)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
+                HStack(spacing: 8) {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.accent)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                    Button(l10n.retry) { player.retryCurrent() }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(AppTheme.accent, in: Capsule())
+                }
+                .padding(.horizontal, 24)
             }
             scrubberBlock
             transportBlock(compact: compactHeight)
@@ -111,6 +121,7 @@ struct NowPlayingSheet: View {
                     Picker("", selection: $tab) {
                         Text(l10n.tabLyrics).tag(StageTab.lyrics)
                         Text(l10n.tabUpNext).tag(StageTab.upNext)
+                        Text(l10n.tabArtist).tag(StageTab.artist)
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 16)
@@ -120,6 +131,8 @@ struct NowPlayingSheet: View {
 
                     if tab == .upNext {
                         queueStage(l10n: l10n)
+                    } else if tab == .artist {
+                        artistAndRelatedStage(l10n: l10n)
                     } else {
                         lyricsStage(item: item, l10n: l10n)
                     }
@@ -180,6 +193,7 @@ struct NowPlayingSheet: View {
             Text(l10n.tabCover).tag(StageTab.cover)
             Text(l10n.tabLyrics).tag(StageTab.lyrics)
             Text(l10n.tabUpNext).tag(StageTab.upNext)
+            Text(l10n.tabArtist).tag(StageTab.artist)
         }
         .pickerStyle(.segmented)
         .padding(.horizontal, 24)
@@ -194,11 +208,18 @@ struct NowPlayingSheet: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Text(item.artists)
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.72))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                Button {
+                    if !item.artistId.isEmpty {
+                        tab = .artist
+                    }
+                } label: {
+                    Text(item.artists)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .buttonStyle(.plain)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(1)
@@ -376,6 +397,39 @@ struct NowPlayingSheet: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 16) {
+                            HStack(spacing: 8) {
+                                Button {
+                                    player.showLyricsTranslation.toggle()
+                                } label: {
+                                    Text(l10n.translateLyrics)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(player.showLyricsTranslation ? .black : .white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            player.showLyricsTranslation ? Color.white : Color.white.opacity(0.14),
+                                            in: Capsule()
+                                        )
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    player.showLyricsRomanization.toggle()
+                                } label: {
+                                    Text(l10n.romanizeLyrics)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(player.showLyricsRomanization ? .black : .white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(
+                                            player.showLyricsRomanization ? Color.white : Color.white.opacity(0.14),
+                                            in: Capsule()
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                Spacer()
+                            }
+
                             if lyrics.isSynced {
                                 HStack(spacing: 8) {
                                     Text(l10n.syncedBadge)
@@ -406,11 +460,32 @@ struct NowPlayingSheet: View {
                                     Button {
                                         player.seek(to: line.timeSecs)
                                     } label: {
-                                        Text(line.text)
-                                            .font(isActive ? .title3.bold() : .body.weight(.semibold))
-                                            .foregroundStyle(isActive ? .white : .white.opacity(0.45))
-                                            .multilineTextAlignment(.leading)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(line.text)
+                                                .font(isActive ? .title3.bold() : .body.weight(.semibold))
+                                                .foregroundStyle(isActive ? .white : .white.opacity(0.45))
+                                                .multilineTextAlignment(.leading)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                            if player.showLyricsRomanization,
+                                               let roman = player.lyricsExtras?.roman[safe: idx] ?? nil,
+                                               !roman.isEmpty {
+                                                Text(roman)
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(.white.opacity(isActive ? 0.85 : 0.45))
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.white.opacity(isActive ? 0.14 : 0.08), in: Capsule())
+                                            }
+                                            if player.showLyricsTranslation,
+                                               let trans = player.lyricsExtras?.trans[safe: idx] ?? nil,
+                                               !trans.isEmpty {
+                                                Text(trans)
+                                                    .font(.subheadline)
+                                                    .foregroundStyle(.white.opacity(isActive ? 0.82 : 0.42))
+                                                    .multilineTextAlignment(.leading)
+                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                            }
+                                        }
                                     }
                                     .buttonStyle(.plain)
                                     .id(idx)
@@ -499,6 +574,87 @@ struct NowPlayingSheet: View {
                 .scrollContentBackground(.hidden)
             }
         }
+    }
+
+    private func artistAndRelatedStage(l10n: L10n) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if let art = player.details?.artist {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 12) {
+                            CoverArtwork(urlString: art.banner, size: 64, cornerRadius: 32, isCircle: true)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(art.name)
+                                    .font(.headline.bold())
+                                    .foregroundStyle(.white)
+                                let stats = [art.monthlyAudience, art.subscribers.isEmpty ? "" : "\(art.subscribers) \(l10n.subscribersLabel)"]
+                                    .filter { !$0.isEmpty }
+                                    .joined(separator: " · ")
+                                if !stats.isEmpty {
+                                    Text(stats)
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.7))
+                                }
+                            }
+                        }
+                        if !art.description.isEmpty {
+                            Text(art.description)
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.82))
+                        }
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                }
+
+                if !player.relatedShelves.isEmpty {
+                    ForEach(player.relatedShelves) { shelf in
+                        if !shelf.items.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(shelf.title.isEmpty ? l10n.relatedTitle : shelf.title)
+                                    .font(.headline.bold())
+                                    .foregroundStyle(.white)
+                                ForEach(shelf.items.prefix(8)) { rel in
+                                    if rel.playable {
+                                        Button {
+                                            player.playList([rel], startAt: 0, context: rel.title)
+                                        } label: {
+                                            HStack(spacing: 12) {
+                                                CoverArtwork(urlString: rel.thumbnail, size: 42, cornerRadius: 6)
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    Text(rel.title)
+                                                        .font(.subheadline.weight(.semibold))
+                                                        .foregroundStyle(.white)
+                                                        .lineLimit(1)
+                                                    Text(rel.artists)
+                                                        .font(.caption)
+                                                        .foregroundStyle(.white.opacity(0.68))
+                                                        .lineLimit(1)
+                                                }
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                            }
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+        }
+        .task {
+            player.loadRelatedIfNeeded()
+        }
+    }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
     }
 }
 

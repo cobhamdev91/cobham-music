@@ -7,9 +7,12 @@ struct MiniPlayerBar: View {
     let onExpand: () -> Void
 
     private var liveSubtitle: String {
+        if let err = player.errorMessage, !err.isEmpty {
+            return err
+        }
         if let lyrics = player.details?.lyrics,
            lyrics.isSynced,
-           let idx = lyrics.activeIndex(at: player.position),
+           let idx = lyrics.activeIndex(at: player.position, offsetMs: player.lyricOffset(for: item.videoId)),
            !lyrics.lines[idx].text.isEmpty {
             return lyrics.lines[idx].text
         }
@@ -45,7 +48,7 @@ struct MiniPlayerBar: View {
                         .truncationMode(.tail)
                     Text(liveSubtitle)
                         .font(.caption)
-                        .foregroundStyle(AppTheme.textSecondary)
+                        .foregroundStyle(player.errorMessage == nil ? AppTheme.textSecondary : AppTheme.accent)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -53,7 +56,16 @@ struct MiniPlayerBar: View {
                 .layoutPriority(1)
 
                 HStack(spacing: 6) {
-                    if player.isLoading {
+                    if player.errorMessage != nil && !player.isLoading {
+                        Button { player.retryCurrent() } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(AppTheme.accent)
+                                .frame(width: 34, height: 34)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else if player.isLoading {
                         ProgressView()
                             .tint(.white)
                             .frame(width: 34, height: 34)

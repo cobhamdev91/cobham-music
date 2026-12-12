@@ -7,8 +7,9 @@ mod panels;
 mod theme;
 mod widgets;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -16,26 +17,31 @@ use std::time::Duration;
 use egui::{Color32, Key};
 use egui_phosphor::regular;
 
-use crate::api::{AccountInfo, Client, Feed, Filter, Item, TrackDetails, sized_thumbnail};
+use crate::api::{
+    AccountInfo, ArtistPage, Client, Feed, Filter, Item, Kind, Shelf, TrackDetails, sized_thumbnail,
+};
 use crate::auth::{self, BrowserOption};
 use crate::config::Config;
 use crate::downloads::{DownloadStore, DownloadedTrack};
-use crate::error::{ApiError, AuthError};
+use crate::error::{ApiError, AuthError, StreamError};
 use crate::i18n::{
     Locale, Text, format_search_title, tr, tr_api_error, tr_audio_error, tr_auth_error,
-    tr_player_error,
+    tr_player_error, tr_stream_error,
 };
 use crate::mpris::{MediaCommand, MediaController, MediaSnapshot};
 use crate::player::{Player, PlayerPrefs};
 use crate::session::SessionSnapshot;
 use crate::stream;
+use crate::translate::{self, LyricsExtras};
 use ambient::AmbientPalette;
 use input_filter::ImeDedup;
-use pages::downloads::DownloadsAction;
+use pages::artist::{ArtistPageAction, ArtistPageProps};
+use pages::downloads::{ActiveDownloadView, DownloadsAction};
 use pages::feed::{FeedAction, FeedProps};
+use pages::library::{LibraryAction, LibraryProps, LibraryTab};
 use pages::mini_player::{MiniPlayerAction, MiniPlayerProps};
 use pages::now_playing_full::{FullNowPlayingAction, FullNowPlayingProps, FullTab};
-use pages::queue::QueueAction;
+use pages::queue::{QueueAction, QueueProps};
 use pages::settings::{SettingsAction, SettingsState};
 use panels::eq_modal::EqModalAction;
 use panels::now_playing::{NowPlayingProps, RightPanelAction, RightTab};
@@ -59,6 +65,20 @@ struct ListView {
 }
 
 #[derive(Default)]
+struct ArtistView {
+    seed_title: String,
+    page: Option<ArtistPage>,
+    loading: bool,
+    error: Option<ApiError>,
+    ticket: u64,
+}
+
+enum SubPage {
+    List(ListView),
+    Artist(ArtistView),
+}
+
+#[derive(Default)]
 struct FeedView {
     feed: Feed,
     loading: bool,
@@ -66,10 +86,22 @@ struct FeedView {
     ticket: u64,
 }
 
+struct ActiveDownload {
+    item: Item,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    error: Option<String>,
+    cancel: Arc<AtomicBool>,
+}
+
 enum Reply {
     List {
         ticket: u64,
         result: Result<(String, Vec<Item>), ApiError>,
+    },
+    ArtistPage {
+        ticket: u64,
+        result: Result<ArtistPage, ApiError>,
     },
     Feed {
         ticket: u64,
@@ -85,6 +117,15 @@ enum Reply {
         video_id: String,
         details: TrackDetails,
     },
+    LyricsExtras {
+        video_id: String,
+        target: String,
+        extras: Option<LyricsExtras>,
+    },
+    Related {
+        video_id: String,
+        result: Result<Vec<Shelf>, ApiError>,
+    },
     AmbientPalette {
         video_id: String,
         palette: AmbientPalette,
@@ -98,6 +139,11 @@ enum Reply {
         spec: String,
         result: Result<String, AuthError>,
     },
+    DownloadProgress {
+        video_id: String,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
     Downloaded {
         video_id: String,
         result: Result<DownloadedTrack, String>,
@@ -107,7 +153,6 @@ enum Reply {
 #[derive(Clone, Copy)]
 enum ListRef {
     Search,
-    Liked,
     Page,
 }
 
@@ -119,7 +164,7 @@ pub struct App {
     mpris: MediaController,
     download_store: DownloadStore,
     downloads: Vec<DownloadedTrack>,
-    downloading_ids: HashSet<String>,
+    active_downloads: Vec<ActiveDownload>,
     http_thumb: reqwest::blocking::Client,
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
@@ -143,8 +188,15 @@ pub struct App {
     home: FeedView,
     explore: FeedView,
     search: ListView,
-    liked: ListView,
-    pages: Vec<ListView>,
+    library_tab: LibraryTab,
+    library_filter: String,
+    lib_liked: ListView,
+    lib_albums: ListView,
+    lib_artists: ListView,
+    lib_history: ListView,
+    subpages: Vec<SubPage>,
+    queue_selecting: bool,
+    queue_selected: BTreeSet<usize>,
 
     account: Option<AccountInfo>,
     playlists: Vec<Item>,
@@ -165,6 +217,10 @@ pub struct App {
 
     details_cache: HashMap<String, TrackDetails>,
     details_loading: Option<String>,
+    lyrics_extras_cache: HashMap<(String, String), LyricsExtras>,
+    lyrics_extras_loading: Option<(String, String)>,
+    related_cache: HashMap<String, Vec<Shelf>>,
+    related_loading: Option<String>,
     palette_cache: HashMap<String, AmbientPalette>,
     palette_loading: Option<String>,
     liked_ids: HashSet<String>,
@@ -253,7 +309,7 @@ impl App {
             mpris,
             download_store,
             downloads,
-            downloading_ids: HashSet::new(),
+            active_downloads: Vec::new(),
             http_thumb,
             tx,
             rx,
@@ -275,8 +331,15 @@ impl App {
             home: FeedView::default(),
             explore: FeedView::default(),
             search: ListView::default(),
-            liked: ListView::default(),
-            pages: Vec::new(),
+            library_tab: LibraryTab::default(),
+            library_filter: String::new(),
+            lib_liked: ListView::default(),
+            lib_albums: ListView::default(),
+            lib_artists: ListView::default(),
+            lib_history: ListView::default(),
+            subpages: Vec::new(),
+            queue_selecting: false,
+            queue_selected: BTreeSet::new(),
             account: None,
             playlists: Vec::new(),
             sign_in_open: false,
@@ -292,6 +355,10 @@ impl App {
             last_track_id: String::new(),
             details_cache: HashMap::new(),
             details_loading: None,
+            lyrics_extras_cache: HashMap::new(),
+            lyrics_extras_loading: None,
+            related_cache: HashMap::new(),
+            related_loading: None,
             palette_cache: HashMap::new(),
             palette_loading: None,
             liked_ids: HashSet::new(),
@@ -331,11 +398,16 @@ impl App {
             self.eq_open = false;
             self.mini_player = true;
             self.pending_mini_resize = 4;
+            let level = if self.cfg.mini_always_on_top {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            };
+            let w = self.cfg.mini_size[0].clamp(340.0, 720.0);
+            let h = self.cfg.mini_size[1].clamp(148.0, 240.0);
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-                egui::WindowLevel::AlwaysOnTop,
-            ));
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(410.0, 156.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
         } else {
             self.mini_player = false;
             self.pending_mini_resize = 0;
@@ -387,37 +459,124 @@ impl App {
         self.save_cfg_quiet();
     }
 
+    fn is_downloading(&self, video_id: &str) -> bool {
+        self.active_downloads
+            .iter()
+            .any(|d| d.item.video_id == video_id && d.error.is_none())
+    }
+
     fn toggle_download_current(&mut self, ctx: &egui::Context) {
         let Some(item) = self.player.current().cloned() else {
             return;
         };
+        if self.download_store.contains(&item.video_id) {
+            self.remove_download(&item.video_id);
+            return;
+        }
+        self.start_download_item(ctx, item);
+    }
+
+    fn start_download_item(&mut self, ctx: &egui::Context, item: Item) {
         let id = item.video_id.clone();
-        if self.downloading_ids.contains(&id) {
+        if id.is_empty() || self.download_store.contains(&id) {
             return;
         }
-        if self.download_store.contains(&id) {
-            self.remove_download(&id);
+        if let Some(existing) = self.active_downloads.iter().find(|d| d.item.video_id == id)
+            && existing.error.is_none()
+        {
             return;
         }
-        self.downloading_ids.insert(id.clone());
+        self.active_downloads.retain(|d| d.item.video_id != id);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.active_downloads.push(ActiveDownload {
+            item: item.clone(),
+            downloaded_bytes: 0,
+            total_bytes: None,
+            error: None,
+            cancel: cancel.clone(),
+        });
+
         let cached = self.player.cached_track(&id);
         let store = self.download_store.clone();
+        let cookie = self.cfg.cookie.clone();
         let ytdlp_args = self.cfg.ytdlp_args();
         let quality = self.cfg.audio_quality;
+        let locale = self.locale;
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         thread::spawn(move || {
             let track_res = match cached {
                 Some(t) => Ok(t),
-                None => stream::fetch(&stream::http_client(), &id, &ytdlp_args, quality)
-                    .map_err(|e| e.to_string()),
+                None => {
+                    let mut last_reported = 0u64;
+                    stream::fetch_with_progress(
+                        &stream::http_client(),
+                        &cookie,
+                        &id,
+                        &ytdlp_args,
+                        quality,
+                        Some(&cancel),
+                        |downloaded, total| {
+                            if downloaded == 0
+                                || downloaded.saturating_sub(last_reported) >= 32 * 1024
+                                || total.is_some_and(|t| downloaded >= t)
+                            {
+                                last_reported = downloaded;
+                                let _ = tx.send(Reply::DownloadProgress {
+                                    video_id: id.clone(),
+                                    downloaded_bytes: downloaded,
+                                    total_bytes: total,
+                                });
+                                ctx.request_repaint();
+                            }
+                        },
+                    )
+                }
             };
-            let result = track_res.and_then(|t| store.save(&item, &t).map_err(|e| e.to_string()));
+            let result = match track_res {
+                Ok(t) => store.save(&item, &t).map_err(|e| e.to_string()),
+                Err(StreamError::Cancelled) => Err("cancelled".to_owned()),
+                Err(e) => Err(tr_stream_error(locale, &e)),
+            };
             let _ = tx.send(Reply::Downloaded {
                 video_id: id,
                 result,
             });
             ctx.request_repaint();
         });
+    }
+
+    fn start_download_all(&mut self, ctx: &egui::Context, items: &[Item]) {
+        for it in items {
+            if it.playable() {
+                self.start_download_item(ctx, it.clone());
+            }
+        }
+    }
+
+    fn cancel_download(&mut self, video_id: &str) {
+        if let Some(pos) = self
+            .active_downloads
+            .iter()
+            .position(|d| d.item.video_id == video_id)
+        {
+            self.active_downloads[pos]
+                .cancel
+                .store(true, Ordering::Relaxed);
+            if self.active_downloads[pos].error.is_some() {
+                self.active_downloads.remove(pos);
+            }
+        }
+    }
+
+    fn retry_download(&mut self, ctx: &egui::Context, video_id: &str) {
+        if let Some(item) = self
+            .active_downloads
+            .iter()
+            .find(|d| d.item.video_id == video_id)
+            .map(|d| d.item.clone())
+        {
+            self.start_download_item(ctx, item);
+        }
     }
 
     fn remove_download(&mut self, video_id: &str) {
@@ -529,14 +688,14 @@ impl App {
     }
 
     fn refresh_active_page(&mut self, ctx: &egui::Context) {
-        if !self.pages.is_empty() {
+        if !self.subpages.is_empty() {
             return;
         }
         match self.nav {
             Nav::Home => self.load_home(ctx, None),
             Nav::Explore => self.load_explore(ctx),
             Nav::Search => self.run_search(ctx),
-            Nav::Liked => self.load_liked(ctx),
+            Nav::Library => self.load_library_tab(ctx, self.library_tab, true),
             Nav::Downloads => self.downloads = self.download_store.list(),
             Nav::Queue | Nav::Settings => {}
         }
@@ -587,12 +746,20 @@ impl App {
         }
         self.api = Client::with_lang(&self.cfg.cookie, self.locale.hl_code());
         self.update_player_api();
-        self.liked = ListView::default();
-        self.details_cache.clear();
-        self.liked_ids.clear();
+        self.reset_account_views();
         self.save_cfg_quiet();
         self.load_account_and_playlists(ctx);
         self.load_home(ctx, None);
+    }
+
+    fn reset_account_views(&mut self) {
+        self.lib_liked = ListView::default();
+        self.lib_albums = ListView::default();
+        self.lib_artists = ListView::default();
+        self.lib_history = ListView::default();
+        self.details_cache.clear();
+        self.related_cache.clear();
+        self.liked_ids.clear();
     }
 
     fn sign_out(&mut self, ctx: &egui::Context) {
@@ -606,9 +773,7 @@ impl App {
         self.update_player_api();
         self.account = None;
         self.playlists.clear();
-        self.liked = ListView::default();
-        self.details_cache.clear();
-        self.liked_ids.clear();
+        self.reset_account_views();
         self.save_cfg_quiet();
         self.load_home(ctx, None);
     }
@@ -617,11 +782,21 @@ impl App {
         while let Ok(reply) = self.rx.try_recv() {
             match reply {
                 Reply::List { ticket, result } => {
-                    let is_liked = self.liked.ticket == ticket && self.liked.loading;
-                    let view = std::iter::once(&mut self.search)
-                        .chain(std::iter::once(&mut self.liked))
-                        .chain(self.pages.iter_mut())
-                        .find(|v| v.ticket == ticket && v.loading);
+                    let is_liked = self.lib_liked.ticket == ticket && self.lib_liked.loading;
+                    let page_lists = self.subpages.iter_mut().filter_map(|p| match p {
+                        SubPage::List(v) => Some(v),
+                        SubPage::Artist(_) => None,
+                    });
+                    let view = [
+                        &mut self.search,
+                        &mut self.lib_liked,
+                        &mut self.lib_albums,
+                        &mut self.lib_artists,
+                        &mut self.lib_history,
+                    ]
+                    .into_iter()
+                    .chain(page_lists)
+                    .find(|v| v.ticket == ticket && v.loading);
                     let Some(v) = view else { continue };
                     v.loading = false;
                     match result {
@@ -645,6 +820,38 @@ impl App {
                             v.items = items;
                         }
                         Err(e) => v.error = Some(e),
+                    }
+                }
+                Reply::ArtistPage { ticket, result } => {
+                    let view = self
+                        .subpages
+                        .iter_mut()
+                        .filter_map(|p| match p {
+                            SubPage::Artist(a) => Some(a),
+                            SubPage::List(_) => None,
+                        })
+                        .find(|a| a.ticket == ticket && a.loading);
+                    let Some(a) = view else { continue };
+                    a.loading = false;
+                    match result {
+                        Ok(page) => {
+                            theme::ensure_glyphs(
+                                ctx,
+                                std::iter::once(page.name.as_str())
+                                    .chain(std::iter::once(page.description.as_str()))
+                                    .chain(
+                                        page.top_songs
+                                            .iter()
+                                            .flat_map(|i| [i.title.as_str(), i.artists.as_str()]),
+                                    )
+                                    .chain(page.shelves.iter().flat_map(|sh| {
+                                        std::iter::once(sh.title.as_str())
+                                            .chain(sh.items.iter().map(|i| i.title.as_str()))
+                                    })),
+                            );
+                            a.page = Some(page);
+                        }
+                        Err(e) => a.error = Some(e),
                     }
                 }
                 Reply::Feed { ticket, result } => {
@@ -699,9 +906,53 @@ impl App {
                     }
                     if let Some(lyr) = &details.lyrics {
                         text_samples.push(lyr.plain.as_str());
+                        for l in &lyr.lines {
+                            text_samples.push(l.text.as_str());
+                        }
                     }
                     theme::ensure_glyphs(ctx, text_samples);
                     self.details_cache.insert(video_id, details);
+                }
+                Reply::LyricsExtras {
+                    video_id,
+                    target,
+                    extras,
+                } => {
+                    if self
+                        .lyrics_extras_loading
+                        .as_ref()
+                        .is_some_and(|(id, t)| id == &video_id && t == &target)
+                    {
+                        self.lyrics_extras_loading = None;
+                    }
+                    if let Some(ex) = extras {
+                        theme::ensure_glyphs(
+                            ctx,
+                            ex.trans
+                                .iter()
+                                .chain(ex.roman.iter())
+                                .filter_map(|o| o.as_deref()),
+                        );
+                        self.lyrics_extras_cache.insert((video_id, target), ex);
+                    }
+                }
+                Reply::Related { video_id, result } => {
+                    if self.related_loading.as_deref() == Some(video_id.as_str()) {
+                        self.related_loading = None;
+                    }
+                    if let Ok(shelves) = result {
+                        theme::ensure_glyphs(
+                            ctx,
+                            shelves.iter().flat_map(|sh| {
+                                std::iter::once(sh.title.as_str()).chain(
+                                    sh.items
+                                        .iter()
+                                        .flat_map(|i| [i.title.as_str(), i.artists.as_str()]),
+                                )
+                            }),
+                        );
+                        self.related_cache.insert(video_id, shelves);
+                    }
                 }
                 Reply::AmbientPalette { video_id, palette } => {
                     if self.palette_loading.as_deref() == Some(video_id.as_str()) {
@@ -720,7 +971,7 @@ impl App {
                         } else {
                             self.liked_ids.remove(&video_id);
                         }
-                        self.liked.ticket = 0;
+                        self.lib_liked.ticket = 0;
                     }
                     Err(e) => {
                         if liked {
@@ -744,23 +995,57 @@ impl App {
                         }
                     }
                 }
-                Reply::Downloaded { video_id, result } => {
-                    self.downloading_ids.remove(&video_id);
-                    match result {
-                        Ok(_) => {
-                            self.downloads = self.download_store.list();
-                            self.notice =
-                                Some(tr(self.locale, Text::DownloadSavedNotice).to_owned());
-                        }
-                        Err(e) => {
-                            self.notice = Some(format!(
-                                "{}: {e}",
-                                tr(self.locale, Text::DownloadFailedPrefix)
-                            ));
+                Reply::DownloadProgress {
+                    video_id,
+                    downloaded_bytes,
+                    total_bytes,
+                } => {
+                    if let Some(dl) = self
+                        .active_downloads
+                        .iter_mut()
+                        .find(|d| d.item.video_id == video_id)
+                    {
+                        dl.downloaded_bytes = downloaded_bytes;
+                        if total_bytes.is_some() {
+                            dl.total_bytes = total_bytes;
                         }
                     }
                 }
+                Reply::Downloaded { video_id, result } => match result {
+                    Ok(_) => {
+                        self.active_downloads
+                            .retain(|d| d.item.video_id != video_id);
+                        self.downloads = self.download_store.list();
+                        self.notice = Some(tr(self.locale, Text::DownloadSavedNotice).to_owned());
+                    }
+                    Err(e) if e == "cancelled" => {
+                        self.active_downloads
+                            .retain(|d| d.item.video_id != video_id);
+                    }
+                    Err(e) => {
+                        if let Some(dl) = self
+                            .active_downloads
+                            .iter_mut()
+                            .find(|d| d.item.video_id == video_id)
+                        {
+                            dl.error = Some(e.clone());
+                        }
+                        self.notice = Some(format!(
+                            "{}: {e}",
+                            tr(self.locale, Text::DownloadFailedPrefix)
+                        ));
+                    }
+                },
             }
+        }
+    }
+
+    fn effective_lyrics_target(&self) -> String {
+        let custom = self.cfg.lyrics_target_lang.trim();
+        if custom.is_empty() {
+            self.locale.hl_code().to_owned()
+        } else {
+            custom.to_owned()
         }
     }
 
@@ -785,6 +1070,50 @@ impl App {
                     details,
                 });
                 ctx1.request_repaint();
+            });
+        }
+        if (self.cfg.show_lyrics_translation || self.cfg.show_lyrics_romanization)
+            && let Some(lyr) = self.details_cache.get(&id).and_then(|d| d.lyrics.as_ref())
+        {
+            let target = self.effective_lyrics_target();
+            let key = (id.clone(), target.clone());
+            if !self.lyrics_extras_cache.contains_key(&key)
+                && self.lyrics_extras_loading.as_ref() != Some(&key)
+            {
+                let lines = lyr.line_texts();
+                if !lines.is_empty() {
+                    self.lyrics_extras_loading = Some(key);
+                    let (http, tx, ctx_tr) =
+                        (self.http_thumb.clone(), self.tx.clone(), ctx.clone());
+                    let id_tr = id.clone();
+                    thread::spawn(move || {
+                        let extras = translate::fetch_extras(&http, &id_tr, &lines, &target);
+                        let _ = tx.send(Reply::LyricsExtras {
+                            video_id: id_tr,
+                            target,
+                            extras,
+                        });
+                        ctx_tr.request_repaint();
+                    });
+                }
+            }
+        }
+        let want_related = self.right_tab == RightTab::Related
+            || (self.expanded_player && self.full_tab == FullTab::Related);
+        if want_related
+            && !self.related_cache.contains_key(&id)
+            && self.related_loading.as_deref() != Some(&id)
+        {
+            self.related_loading = Some(id.clone());
+            let (api, tx, ctx_rel) = (self.api.clone(), self.tx.clone(), ctx.clone());
+            let id_rel = id.clone();
+            thread::spawn(move || {
+                let result = api.related(&id_rel);
+                let _ = tx.send(Reply::Related {
+                    video_id: id_rel,
+                    result,
+                });
+                ctx_rel.request_repaint();
             });
         }
         if !self.palette_cache.contains_key(&id)
@@ -855,7 +1184,7 @@ impl App {
         }
         self.collapse_expanded(ctx);
         self.nav = Nav::Search;
-        self.pages.clear();
+        self.subpages.clear();
         let (api, filter, locale) = (self.api.clone(), self.filter, self.locale);
         self.request(
             ctx,
@@ -868,14 +1197,26 @@ impl App {
     }
 
     fn open_page(&mut self, ctx: &egui::Context, item: &Item) {
-        self.pages.push(ListView {
-            title: item.title.clone(),
+        if item.kind == Kind::Artist || item.browse_id.starts_with("UC") {
+            self.open_artist(ctx, &item.browse_id, &item.title);
+            return;
+        }
+        self.collapse_expanded(ctx);
+        self.open_browse_list(ctx, &item.browse_id, &item.title);
+    }
+
+    fn open_browse_list(&mut self, ctx: &egui::Context, browse_id: &str, title: &str) {
+        self.subpages.push(SubPage::List(ListView {
+            title: title.to_owned(),
             ..ListView::default()
-        });
-        let (api, id) = (self.api.clone(), item.browse_id.clone());
+        }));
+        let (api, id) = (self.api.clone(), browse_id.to_owned());
         self.request(
             ctx,
-            |s| s.pages.last_mut().unwrap(),
+            |s| match s.subpages.last_mut().unwrap() {
+                SubPage::List(v) => v,
+                SubPage::Artist(_) => unreachable!(),
+            },
             move || {
                 let page = api.browse(&id)?;
                 Ok((page.title, page.items))
@@ -883,19 +1224,97 @@ impl App {
         );
     }
 
-    fn load_liked(&mut self, ctx: &egui::Context) {
-        let (api, title) = (
+    fn open_artist(&mut self, ctx: &egui::Context, artist_id: &str, name: &str) {
+        if artist_id.is_empty() {
+            return;
+        }
+        self.collapse_expanded(ctx);
+        self.next_ticket += 1;
+        let ticket = self.next_ticket;
+        self.subpages.push(SubPage::Artist(ArtistView {
+            seed_title: name.to_owned(),
+            page: None,
+            loading: true,
+            error: None,
+            ticket,
+        }));
+        let (api, id, tx, ctx) = (
             self.api.clone(),
-            tr(self.locale, Text::LikedTitle).to_owned(),
+            artist_id.to_owned(),
+            self.tx.clone(),
+            ctx.clone(),
         );
-        self.request(
-            ctx,
-            |s| &mut s.liked,
-            move || {
-                let page = api.liked_songs()?;
-                Ok((title, page.items))
-            },
-        );
+        thread::spawn(move || {
+            let result = api.artist_page(&id);
+            let _ = tx.send(Reply::ArtistPage { ticket, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn library_view(&self, tab: LibraryTab) -> &ListView {
+        match tab {
+            LibraryTab::Liked => &self.lib_liked,
+            LibraryTab::Albums => &self.lib_albums,
+            LibraryTab::Artists => &self.lib_artists,
+            LibraryTab::History => &self.lib_history,
+        }
+    }
+
+    fn load_library_tab(&mut self, ctx: &egui::Context, tab: LibraryTab, force: bool) {
+        if !self.api.signed_in() {
+            return;
+        }
+        let view = self.library_view(tab);
+        if !force && (view.ticket != 0 || view.loading) {
+            return;
+        }
+        let (api, locale) = (self.api.clone(), self.locale);
+        match tab {
+            LibraryTab::Liked => {
+                let title = tr(locale, Text::LikedTitle).to_owned();
+                self.request(
+                    ctx,
+                    |s| &mut s.lib_liked,
+                    move || {
+                        let page = api.liked_songs()?;
+                        Ok((title, page.items))
+                    },
+                );
+            }
+            LibraryTab::Albums => {
+                let title = tr(locale, Text::TabAlbums).to_owned();
+                self.request(
+                    ctx,
+                    |s| &mut s.lib_albums,
+                    move || {
+                        let items = api.library_albums()?;
+                        Ok((title, items))
+                    },
+                );
+            }
+            LibraryTab::Artists => {
+                let title = tr(locale, Text::TabArtists).to_owned();
+                self.request(
+                    ctx,
+                    |s| &mut s.lib_artists,
+                    move || {
+                        let items = api.library_artists()?;
+                        Ok((title, items))
+                    },
+                );
+            }
+            LibraryTab::History => {
+                let title = tr(locale, Text::TabHistory).to_owned();
+                self.request(
+                    ctx,
+                    |s| &mut s.lib_history,
+                    move || {
+                        let items = api.history()?;
+                        Ok((title, items))
+                    },
+                );
+            }
+        }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -967,9 +1386,7 @@ impl App {
         self.cfg.ytdlp_args = self.args_edit.trim().to_owned();
         self.api = Client::with_lang(&self.cfg.cookie, self.locale.hl_code());
         self.update_player_api();
-        self.liked = ListView::default();
-        self.details_cache.clear();
-        self.liked_ids.clear();
+        self.reset_account_views();
         self.save_err = None;
         self.save_msg = match self.cfg.save() {
             Err(e) => {
@@ -1024,8 +1441,10 @@ impl App {
     fn list(&self, which: ListRef) -> &ListView {
         match which {
             ListRef::Search => &self.search,
-            ListRef::Liked => &self.liked,
-            ListRef::Page => self.pages.last().unwrap(),
+            ListRef::Page => match self.subpages.last().unwrap() {
+                SubPage::List(v) => v,
+                SubPage::Artist(_) => unreachable!(),
+            },
         }
     }
 
@@ -1038,6 +1457,7 @@ impl App {
     ) {
         match action {
             RowAction::PlayAll => self.player.play_list(&items, 0, title),
+            RowAction::DownloadAll => self.start_download_all(ctx, &items),
             RowAction::Open(i) => {
                 let item = &items[i];
                 if item.playable() {
@@ -1046,8 +1466,13 @@ impl App {
                     self.open_page(ctx, item);
                 }
             }
+            RowAction::OpenArtist(i) => {
+                let item = &items[i];
+                self.open_artist(ctx, &item.artist_id, &item.artists);
+            }
             RowAction::PlayNext(i) => self.player.play_next(items[i].clone()),
             RowAction::Enqueue(i) => self.player.enqueue(items[i].clone()),
+            RowAction::Download(i) => self.start_download_item(ctx, items[i].clone()),
             RowAction::Remove(_) => {}
         }
     }
@@ -1091,6 +1516,7 @@ impl App {
         for act in actions {
             match act {
                 PlayerBarAction::TogglePause => self.player.toggle_pause(),
+                PlayerBarAction::RetryStream => self.player.retry_current(),
                 PlayerBarAction::Prev => self.player.prev(),
                 PlayerBarAction::Next => self.player.next(),
                 PlayerBarAction::Seek(to) => self.player.seek(to),
@@ -1099,6 +1525,7 @@ impl App {
                 PlayerBarAction::ToggleShuffle => self.player.toggle_shuffle(),
                 PlayerBarAction::CycleRepeat => self.player.cycle_repeat(),
                 PlayerBarAction::ToggleLike => self.toggle_like_current(ctx),
+                PlayerBarAction::OpenArtist(id, name) => self.open_artist(ctx, &id, &name),
                 PlayerBarAction::OpenEq => self.eq_open = !self.eq_open,
                 PlayerBarAction::OpenLyrics => {
                     if self.expanded_player {
@@ -1176,7 +1603,8 @@ impl eframe::App for App {
             .is_some_and(|id| self.download_store.contains(id));
         let current_downloading = current_id
             .as_deref()
-            .is_some_and(|id| self.downloading_ids.contains(id));
+            .is_some_and(|id| self.is_downloading(id));
+        let lyrics_target = self.effective_lyrics_target();
         let player_err = self.player.error().map(|e| tr_player_error(locale, e));
         let screen_rect = ctx.input(|i| i.content_rect());
         let window_wide = screen_rect.width() >= RIGHT_PANEL_AUTO_HIDE_BELOW;
@@ -1207,17 +1635,31 @@ impl eframe::App for App {
         if self.mini_player {
             if self.pending_mini_resize > 0 {
                 self.pending_mini_resize -= 1;
-                if screen_rect.width() > 460.0 || screen_rect.height() > 210.0 {
+                if screen_rect.width() > 740.0 || screen_rect.height() > 260.0 {
+                    let w = self.cfg.mini_size[0].clamp(340.0, 720.0);
+                    let h = self.cfg.mini_size[1].clamp(148.0, 240.0);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                        410.0, 156.0,
-                    )));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
+                }
+            } else if (330.0..=720.0).contains(&screen_rect.width())
+                && (130.0..=250.0).contains(&screen_rect.height())
+            {
+                let cur_sz = [screen_rect.width(), screen_rect.height()];
+                if (cur_sz[0] - self.cfg.mini_size[0]).abs() > 4.0
+                    || (cur_sz[1] - self.cfg.mini_size[1]).abs() > 4.0
+                {
+                    self.cfg.mini_size = cur_sz;
                 }
             }
             let lyrics = current_id
                 .as_deref()
                 .and_then(|id| self.details_cache.get(id))
                 .and_then(|d| d.lyrics.as_ref());
+            let lyrics_extras = current_id.as_deref().and_then(|id| {
+                self.lyrics_extras_cache
+                    .get(&(id.to_owned(), lyrics_target.clone()))
+            });
+            let lyric_offset_ms = self.current_lyric_offset();
             let mini_actions = egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
@@ -1234,9 +1676,13 @@ impl eframe::App for App {
                             loading: self.player.loading(),
                             liked: current_liked,
                             eq_enabled: self.cfg.eq.enabled,
+                            always_on_top: self.cfg.mini_always_on_top,
                             position: self.player.position(),
                             duration: self.player.duration(),
                             lyrics,
+                            lyrics_extras,
+                            show_trans: self.cfg.show_lyrics_translation,
+                            lyric_offset_ms,
                             seek_drag: &mut self.seek_drag,
                             locale,
                         },
@@ -1250,6 +1696,16 @@ impl eframe::App for App {
                     MiniPlayerAction::Next => self.player.next(),
                     MiniPlayerAction::Seek(to) => self.player.seek(to),
                     MiniPlayerAction::ToggleLike => self.toggle_like_current(ctx),
+                    MiniPlayerAction::TogglePin => {
+                        self.cfg.mini_always_on_top = !self.cfg.mini_always_on_top;
+                        let level = if self.cfg.mini_always_on_top {
+                            egui::WindowLevel::AlwaysOnTop
+                        } else {
+                            egui::WindowLevel::Normal
+                        };
+                        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+                        self.save_cfg_quiet();
+                    }
                     MiniPlayerAction::OpenEq => {
                         self.set_mini_player(ctx, false);
                         self.eq_open = true;
@@ -1313,6 +1769,11 @@ impl eframe::App for App {
             let cur = self.player.current().unwrap().clone();
             let details = self.details_cache.get(&cur.video_id);
             let loading_details = self.details_loading.as_deref() == Some(cur.video_id.as_str());
+            let lyrics_extras = self
+                .lyrics_extras_cache
+                .get(&(cur.video_id.clone(), lyrics_target.clone()));
+            let related = self.related_cache.get(&cur.video_id).map(Vec::as_slice);
+            let related_loading = self.related_loading.as_deref() == Some(cur.video_id.as_str());
             let lyric_offset_ms = self.current_lyric_offset();
             let full_action = egui::CentralPanel::default()
                 .frame(
@@ -1339,7 +1800,12 @@ impl eframe::App for App {
                             current_index: self.player.queue().current_index(),
                             artist: details.and_then(|d| d.artist.as_ref()),
                             lyrics: details.and_then(|d| d.lyrics.as_ref()),
+                            lyrics_extras,
+                            show_trans: self.cfg.show_lyrics_translation,
+                            show_roman: self.cfg.show_lyrics_romanization,
                             lyric_offset_ms,
+                            related,
+                            related_loading,
                             details_loading: loading_details,
                             locale,
                         },
@@ -1358,12 +1824,42 @@ impl eframe::App for App {
                     FullNowPlayingAction::AdjustLyricsOffset(ms) => {
                         self.set_current_lyric_offset(ms);
                     }
+                    FullNowPlayingAction::ToggleTranslate => {
+                        self.cfg.show_lyrics_translation = !self.cfg.show_lyrics_translation;
+                        self.save_cfg_quiet();
+                    }
+                    FullNowPlayingAction::ToggleRomanize => {
+                        self.cfg.show_lyrics_romanization = !self.cfg.show_lyrics_romanization;
+                        self.save_cfg_quiet();
+                    }
                     FullNowPlayingAction::JumpQueue(i) => self.player.jump(i),
                     FullNowPlayingAction::RemoveQueue(i) => self.player.remove(i),
                     FullNowPlayingAction::SetAutoplay(on) => self.player.set_autoplay(on),
+                    FullNowPlayingAction::OpenArtist(id, name) => {
+                        self.open_artist(ctx, &id, &name);
+                    }
+                    FullNowPlayingAction::PlayItem(it) => {
+                        if it.playable() {
+                            let title = it.title.clone();
+                            self.player.play_list(&[it], 0, title);
+                        }
+                    }
+                    FullNowPlayingAction::OpenItem(it) => {
+                        if it.playable() {
+                            let title = it.title.clone();
+                            self.player.play_list(&[it], 0, title);
+                        } else if !it.browse_id.is_empty() {
+                            self.open_page(ctx, &it);
+                        }
+                    }
                 }
             }
         } else {
+            let active_dl_count = self
+                .active_downloads
+                .iter()
+                .filter(|d| d.error.is_none())
+                .count();
             let sidebar_action = egui::SidePanel::left("nav")
                 .exact_width(SIDEBAR_WIDTH)
                 .resizable(false)
@@ -1378,9 +1874,10 @@ impl eframe::App for App {
                         ui,
                         SidebarProps {
                             active: self.nav,
-                            in_subpage: !self.pages.is_empty(),
+                            in_subpage: !self.subpages.is_empty(),
                             queue_len: self.player.queue().len(),
                             downloads_len: self.downloads.len(),
+                            active_downloads_len: active_dl_count,
                             signed_in: self.api.signed_in(),
                             account: self.account.as_ref(),
                             playlists: &self.playlists,
@@ -1393,14 +1890,16 @@ impl eframe::App for App {
                 match act {
                     SidebarAction::Navigate(nav) => {
                         self.nav = nav;
-                        self.pages.clear();
+                        self.subpages.clear();
                         if nav == Nav::Explore && self.explore.ticket == 0 {
                             self.load_explore(ctx);
+                        } else if nav == Nav::Library {
+                            self.load_library_tab(ctx, self.library_tab, false);
                         }
                     }
                     SidebarAction::OpenPlaylist(idx) => {
                         if let Some(pl) = self.playlists.get(idx).cloned() {
-                            self.pages.clear();
+                            self.subpages.clear();
                             self.open_page(ctx, &pl);
                         }
                     }
@@ -1417,6 +1916,16 @@ impl eframe::App for App {
                 let details = cur_id.as_deref().and_then(|id| self.details_cache.get(id));
                 let loading_details = cur_id.as_deref().is_some()
                     && cur_id.as_deref() == self.details_loading.as_deref();
+                let lyrics_extras = cur_id.as_deref().and_then(|id| {
+                    self.lyrics_extras_cache
+                        .get(&(id.to_owned(), lyrics_target.clone()))
+                });
+                let related = cur_id
+                    .as_deref()
+                    .and_then(|id| self.related_cache.get(id))
+                    .map(Vec::as_slice);
+                let related_loading = cur_id.as_deref().is_some()
+                    && cur_id.as_deref() == self.related_loading.as_deref();
                 let upcoming = self.player.queue().upcoming(3);
                 let lyric_offset_ms = self.current_lyric_offset();
                 let resp = egui::SidePanel::right("now_playing")
@@ -1445,7 +1954,12 @@ impl eframe::App for App {
                                 upcoming: &upcoming,
                                 artist: details.and_then(|d| d.artist.as_ref()),
                                 lyrics: details.and_then(|d| d.lyrics.as_ref()),
+                                lyrics_extras,
+                                show_trans: self.cfg.show_lyrics_translation,
+                                show_roman: self.cfg.show_lyrics_romanization,
                                 lyric_offset_ms,
+                                related,
+                                related_loading,
                                 details_loading: loading_details,
                                 liked: current_liked,
                                 downloaded: current_downloaded,
@@ -1474,11 +1988,44 @@ impl eframe::App for App {
                         RightPanelAction::AdjustLyricsOffset(ms) => {
                             self.set_current_lyric_offset(ms);
                         }
+                        RightPanelAction::ToggleTranslate => {
+                            self.cfg.show_lyrics_translation = !self.cfg.show_lyrics_translation;
+                            self.save_cfg_quiet();
+                        }
+                        RightPanelAction::ToggleRomanize => {
+                            self.cfg.show_lyrics_romanization = !self.cfg.show_lyrics_romanization;
+                            self.save_cfg_quiet();
+                        }
                         RightPanelAction::JumpQueue(i) => self.player.jump(i),
                         RightPanelAction::RemoveQueue(i) => self.player.remove(i),
+                        RightPanelAction::MoveQueueUp(i) if i > 0 => {
+                            self.player.move_item(i, i - 1);
+                        }
+                        RightPanelAction::MoveQueueDown(i) => {
+                            self.player.move_item(i, i + 1);
+                        }
+                        RightPanelAction::MoveQueueUp(_) => {}
+                        RightPanelAction::ClearQueue => self.player.clear(),
                         RightPanelAction::OpenQueuePage => {
                             self.nav = Nav::Queue;
-                            self.pages.clear();
+                            self.subpages.clear();
+                        }
+                        RightPanelAction::OpenArtist(id, name) => {
+                            self.open_artist(ctx, &id, &name);
+                        }
+                        RightPanelAction::PlayItem(it) => {
+                            if it.playable() {
+                                let title = it.title.clone();
+                                self.player.play_list(&[it], 0, title);
+                            }
+                        }
+                        RightPanelAction::OpenItem(it) => {
+                            if it.playable() {
+                                let title = it.title.clone();
+                                self.player.play_list(&[it], 0, title);
+                            } else if !it.browse_id.is_empty() {
+                                self.open_page(ctx, &it);
+                            }
                         }
                         RightPanelAction::SetAutoplay(on) => self.player.set_autoplay(on),
                     }
@@ -1502,7 +2049,7 @@ impl eframe::App for App {
                             panels::top_bar::show(
                                 ui,
                                 TopBarProps {
-                                    can_go_back: !self.pages.is_empty(),
+                                    can_go_back: !self.subpages.is_empty(),
                                     query: &mut self.query,
                                     focus_search: &mut self.focus_search,
                                     signed_in: self.api.signed_in(),
@@ -1515,7 +2062,7 @@ impl eframe::App for App {
                     if let Some(act) = top_action {
                         match act {
                             TopBarAction::Back => {
-                                self.pages.pop();
+                                self.subpages.pop();
                             }
                             TopBarAction::Refresh => self.refresh_active_page(ctx),
                             TopBarAction::SubmitSearch => self.run_search(ctx),
@@ -1525,7 +2072,7 @@ impl eframe::App for App {
                             }
                             TopBarAction::OpenSettings => {
                                 self.nav = Nav::Settings;
-                                self.pages.clear();
+                                self.subpages.clear();
                             }
                         }
                     }
@@ -1560,24 +2107,84 @@ impl eframe::App for App {
                             self.notice = None;
                         }
                     }
-                    if !self.pages.is_empty() {
-                        let page = self.pages.last().unwrap();
-                        let err_txt = page.error.as_ref().map(|e| tr_api_error(locale, e));
-                        let action = list_page(
-                            ui,
-                            ListProps {
-                                title: &page.title,
-                                items: &page.items,
-                                loading: page.loading,
-                                error: err_txt.as_deref(),
-                                current_video_id: self
-                                    .player
-                                    .current()
-                                    .map(|c| c.video_id.as_str()),
-                                locale,
-                            },
-                        );
-                        self.apply_list_action(ctx, ListRef::Page, action);
+                    if let Some(sub) = self.subpages.last() {
+                        match sub {
+                            SubPage::List(page) => {
+                                let err_txt = page.error.as_ref().map(|e| tr_api_error(locale, e));
+                                let action = list_page(
+                                    ui,
+                                    ListProps {
+                                        title: &page.title,
+                                        items: &page.items,
+                                        loading: page.loading,
+                                        error: err_txt.as_deref(),
+                                        current_video_id: self
+                                            .player
+                                            .current()
+                                            .map(|c| c.video_id.as_str()),
+                                        locale,
+                                    },
+                                );
+                                self.apply_list_action(ctx, ListRef::Page, action);
+                            }
+                            SubPage::Artist(art) => {
+                                let err_txt = art.error.as_ref().map(|e| tr_api_error(locale, e));
+                                let act = pages::artist::show(
+                                    ui,
+                                    ArtistPageProps {
+                                        page: art.page.as_ref(),
+                                        seed_title: &art.seed_title,
+                                        loading: art.loading,
+                                        error: err_txt.as_deref(),
+                                        current_video_id: self
+                                            .player
+                                            .current()
+                                            .map(|c| c.video_id.as_str()),
+                                        locale,
+                                    },
+                                );
+                                if let Some(act) = act {
+                                    let (top_songs, page_title) = art
+                                        .page
+                                        .as_ref()
+                                        .map(|p| (p.top_songs.clone(), p.name.clone()))
+                                        .unwrap_or_default();
+                                    match act {
+                                        ArtistPageAction::PlayTop(idx) => {
+                                            if !top_songs.is_empty() {
+                                                self.player.play_list(&top_songs, idx, page_title);
+                                            }
+                                        }
+                                        ArtistPageAction::ShuffleTop => {
+                                            if !top_songs.is_empty() {
+                                                self.player.set_shuffle(true);
+                                                self.player.play_list(&top_songs, 0, page_title);
+                                            }
+                                        }
+                                        ArtistPageAction::StartRadio => {
+                                            if let Some(first) = top_songs.first().cloned() {
+                                                self.player.set_autoplay(true);
+                                                self.player.play_list(&[first], 0, page_title);
+                                            }
+                                        }
+                                        ArtistPageAction::ShowAllTop(browse_id) => {
+                                            self.open_browse_list(ctx, &browse_id, &page_title);
+                                        }
+                                        ArtistPageAction::TopRow(ra) => {
+                                            self.apply_items_action(ctx, top_songs, page_title, ra);
+                                        }
+                                        ArtistPageAction::OpenItem(it) => {
+                                            if it.playable() {
+                                                let t = it.title.clone();
+                                                self.player.play_list(&[it], 0, t);
+                                            } else if !it.browse_id.is_empty() {
+                                                self.open_page(ctx, &it);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         return;
                     }
 
@@ -1645,36 +2252,80 @@ impl eframe::App for App {
                             }
                             self.apply_list_action(ctx, ListRef::Search, out.action);
                         }
-                        Nav::Liked => {
-                            if self.liked.ticket == 0 {
-                                self.load_liked(ctx);
-                            }
-                            let err_txt =
-                                self.liked.error.as_ref().map(|e| tr_api_error(locale, e));
-                            let title = if self.liked.title.is_empty() {
-                                tr(locale, Text::LikedTitle)
-                            } else {
-                                &self.liked.title
+                        Nav::Library => {
+                            self.load_library_tab(ctx, self.library_tab, false);
+                            let signed_in = self.api.signed_in();
+                            let cur_vid = self.player.current().map(|c| c.video_id.clone());
+                            let view = match self.library_tab {
+                                LibraryTab::Liked => &self.lib_liked,
+                                LibraryTab::Albums => &self.lib_albums,
+                                LibraryTab::Artists => &self.lib_artists,
+                                LibraryTab::History => &self.lib_history,
                             };
-                            let action = list_page(
+                            let err_txt = view.error.as_ref().map(|e| tr_api_error(locale, e));
+                            let lib_title = view.title.clone();
+                            let action = pages::library::show(
                                 ui,
-                                ListProps {
-                                    title,
-                                    items: &self.liked.items,
-                                    loading: self.liked.loading,
+                                LibraryProps {
+                                    active_tab: self.library_tab,
+                                    signed_in,
+                                    items: &view.items,
+                                    loading: view.loading,
                                     error: err_txt.as_deref(),
-                                    current_video_id: self
-                                        .player
-                                        .current()
-                                        .map(|c| c.video_id.as_str()),
+                                    filter_query: &mut self.library_filter,
+                                    current_video_id: cur_vid.as_deref(),
                                     locale,
                                 },
                             );
-                            self.apply_list_action(ctx, ListRef::Liked, action);
+                            if let Some(act) = action {
+                                match act {
+                                    LibraryAction::SelectTab(tab) => {
+                                        self.library_tab = tab;
+                                        self.load_library_tab(ctx, tab, false);
+                                    }
+                                    LibraryAction::OpenSignIn => {
+                                        self.sign_in_open = true;
+                                        self.sign_in_err = None;
+                                    }
+                                    LibraryAction::PlayAll(items) => {
+                                        self.player.play_list(&items, 0, lib_title);
+                                    }
+                                    LibraryAction::DownloadAll(items) => {
+                                        self.start_download_all(ctx, &items);
+                                    }
+                                    LibraryAction::OpenItem(it) => {
+                                        if it.playable() {
+                                            let t = it.title.clone();
+                                            self.player.play_list(&[it], 0, t);
+                                        } else if !it.browse_id.is_empty() {
+                                            self.open_page(ctx, &it);
+                                        }
+                                    }
+                                    LibraryAction::OpenArtist(it) => {
+                                        self.open_artist(ctx, &it.artist_id, &it.artists);
+                                    }
+                                    LibraryAction::PlayNext(it) => self.player.play_next(it),
+                                    LibraryAction::Enqueue(it) => self.player.enqueue(it),
+                                    LibraryAction::Download(it) => {
+                                        self.start_download_item(ctx, it)
+                                    }
+                                }
+                            }
                         }
                         Nav::Downloads => {
+                            let active_views: Vec<ActiveDownloadView<'_>> = self
+                                .active_downloads
+                                .iter()
+                                .map(|d| ActiveDownloadView {
+                                    item: &d.item,
+                                    downloaded_bytes: d.downloaded_bytes,
+                                    total_bytes: d.total_bytes,
+                                    error: d.error.as_deref(),
+                                })
+                                .collect();
                             let action = pages::downloads::show(
                                 ui,
+                                &active_views,
                                 &self.downloads,
                                 self.player.current().map(|c| c.video_id.as_str()),
                                 locale,
@@ -1703,21 +2354,37 @@ impl eframe::App for App {
                                         }
                                     }
                                     DownloadsAction::Remove(id) => self.remove_download(&id),
+                                    DownloadsAction::CancelActive(id) => self.cancel_download(&id),
+                                    DownloadsAction::RetryActive(id) => {
+                                        self.retry_download(ctx, &id);
+                                    }
                                 }
                             }
                         }
                         Nav::Queue => {
                             let action = pages::queue::show(
                                 ui,
-                                self.player.queue().items(),
-                                self.player.queue().current_index(),
-                                self.player.autoplay(),
-                                locale,
+                                QueueProps {
+                                    context_title: self.player.context_title(),
+                                    items: self.player.queue().items(),
+                                    current_index: self.player.queue().current_index(),
+                                    playing: self.player.playing(),
+                                    autoplay: self.player.autoplay(),
+                                    selecting: &mut self.queue_selecting,
+                                    selected: &mut self.queue_selected,
+                                    locale,
+                                },
                             );
                             match action {
                                 Some(QueueAction::Clear) => self.player.clear(),
                                 Some(QueueAction::Jump(i)) => self.player.jump(i),
                                 Some(QueueAction::Remove(i)) => self.player.remove(i),
+                                Some(QueueAction::RemoveBatch(mut rows)) => {
+                                    rows.sort_unstable_by(|a, b| b.cmp(a));
+                                    for idx in rows {
+                                        self.player.remove(idx);
+                                    }
+                                }
                                 Some(QueueAction::MoveUp(i)) if i > 0 => {
                                     self.player.move_item(i, i - 1);
                                 }
@@ -1749,6 +2416,11 @@ impl eframe::App for App {
                                     quality: &mut self.cfg.audio_quality,
                                     normalize_volume: &mut self.cfg.normalize_volume,
                                     playback_speed: &mut self.cfg.playback_speed,
+                                    show_lyrics_translation: &mut self.cfg.show_lyrics_translation,
+                                    show_lyrics_romanization: &mut self
+                                        .cfg
+                                        .show_lyrics_romanization,
+                                    lyrics_target_lang: &mut self.cfg.lyrics_target_lang,
                                     sleep_remaining_mins,
                                     sleep_end_of_track,
                                     eq_enabled: self.cfg.eq.enabled,
@@ -1781,6 +2453,9 @@ impl eframe::App for App {
                                 }
                                 Some(SettingsAction::SpeedChanged) => {
                                     self.player.set_speed(self.cfg.playback_speed);
+                                    self.save_cfg_quiet();
+                                }
+                                Some(SettingsAction::LyricsPrefsChanged) => {
                                     self.save_cfg_quiet();
                                 }
                                 Some(SettingsAction::SetSleepTimer(mode)) => {

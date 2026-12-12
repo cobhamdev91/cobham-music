@@ -125,6 +125,20 @@ impl LyricsData {
             .map(|l| (l.trim().to_owned(), false))
             .collect()
     }
+
+    /// Returns index-aligned lines for translation/romanization (synced lines or non-empty plain lines).
+    pub fn line_texts(&self) -> Vec<String> {
+        if self.is_synced() {
+            self.lines.iter().map(|l| l.text.clone()).collect()
+        } else {
+            self.plain
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect()
+        }
+    }
 }
 
 /// Directory storing cached lyrics JSON files keyed by validated `video_id`.

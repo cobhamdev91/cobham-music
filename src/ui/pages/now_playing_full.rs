@@ -5,13 +5,14 @@ use std::time::Duration;
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, Ui, vec2};
 use egui_phosphor::{fill, regular};
 
-use crate::api::{ArtistInfo, Item};
+use crate::api::{ArtistInfo, Item, Shelf, ShelfStyle};
 use crate::i18n::{Locale, Text, tr};
 use crate::lyrics::LyricsData;
+use crate::translate::LyricsExtras;
 use crate::ui::theme::{ACCENT, ACTIVE, DIM, HOVER, TEXT, bold_text, semibold_text};
 use crate::ui::widgets::{
-    artist_banner_overlay, cover_with_shadow, equalizer_bars, icon_button, synced_lyrics_view,
-    thumb,
+    artist_banner_overlay, cover_with_shadow, equalizer_bars, icon_button, media_card, pill_button,
+    synced_lyrics_view, thumb,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -20,6 +21,7 @@ pub enum FullTab {
     Lyrics,
     UpNext,
     Artist,
+    Related,
 }
 
 pub struct FullNowPlayingProps<'a> {
@@ -38,7 +40,12 @@ pub struct FullNowPlayingProps<'a> {
     pub current_index: Option<usize>,
     pub artist: Option<&'a ArtistInfo>,
     pub lyrics: Option<&'a LyricsData>,
+    pub lyrics_extras: Option<&'a LyricsExtras>,
+    pub show_trans: bool,
+    pub show_roman: bool,
     pub lyric_offset_ms: i32,
+    pub related: Option<&'a [Shelf]>,
+    pub related_loading: bool,
     pub details_loading: bool,
     pub locale: Locale,
 }
@@ -50,9 +57,14 @@ pub enum FullNowPlayingAction {
     ToggleDownload,
     Seek(Duration),
     AdjustLyricsOffset(i32),
+    ToggleTranslate,
+    ToggleRomanize,
     JumpQueue(usize),
     RemoveQueue(usize),
     SetAutoplay(bool),
+    OpenArtist(String, String),
+    PlayItem(Item),
+    OpenItem(Item),
 }
 
 pub fn show(ui: &mut Ui, props: FullNowPlayingProps<'_>) -> Option<FullNowPlayingAction> {
@@ -157,14 +169,31 @@ pub fn show(ui: &mut Ui, props: FullNowPlayingProps<'_>) -> Option<FullNowPlayin
                             sub.push_str(" • ");
                             sub.push_str(&props.current.album);
                         }
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(sub)
-                                    .size(14.5)
-                                    .color(Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0xb8)),
-                            )
-                            .truncate(),
-                        );
+                        let artist_resp =
+                            ui.add(
+                                egui::Label::new(RichText::new(sub).size(14.5).color(
+                                    Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0xb8),
+                                ))
+                                .truncate()
+                                .sense(
+                                    if props.current.artist_id.is_empty() {
+                                        Sense::hover()
+                                    } else {
+                                        Sense::click()
+                                    },
+                                ),
+                            );
+                        if !props.current.artist_id.is_empty() {
+                            if artist_resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if artist_resp.clicked() {
+                                action = Some(FullNowPlayingAction::OpenArtist(
+                                    props.current.artist_id.clone(),
+                                    props.current.artists.clone(),
+                                ));
+                            }
+                        }
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -219,12 +248,13 @@ pub fn show(ui: &mut Ui, props: FullNowPlayingProps<'_>) -> Option<FullNowPlayin
             .max_rect(right_rect)
             .layout(Layout::top_down(Align::Min)),
         |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 for (tab, label) in [
                     (FullTab::Lyrics, tr(locale, Text::PanelLyrics)),
                     (FullTab::UpNext, tr(locale, Text::PanelUpNext)),
                     (FullTab::Artist, tr(locale, Text::AboutArtist)),
+                    (FullTab::Related, tr(locale, Text::RelatedTitle)),
                 ] {
                     let sel = *props.tab == tab;
                     let bg = if sel {
@@ -244,6 +274,23 @@ pub fn show(ui: &mut Ui, props: FullNowPlayingProps<'_>) -> Option<FullNowPlayin
                         .min_size(vec2(0.0, 32.0));
                     if ui.add(btn).clicked() {
                         *props.tab = tab;
+                    }
+                }
+                if *props.tab == FullTab::Lyrics && props.lyrics.is_some() {
+                    if pill_button(
+                        ui,
+                        tr(locale, Text::TranslateLyrics),
+                        None,
+                        props.show_trans,
+                    )
+                    .clicked()
+                    {
+                        action = Some(FullNowPlayingAction::ToggleTranslate);
+                    }
+                    if pill_button(ui, tr(locale, Text::RomanizeLyrics), None, props.show_roman)
+                        .clicked()
+                    {
+                        action = Some(FullNowPlayingAction::ToggleRomanize);
                     }
                 }
                 if *props.tab == FullTab::Lyrics && props.lyrics.is_some_and(LyricsData::is_synced)
@@ -292,6 +339,9 @@ pub fn show(ui: &mut Ui, props: FullNowPlayingProps<'_>) -> Option<FullNowPlayin
                             ui,
                             "full_lyrics",
                             lyr,
+                            props.lyrics_extras,
+                            props.show_trans,
+                            props.show_roman,
                             props.position,
                             props.lyric_offset_ms,
                             true,
@@ -353,6 +403,22 @@ pub fn show(ui: &mut Ui, props: FullNowPlayingProps<'_>) -> Option<FullNowPlayin
                             if let Some(art) = props.artist {
                                 let bw = ui.available_width().clamp(240.0, 560.0);
                                 artist_banner_overlay(ui, art, bw, locale);
+                                if !art.artist_id.is_empty() {
+                                    ui.add_space(12.0);
+                                    if pill_button(
+                                        ui,
+                                        tr(locale, Text::OpenArtistPage),
+                                        Some(regular::USER),
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(FullNowPlayingAction::OpenArtist(
+                                            art.artist_id.clone(),
+                                            art.name.clone(),
+                                        ));
+                                    }
+                                }
                                 if !art.description.is_empty() {
                                     ui.add_space(14.0);
                                     ui.add(
@@ -376,6 +442,76 @@ pub fn show(ui: &mut Ui, props: FullNowPlayingProps<'_>) -> Option<FullNowPlayin
                                 );
                             }
                         });
+                }
+                FullTab::Related => {
+                    if props.related_loading && props.related.is_none() {
+                        ui.centered_and_justified(|ui| ui.add(egui::Spinner::new().size(28.0)));
+                    } else if let Some(shelves) = props.related.filter(|s| !s.is_empty()) {
+                        let time_secs = ui.ctx().input(|i| i.time);
+                        egui::ScrollArea::vertical()
+                            .id_salt("full_related")
+                            .auto_shrink(false)
+                            .show(ui, |ui| {
+                                for (s_idx, sh) in shelves.iter().enumerate() {
+                                    if sh.items.is_empty() {
+                                        continue;
+                                    }
+                                    if !sh.title.is_empty() {
+                                        ui.label(bold_text(&sh.title, 18.0, Color32::WHITE));
+                                        ui.add_space(8.0);
+                                    }
+                                    match sh.style {
+                                        ShelfStyle::Songs => {
+                                            for it in &sh.items {
+                                                let active = it.video_id == props.current.video_id;
+                                                if matches!(
+                                                    queue_row(
+                                                        ui,
+                                                        it,
+                                                        active,
+                                                        props.playing,
+                                                        time_secs,
+                                                        locale
+                                                    ),
+                                                    Some(true)
+                                                ) {
+                                                    action = Some(FullNowPlayingAction::PlayItem(
+                                                        it.clone(),
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                        ShelfStyle::Cards => {
+                                            egui::ScrollArea::horizontal()
+                                                .id_salt(("full_rel_cards", s_idx))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = 14.0;
+                                                        for it in &sh.items {
+                                                            let active = it.playable()
+                                                                && it.video_id
+                                                                    == props.current.video_id;
+                                                            if media_card(ui, it, active).clicked()
+                                                            {
+                                                                action = Some(
+                                                                    FullNowPlayingAction::OpenItem(
+                                                                        it.clone(),
+                                                                    ),
+                                                                );
+                                                            }
+                                                        }
+                                                    });
+                                                });
+                                        }
+                                    }
+                                    ui.add_space(16.0);
+                                }
+                            });
+                    } else {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(RichText::new(tr(locale, Text::NoRelated)).color(DIM));
+                        });
+                    }
                 }
             }
         },

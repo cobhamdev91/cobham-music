@@ -12,17 +12,21 @@ use super::theme::{
     ACCENT, ACTIVE, CARD, CARD_RADIUS, DIM, ERROR, HOVER, MUTED, ROW_RADIUS, SURFACE, TEXT,
     bold_text, hairline_stroke, icon_fill_family, semibold_family, semibold_text,
 };
-use crate::api::{ArtistInfo, Item, Kind, sized_thumbnail};
+use crate::api::{ArtistInfo, Item, Kind, sized_thumbnail, ytimg_max};
 use crate::i18n::{Locale, Text, tr};
 use crate::lyrics::LyricsData;
+use crate::translate::LyricsExtras;
 
 /// User interaction emitted by a list view or row.
 pub enum RowAction {
     PlayAll,
+    DownloadAll,
     /// Row clicked: play a song or open an album/artist/playlist.
     Open(usize),
+    OpenArtist(usize),
     PlayNext(usize),
     Enqueue(usize),
+    Download(usize),
     #[allow(dead_code)]
     Remove(usize),
 }
@@ -322,6 +326,87 @@ pub fn equalizer_bars(
     }
 }
 
+/// Buckets physical pixel size so HiDPI artwork stays sharp without fragmenting the image cache.
+fn fetch_px(logical_size: f32, ppp: f32) -> u32 {
+    let px = (logical_size * ppp.max(1.0)).ceil() as u32;
+    for bucket in [180, 360, 544, 800, 1088] {
+        if px <= bucket {
+            return bucket;
+        }
+    }
+    1200
+}
+
+/// UV rect cropping a centered square from 16:9 or letterboxed 4:3 thumbnails.
+fn square_uv(w: f32, h: f32) -> Rect {
+    let ratio = if h > 0.0 { w / h } else { 1.0 };
+    if ratio > 1.6 {
+        let uw = 1.0 / ratio;
+        Rect::from_min_max(pos2(0.5 - uw * 0.5, 0.0), pos2(0.5 + uw * 0.5, 1.0))
+    } else if ratio > 1.2 {
+        // 16:9 video frame inside a 4:3 thumbnail: active content is the middle 75% vertically.
+        let uw = 0.75 / ratio;
+        Rect::from_min_max(pos2(0.5 - uw * 0.5, 0.125), pos2(0.5 + uw * 0.5, 0.875))
+    } else if ratio < 0.85 {
+        let uh = ratio;
+        Rect::from_min_max(pos2(0.0, 0.5 - uh * 0.5), pos2(1.0, 0.5 + uh * 0.5))
+    } else {
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+    }
+}
+
+/// UV rect for aspect-fill cover fitting into `target_aspect` (width / height).
+pub fn fill_uv(img_w: f32, img_h: f32, target_aspect: f32) -> Rect {
+    let img_aspect = if img_h > 0.0 {
+        img_w / img_h
+    } else {
+        target_aspect
+    };
+    if (img_aspect - target_aspect).abs() < 0.02 {
+        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    }
+    if img_aspect > target_aspect {
+        let uw = (target_aspect / img_aspect).clamp(0.05, 1.0);
+        Rect::from_min_max(pos2(0.5 - uw * 0.5, 0.0), pos2(0.5 + uw * 0.5, 1.0))
+    } else {
+        let uh = (img_aspect / target_aspect).clamp(0.05, 1.0);
+        // Bias slightly toward upper-center for artist portrait banners.
+        let top = ((1.0 - uh) * 0.35).clamp(0.0, 1.0 - uh);
+        Rect::from_min_max(pos2(0.0, top), pos2(1.0, top + uh))
+    }
+}
+
+/// Paints a crisp square-cropped remote cover into `rect` with HiDPI pixel sizing.
+fn paint_square_artwork(ui: &Ui, rect: Rect, url: &str, radius: u8) {
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(radius), SURFACE);
+    if url.is_empty() {
+        return;
+    }
+    let req_px = fetch_px(rect.width().max(rect.height()), ui.ctx().pixels_per_point());
+    let sized = sized_thumbnail(url, req_px, req_px);
+    if let Ok(egui::load::TexturePoll::Ready { texture }) =
+        egui::Image::new(&sized).load_for_size(ui.ctx(), rect.size())
+    {
+        let uv = square_uv(texture.size.x, texture.size.y);
+        egui::Image::from_texture(texture)
+            .uv(uv)
+            .corner_radius(CornerRadius::same(radius))
+            .paint_at(ui, rect);
+    }
+    if req_px >= 544
+        && let Some(max_url) = ytimg_max(url)
+        && let Ok(egui::load::TexturePoll::Ready { texture }) =
+            egui::Image::new(&max_url).load_for_size(ui.ctx(), rect.size())
+    {
+        let uv = square_uv(texture.size.x, texture.size.y);
+        egui::Image::from_texture(texture)
+            .uv(uv)
+            .corner_radius(CornerRadius::same(radius))
+            .paint_at(ui, rect);
+    }
+}
+
 /// Large square album artwork with a soft multi-layer drop shadow.
 pub fn cover_with_shadow(ui: &mut Ui, url: &str, size: f32, radius: u8) -> Rect {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
@@ -334,20 +419,7 @@ pub fn cover_with_shadow(ui: &mut Ui, url: &str, size: f32, radius: u8) -> Rect 
             Color32::from_black_alpha(alpha),
         );
     }
-    if url.is_empty() {
-        p.rect_filled(rect, CornerRadius::same(radius), SURFACE);
-        return rect;
-    }
-    let sized = sized_thumbnail(url, 544, 544);
-    ui.put(
-        rect,
-        egui::Image::new(sized)
-            .fit_to_exact_size(vec2(size, size))
-            .maintain_aspect_ratio(false)
-            .corner_radius(CornerRadius::same(radius))
-            .show_loading_spinner(false)
-            .bg_fill(SURFACE),
-    );
+    paint_square_artwork(ui, rect, url, radius);
     rect
 }
 
@@ -355,20 +427,22 @@ pub fn cover_with_shadow(ui: &mut Ui, url: &str, size: f32, radius: u8) -> Rect 
 pub fn artist_banner_overlay(ui: &mut Ui, art: &ArtistInfo, width: f32, locale: Locale) {
     let height = (width / 2.2).clamp(115.0, 220.0).round();
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    if art.banner.is_empty() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(10), SURFACE);
-    } else {
-        let sized = sized_thumbnail(&art.banner, 720, 320);
-        ui.put(
-            rect,
-            egui::Image::new(sized)
-                .fit_to_exact_size(vec2(width, height))
-                .maintain_aspect_ratio(false)
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(10), SURFACE);
+    if !art.banner.is_empty() {
+        let ppp = ui.ctx().pixels_per_point().max(1.0);
+        let req_w = (width * ppp).round().clamp(720.0, 1440.0) as u32;
+        let req_h = (height * ppp).round().clamp(320.0, 640.0) as u32;
+        let sized = sized_thumbnail(&art.banner, req_w, req_h);
+        if let Ok(egui::load::TexturePoll::Ready { texture }) =
+            egui::Image::new(&sized).load_for_size(ui.ctx(), rect.size())
+        {
+            let uv = fill_uv(texture.size.x, texture.size.y, width / height.max(1.0));
+            egui::Image::from_texture(texture)
+                .uv(uv)
                 .corner_radius(CornerRadius::same(10))
-                .show_loading_spinner(false)
-                .bg_fill(SURFACE),
-        );
+                .paint_at(ui, rect);
+        }
     }
 
     // Bottom gradient scrim so white text stays crisp over any photo.
@@ -435,11 +509,16 @@ pub fn artist_banner_overlay(ui: &mut Ui, art: &ArtistInfo, width: f32, locale: 
 }
 
 /// Interactive synced/plain lyrics scroller shared by the right panel and fullscreen player.
+/// Renders optional romanization pills and translated lines beneath each lyric line.
 /// Clicking a synced line returns its timestamp so the caller can seek to it.
+#[allow(clippy::too_many_arguments)]
 pub fn synced_lyrics_view(
     ui: &mut Ui,
     id_salt: &str,
     lyrics: &LyricsData,
+    extras: Option<&LyricsExtras>,
+    show_trans: bool,
+    show_roman: bool,
     pos: Duration,
     offset_ms: i32,
     large: bool,
@@ -460,8 +539,10 @@ pub fn synced_lyrics_view(
                 ui.add_space(28.0);
             }
             if lyrics.is_synced() {
-                let base_size = if large { 23.0 } else { 15.0 };
-                let active_size = if large { 26.5 } else { 16.5 };
+                let base_size = if large { 22.0 } else { 15.0 };
+                let active_size = if large { 25.5 } else { 16.5 };
+                let trans_size = if large { 15.5 } else { 12.5 };
+                let roman_size = if large { 13.0 } else { 11.0 };
                 let line_gap = if large { 18.0 } else { 10.0 };
                 let progress = active
                     .map(|idx| lyrics.active_line_progress_with_offset(idx, pos, offset_ms))
@@ -494,10 +575,10 @@ pub fn synced_lyrics_view(
                     if resp.clicked() {
                         seek_to = Some(line.time);
                     }
+
                     if is_active {
-                        // Subtle progress bar directly under the active singing line.
                         let bar_w = resp.rect.width().min(180.0) * progress.max(0.06);
-                        let y = resp.rect.max.y + 4.0;
+                        let y = resp.rect.max.y + 3.0;
                         ui.painter().rect_filled(
                             Rect::from_min_max(
                                 pos2(resp.rect.min.x, y),
@@ -510,20 +591,121 @@ pub fn synced_lyrics_view(
                             resp.scroll_to_me(Some(Align::Center));
                         }
                     }
+
+                    let roman_txt = show_roman
+                        .then(|| {
+                            extras
+                                .and_then(|e| e.roman.get(i))
+                                .and_then(|o| o.as_deref())
+                        })
+                        .flatten();
+                    if let Some(r) = roman_txt {
+                        ui.add_space(if is_active { 6.0 } else { 3.0 });
+                        let pill_bg = Color32::from_rgba_unmultiplied(
+                            0xff,
+                            0xff,
+                            0xff,
+                            if is_active { 0x1a } else { 0x0e },
+                        );
+                        let pill_fg = Color32::from_rgba_unmultiplied(
+                            0xff,
+                            0xff,
+                            0xff,
+                            if is_active { 0xd0 } else { 0x88 },
+                        );
+                        egui::Frame::new()
+                            .fill(pill_bg)
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(egui::Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(semibold_text(r, roman_size, pill_fg))
+                                        .wrap()
+                                        .selectable(false),
+                                );
+                            });
+                    }
+
+                    let trans_txt = show_trans
+                        .then(|| {
+                            extras
+                                .and_then(|e| e.trans.get(i))
+                                .and_then(|o| o.as_deref())
+                        })
+                        .flatten();
+                    if let Some(t) = trans_txt {
+                        ui.add_space(if is_active && roman_txt.is_none() {
+                            6.0
+                        } else {
+                            3.0
+                        });
+                        let t_col = Color32::from_rgba_unmultiplied(
+                            0xff,
+                            0xff,
+                            0xff,
+                            if is_active { 0xc8 } else { 0x7a },
+                        );
+                        ui.add(
+                            egui::Label::new(RichText::new(t).size(trans_size).color(t_col))
+                                .wrap()
+                                .selectable(false),
+                        );
+                    }
                     ui.add_space(line_gap);
                 }
             } else {
                 let sz = if large { 20.0 } else { 15.0 };
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(&lyrics.plain)
-                            .family(semibold_family())
-                            .size(sz)
-                            .color(Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0xd8)),
-                    )
-                    .wrap()
-                    .selectable(true),
-                );
+                let trans_sz = if large { 15.0 } else { 12.5 };
+                let roman_sz = if large { 12.5 } else { 11.0 };
+                let plain_lines: Vec<&str> = lyrics
+                    .plain
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                for (i, line) in plain_lines.iter().enumerate() {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(*line)
+                                .family(semibold_family())
+                                .size(sz)
+                                .color(Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0xdc)),
+                        )
+                        .wrap()
+                        .selectable(true),
+                    );
+                    if show_roman
+                        && let Some(r) = extras
+                            .and_then(|e| e.roman.get(i))
+                            .and_then(|o| o.as_deref())
+                    {
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(semibold_text(
+                                r,
+                                roman_sz,
+                                Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x90),
+                            ))
+                            .wrap(),
+                        );
+                    }
+                    if show_trans
+                        && let Some(t) = extras
+                            .and_then(|e| e.trans.get(i))
+                            .and_then(|o| o.as_deref())
+                    {
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(t)
+                                    .size(trans_sz)
+                                    .color(Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0xa8)),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    ui.add_space(if large { 10.0 } else { 6.0 });
+                }
             }
             if !lyrics.source.is_empty() {
                 ui.add_space(18.0);
@@ -597,23 +779,9 @@ pub fn thumb(ui: &mut Ui, url: &str, size: f32, round: bool) -> Rect {
     } else {
         5
     };
-    if url.is_empty() {
-        let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(radius), SURFACE);
-        return rect;
-    }
-    let req_px = if size >= 120.0 { 544 } else { 180 };
-    let sized = sized_thumbnail(url, req_px, req_px);
-    ui.add(
-        egui::Image::new(sized)
-            .fit_to_exact_size(vec2(size, size))
-            .maintain_aspect_ratio(false)
-            .corner_radius(CornerRadius::same(radius))
-            .show_loading_spinner(false)
-            .bg_fill(SURFACE),
-    )
-    .rect
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    paint_square_artwork(ui, rect, url, radius);
+    rect
 }
 
 /// Shared list header + loading/error/empty states + virtualized item list.
@@ -623,11 +791,23 @@ pub fn list_page(ui: &mut Ui, props: ListProps<'_>) -> Option<RowAction> {
     ui.horizontal(|ui| {
         ui.add(egui::Label::new(bold_text(props.title, 22.0, TEXT)).truncate());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if playable
-                && pill_button(ui, tr(props.locale, Text::PlayAll), Some(fill::PLAY), true)
+            if playable {
+                if pill_button(ui, tr(props.locale, Text::PlayAll), Some(fill::PLAY), true)
                     .clicked()
-            {
-                action = Some(RowAction::PlayAll);
+                {
+                    action = Some(RowAction::PlayAll);
+                }
+                ui.add_space(6.0);
+                if pill_button(
+                    ui,
+                    tr(props.locale, Text::DownloadAllBtn),
+                    Some(regular::DOWNLOAD_SIMPLE),
+                    false,
+                )
+                .clicked()
+                {
+                    action = Some(RowAction::DownloadAll);
+                }
             }
         });
     });
@@ -871,6 +1051,18 @@ pub fn item_row(
                     if hovered {
                         if icon_button(
                             ui,
+                            regular::DOWNLOAD_SIMPLE,
+                            tr(locale, Text::DownloadTip),
+                            16.0,
+                            DIM,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            action = Some(RowAction::Download(index));
+                        }
+                        if icon_button(
+                            ui,
                             regular::PLUS,
                             tr(locale, Text::EnqueueTip),
                             16.0,
@@ -893,8 +1085,21 @@ pub fn item_row(
                         {
                             action = Some(RowAction::PlayNext(index));
                         }
+                        if !it.artist_id.is_empty()
+                            && icon_button(
+                                ui,
+                                regular::USER,
+                                tr(locale, Text::GoToArtistTip),
+                                15.5,
+                                DIM,
+                                false,
+                            )
+                            .clicked()
+                        {
+                            action = Some(RowAction::OpenArtist(index));
+                        }
                     } else {
-                        ui.add_space(68.0);
+                        ui.add_space(102.0);
                     }
                 } else {
                     ui.label(icon_text(regular::CARET_RIGHT, 16.0, MUTED, false));

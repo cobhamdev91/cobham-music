@@ -539,6 +539,13 @@ impl Player {
         }
     }
 
+    /// Retries loading the currently selected queue track (e.g. after a transient stream error).
+    pub fn retry_current(&mut self) {
+        if self.queue.current().is_some() {
+            self.load_current();
+        }
+    }
+
     // ---- loading ------------------------------------------------------------------
 
     fn load_current(&mut self) {

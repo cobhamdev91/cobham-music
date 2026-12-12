@@ -11,6 +11,7 @@ mod ui;
 
 pub use cobham_music::{
     api, decode, downloads, eq, error, i18n, innertube_stream, lyrics, queue, session, stream,
+    translate,
 };
 
 fn main() -> eframe::Result {

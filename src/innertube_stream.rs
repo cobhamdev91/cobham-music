@@ -22,6 +22,40 @@ const VISITOR_URL: &str = "https://www.youtube.com/youtubei/v1/visitor_id?pretty
 const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const VISIONOS_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) \
     AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+const IOS_PRODUCER_USER_AGENT: &str = "com.google.ios.youtubeproducer/0.147.945 \
+    (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+
+#[derive(Clone, Copy)]
+struct InnerTubeClientProfile {
+    name: &'static str,
+    id: &'static str,
+    version: &'static str,
+    ua: &'static str,
+    model: &'static str,
+    os: &'static str,
+    os_version: &'static str,
+}
+
+const VISIONOS_PROFILE: InnerTubeClientProfile = InnerTubeClientProfile {
+    name: "VISIONOS",
+    id: "101",
+    version: "1.02",
+    ua: VISIONOS_USER_AGENT,
+    model: "RealityDevice17,1",
+    os: "visionOS",
+    os_version: "26.5.23O471",
+};
+
+/// Fallback client for Made for Kids tracks refused by `VISIONOS`.
+const IOS_PRODUCER_PROFILE: InnerTubeClientProfile = InnerTubeClientProfile {
+    name: "IOS_PRODUCER",
+    id: "92",
+    version: "0.147.945",
+    ua: IOS_PRODUCER_USER_AGENT,
+    model: "iPhone16,2",
+    os: "iPhone",
+    os_version: "18.3.2.22D82",
+};
 
 static CACHED_VISITOR: Mutex<Option<String>> = Mutex::new(None);
 
@@ -85,7 +119,12 @@ fn fetch_visitor_data(http: &reqwest::blocking::Client, force_refresh: bool) -> 
             }
         }
     });
-    let resp = http.post(VISITOR_URL).json(&body).send().ok()?;
+    let resp = http
+        .post(VISITOR_URL)
+        .timeout(Duration::from_secs(10))
+        .json(&body)
+        .send()
+        .ok()?;
     let json: Value = resp.json().ok()?;
     let vd = json
         .pointer("/responseContext/visitorData")
@@ -125,7 +164,14 @@ pub fn resolve_ios_stream_with_cookie(
     let trimmed_cookie = cookie.trim();
     let has_auth = !trimmed_cookie.is_empty() && sapisid_auth_header(trimmed_cookie).is_some();
     if has_auth {
-        if let Ok(resolved) = resolve_once(http, Some(trimmed_cookie), false, video_id, quality) {
+        if let Ok(resolved) = resolve_once(
+            http,
+            &VISIONOS_PROFILE,
+            Some(trimmed_cookie),
+            false,
+            video_id,
+            quality,
+        ) {
             return Ok(resolved);
         }
         log::info!(
@@ -133,21 +179,36 @@ pub fn resolve_ios_stream_with_cookie(
         );
     }
 
+    let mut last_err = None;
     for attempt in 0..2 {
-        match resolve_once(http, None, attempt > 0, video_id, quality) {
+        match resolve_once(
+            http,
+            &VISIONOS_PROFILE,
+            None,
+            attempt > 0,
+            video_id,
+            quality,
+        ) {
             Ok(resolved) => return Ok(resolved),
-            Err(e) if attempt == 0 => {
-                log::info!("VISIONOS resolve attempt 1 failed ({e}), refreshing visitorData");
-                continue;
+            Err(e) => {
+                log::info!("VISIONOS resolve attempt {} failed: {e}", attempt + 1);
+                last_err = Some(e);
             }
-            Err(e) => return Err(e),
         }
     }
-    Err(StreamError::EmptyStream)
+
+    // Fallback to IOS_PRODUCER (handles Made for Kids or regional VISIONOS refusals).
+    if let Ok(resolved) = resolve_once(http, &IOS_PRODUCER_PROFILE, None, false, video_id, quality)
+    {
+        return Ok(resolved);
+    }
+
+    Err(last_err.unwrap_or(StreamError::EmptyStream))
 }
 
 fn resolve_once(
     http: &reqwest::blocking::Client,
+    profile: &InnerTubeClientProfile,
     cookie: Option<&str>,
     force_refresh_visitor: bool,
     video_id: &str,
@@ -155,12 +216,13 @@ fn resolve_once(
 ) -> Result<ResolvedStream, StreamError> {
     let visitor = fetch_visitor_data(http, force_refresh_visitor).unwrap_or_default();
     let mut client_ctx = json!({
-        "clientName": "VISIONOS",
-        "clientVersion": "1.02",
+        "clientName": profile.name,
+        "clientVersion": profile.version,
         "deviceMake": "Apple",
-        "deviceModel": "RealityDevice17,1",
-        "osName": "visionOS",
-        "osVersion": "26.5.23O471",
+        "deviceModel": profile.model,
+        "userAgent": profile.ua,
+        "osName": profile.os,
+        "osVersion": profile.os_version,
         "hl": "en",
         "gl": "US"
     });
@@ -176,9 +238,10 @@ fn resolve_once(
 
     let mut req = http
         .post(PLAYER_URL)
-        .header("User-Agent", VISIONOS_USER_AGENT)
-        .header("X-YouTube-Client-Name", "101")
-        .header("X-YouTube-Client-Version", "1.02");
+        .timeout(Duration::from_secs(12))
+        .header("User-Agent", profile.ua)
+        .header("X-YouTube-Client-Name", profile.id)
+        .header("X-YouTube-Client-Version", profile.version);
     if !visitor.is_empty() {
         req = req.header("X-Goog-Visitor-Id", &visitor);
     }
@@ -207,11 +270,12 @@ fn resolve_once(
         .json()
         .map_err(|e| StreamError::UnexpectedOutput(e.to_string()))?;
 
-    let mut resolved = select_audio_stream(&json, quality)?;
+    let mut resolved = select_audio_stream_with_ua(&json, quality, profile.ua)?;
     if let Some(master_url) = resolved.hls_url.as_deref()
         && let Ok(master_resp) = http
             .get(master_url)
-            .header("User-Agent", VISIONOS_USER_AGENT)
+            .timeout(Duration::from_secs(10))
+            .header("User-Agent", profile.ua)
             .send()
         && master_resp.status().is_success()
         && let Ok(master_text) = master_resp.text()
@@ -251,6 +315,14 @@ pub fn select_audio_stream(
     root: &Value,
     quality: AudioQuality,
 ) -> Result<ResolvedStream, StreamError> {
+    select_audio_stream_with_ua(root, quality, VISIONOS_USER_AGENT)
+}
+
+fn select_audio_stream_with_ua(
+    root: &Value,
+    quality: AudioQuality,
+    user_agent: &str,
+) -> Result<ResolvedStream, StreamError> {
     let status = root
         .pointer("/playabilityStatus/status")
         .and_then(Value::as_str)
@@ -269,9 +341,21 @@ pub fn select_audio_stream(
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or(0.0);
 
-    let loudness_db = root
+    let track_loudness_db = root
         .pointer("/playerConfig/audioConfig/loudnessDb")
         .and_then(Value::as_f64)
+        .or_else(|| {
+            let ac = root.pointer("/playerConfig/audioConfig")?;
+            let track = ac
+                .get("trackAbsoluteLoudnessLkfs")
+                .or_else(|| ac.get("perceptualLoudnessDb"))
+                .and_then(Value::as_f64)?;
+            let target = ac
+                .get("loudnessTargetLkfs")
+                .and_then(Value::as_f64)
+                .unwrap_or(-14.0);
+            Some(track - target)
+        })
         .map(|v| v as f32)
         .filter(|v| v.is_finite());
 
@@ -282,7 +366,7 @@ pub fn select_audio_stream(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
-    let mut mp4_audio: Vec<ResolvedStream> = root
+    let mut mp4_audio: Vec<(bool, ResolvedStream)> = root
         .pointer("/streamingData/adaptiveFormats")
         .and_then(Value::as_array)
         .into_iter()
@@ -296,6 +380,10 @@ pub fn select_audio_stream(
             if !mime.starts_with("audio/mp4") {
                 return None;
             }
+            let is_default = f
+                .pointer("/audioTrack/audioIsDefault")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             let bitrate = f.get("bitrate").and_then(Value::as_u64).unwrap_or(0);
             let approx_dur = f
                 .get("approxDurationMs")
@@ -308,18 +396,33 @@ pub fn select_audio_stream(
                 .get("contentLength")
                 .and_then(Value::as_str)
                 .and_then(|s| s.parse::<u64>().ok());
-            Some(ResolvedStream {
-                url: url.to_owned(),
-                hls_url: hls_manifest.clone(),
-                mime_type: mime.to_owned(),
-                bitrate,
-                duration_secs: approx_dur,
-                content_length,
-                user_agent: VISIONOS_USER_AGENT.to_owned(),
-                loudness_db,
-            })
+            let fmt_loudness = f
+                .get("loudnessDb")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32)
+                .filter(|v| v.is_finite())
+                .or(track_loudness_db);
+            Some((
+                is_default,
+                ResolvedStream {
+                    url: url.to_owned(),
+                    hls_url: hls_manifest.clone(),
+                    mime_type: mime.to_owned(),
+                    bitrate,
+                    duration_secs: approx_dur,
+                    content_length,
+                    user_agent: user_agent.to_owned(),
+                    loudness_db: fmt_loudness,
+                },
+            ))
         })
         .collect();
+
+    // Prefer default/original audio tracks when dubbed tracks are present.
+    if mp4_audio.iter().any(|(def, _)| *def) {
+        mp4_audio.retain(|(def, _)| *def);
+    }
+    let mut mp4_audio: Vec<ResolvedStream> = mp4_audio.into_iter().map(|(_, s)| s).collect();
 
     if mp4_audio.is_empty() {
         if let Some(hls) = hls_manifest {
@@ -330,8 +433,8 @@ pub fn select_audio_stream(
                 bitrate: 128_000,
                 duration_secs,
                 content_length: None,
-                user_agent: VISIONOS_USER_AGENT.to_owned(),
-                loudness_db,
+                user_agent: user_agent.to_owned(),
+                loudness_db: track_loudness_db,
             });
         }
         return Err(StreamError::EmptyStream);

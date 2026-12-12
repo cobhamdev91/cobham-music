@@ -5,17 +5,18 @@ use std::time::Duration;
 use egui::{Align, Color32, CornerRadius, Layout, RichText, Sense, Stroke, Ui, vec2};
 use egui_phosphor::{fill, regular};
 
-use crate::api::{ArtistInfo, Item};
+use crate::api::{ArtistInfo, Item, Shelf, ShelfStyle};
 use crate::i18n::{Locale, Text, tr};
 use crate::lyrics::LyricsData;
+use crate::translate::LyricsExtras;
 use crate::ui::ambient::AmbientPalette;
 use crate::ui::theme::{
     ACCENT, ACTIVE, CARD, CARD_RADIUS, DIM, HOVER, MUTED, SURFACE, TEXT, bold_text,
     hairline_stroke, semibold_text,
 };
 use crate::ui::widgets::{
-    artist_banner_overlay, card_frame, cover_with_shadow, equalizer_bars, icon_button, pill_button,
-    synced_lyrics_view, thumb,
+    artist_banner_overlay, card_frame, cover_with_shadow, equalizer_bars, icon_button, media_card,
+    pill_button, synced_lyrics_view, thumb,
 };
 
 /// Active tab inside the right panel.
@@ -25,6 +26,7 @@ pub enum RightTab {
     NowPlaying,
     UpNext,
     Lyrics,
+    Related,
 }
 
 pub struct NowPlayingProps<'a> {
@@ -40,7 +42,12 @@ pub struct NowPlayingProps<'a> {
     pub upcoming: &'a [(usize, Item)],
     pub artist: Option<&'a ArtistInfo>,
     pub lyrics: Option<&'a LyricsData>,
+    pub lyrics_extras: Option<&'a LyricsExtras>,
+    pub show_trans: bool,
+    pub show_roman: bool,
     pub lyric_offset_ms: i32,
+    pub related: Option<&'a [Shelf]>,
+    pub related_loading: bool,
     pub details_loading: bool,
     pub liked: bool,
     pub downloaded: bool,
@@ -56,9 +63,17 @@ pub enum RightPanelAction {
     ToggleDownload,
     Seek(Duration),
     AdjustLyricsOffset(i32),
+    ToggleTranslate,
+    ToggleRomanize,
     JumpQueue(usize),
     RemoveQueue(usize),
+    MoveQueueUp(usize),
+    MoveQueueDown(usize),
+    ClearQueue,
     OpenQueuePage,
+    OpenArtist(String, String),
+    PlayItem(Item),
+    OpenItem(Item),
     SetAutoplay(bool),
 }
 
@@ -124,6 +139,7 @@ pub fn show(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<RightPanelAction>
         RightTab::NowPlaying => show_now_playing_tab(ui, props),
         RightTab::UpNext => show_up_next_tab(
             ui,
+            props.context_title,
             props.queue,
             props.current_index,
             props.playing,
@@ -133,10 +149,20 @@ pub fn show(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<RightPanelAction>
         RightTab::Lyrics => show_lyrics_tab(
             ui,
             props.lyrics,
+            props.lyrics_extras,
+            props.show_trans,
+            props.show_roman,
             props.position,
             props.lyric_offset_ms,
             props.details_loading,
             props.lyrics_last_active,
+            locale,
+        ),
+        RightTab::Related => show_related_tab(
+            ui,
+            props.related,
+            props.related_loading,
+            props.current.map(|c| c.video_id.as_str()),
             locale,
         ),
     }
@@ -147,6 +173,7 @@ fn segmented_tabs(ui: &mut Ui, active: &mut RightTab, locale: Locale) {
         (RightTab::NowPlaying, tr(locale, Text::PanelNowPlaying)),
         (RightTab::UpNext, tr(locale, Text::PanelUpNext)),
         (RightTab::Lyrics, tr(locale, Text::PanelLyrics)),
+        (RightTab::Related, tr(locale, Text::RelatedTitle)),
     ];
     egui::Frame::new()
         .fill(CARD)
@@ -154,7 +181,7 @@ fn segmented_tabs(ui: &mut Ui, active: &mut RightTab, locale: Locale) {
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::same(3))
         .show(ui, |ui| {
-            let tab_w = ((ui.available_width() - 8.0) / 3.0).max(50.0);
+            let tab_w = ((ui.available_width() - 12.0) / 4.0).max(40.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (tab, label) in tabs {
@@ -165,7 +192,7 @@ fn segmented_tabs(ui: &mut Ui, active: &mut RightTab, locale: Locale) {
                         Color32::TRANSPARENT
                     };
                     let fg = if selected { TEXT } else { DIM };
-                    let btn = egui::Button::new(semibold_text(label, 12.5, fg))
+                    let btn = egui::Button::new(semibold_text(label, 11.5, fg))
                         .fill(fill_col)
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(7))
@@ -206,15 +233,31 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
             }
             ui.add_space(14.0);
 
-            // Title + Artist + Download + Like heart
+            // Title + clickable Artist + Download + Like heart
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_max_width((ui.available_width() - 80.0).max(80.0));
                     ui.add(egui::Label::new(bold_text(&cur.title, 17.5, TEXT)).truncate());
-                    ui.add(
+                    let artist_resp = ui.add(
                         egui::Label::new(RichText::new(&cur.artists).size(13.0).color(DIM))
-                            .truncate(),
+                            .truncate()
+                            .sense(if cur.artist_id.is_empty() {
+                                Sense::hover()
+                            } else {
+                                Sense::click()
+                            }),
                     );
+                    if !cur.artist_id.is_empty() {
+                        if artist_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if artist_resp.clicked() {
+                            action = Some(RightPanelAction::OpenArtist(
+                                cur.artist_id.clone(),
+                                cur.artists.clone(),
+                            ));
+                        }
+                    }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
@@ -296,6 +339,8 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
                     });
                     ui.add_space(8.0);
                     if let Some(lyr) = props.lyrics {
+                        let active_idx =
+                            lyr.active_index_with_offset(props.position, props.lyric_offset_ms);
                         for (line, is_active) in
                             lyr.preview_lines_with_offset(props.position, props.lyric_offset_ms, 4)
                         {
@@ -310,6 +355,21 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
                                 semibold_text(&line, 13.5, col)
                             };
                             ui.add(egui::Label::new(rt).wrap());
+                            if is_active
+                                && let Some(idx) = active_idx
+                                && props.show_trans
+                                && let Some(t) = props
+                                    .lyrics_extras
+                                    .and_then(|e| e.trans.get(idx))
+                                    .and_then(|o| o.as_deref())
+                            {
+                                ui.add(
+                                    egui::Label::new(RichText::new(t).size(12.5).color(
+                                        Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0xc8),
+                                    ))
+                                    .wrap(),
+                                );
+                            }
                             ui.add_space(3.0);
                         }
                     } else if props.details_loading {
@@ -325,16 +385,62 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
 
             ui.add_space(10.0);
 
-            // Spotify-style "About the artist" card with overlaid banner
+            // Spotify-style "About the artist" card with overlaid banner + clickable artist page link
             card_frame().show(ui, |ui| {
-                ui.label(semibold_text(tr(locale, Text::AboutArtist), 13.5, TEXT));
+                ui.horizontal(|ui| {
+                    ui.label(semibold_text(tr(locale, Text::AboutArtist), 13.5, TEXT));
+                    if let Some(art) = props.artist
+                        && !art.artist_id.is_empty()
+                    {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(semibold_text(
+                                        tr(locale, Text::OpenArtistPage),
+                                        11.5,
+                                        ACCENT,
+                                    ))
+                                    .frame(false),
+                                )
+                                .clicked()
+                            {
+                                action = Some(RightPanelAction::OpenArtist(
+                                    art.artist_id.clone(),
+                                    art.name.clone(),
+                                ));
+                            }
+                        });
+                    }
+                });
                 ui.add_space(8.0);
                 if let Some(art) = props.artist {
                     let banner_w = ui.available_width().max(120.0);
+                    let banner_top = ui.cursor().min;
                     artist_banner_overlay(ui, art, banner_w, locale);
+                    if !art.artist_id.is_empty() {
+                        let banner_h = (banner_w / 2.2).clamp(115.0, 220.0).round();
+                        let banner_rect =
+                            egui::Rect::from_min_size(banner_top, vec2(banner_w, banner_h));
+                        let b_resp = ui
+                            .interact(
+                                banner_rect,
+                                ui.id().with("rp_artist_banner"),
+                                Sense::click(),
+                            )
+                            .on_hover_text(tr(locale, Text::OpenArtistPage));
+                        if b_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if b_resp.clicked() {
+                            action = Some(RightPanelAction::OpenArtist(
+                                art.artist_id.clone(),
+                                art.name.clone(),
+                            ));
+                        }
+                    }
                     if !art.description.is_empty() {
                         ui.add_space(8.0);
-                        let snippet = truncate_chars(&art.description, 150);
+                        let snippet = truncate_chars(&art.description, 220);
                         ui.add(
                             egui::Label::new(RichText::new(snippet).size(12.5).color(DIM)).wrap(),
                         );
@@ -394,6 +500,7 @@ fn show_now_playing_tab(ui: &mut Ui, props: NowPlayingProps<'_>) -> Option<Right
 
 fn show_up_next_tab(
     ui: &mut Ui,
+    context_title: &str,
     queue: &[Item],
     current_index: Option<usize>,
     playing: bool,
@@ -401,6 +508,18 @@ fn show_up_next_tab(
     locale: Locale,
 ) -> Option<RightPanelAction> {
     let mut action = None;
+    if !context_title.is_empty() {
+        ui.label(
+            RichText::new(format!(
+                "{}: {}",
+                tr(locale, Text::PlayingFromLabel),
+                context_title
+            ))
+            .size(11.5)
+            .color(MUTED),
+        );
+        ui.add_space(4.0);
+    }
     ui.horizontal(|ui| {
         let mut auto = autoplay;
         if ui
@@ -415,12 +534,37 @@ fn show_up_next_tab(
         {
             action = Some(RightPanelAction::SetAutoplay(auto));
         }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if queue.len() > 1
+                && icon_button(
+                    ui,
+                    regular::TRASH,
+                    tr(locale, Text::ClearQueue),
+                    15.0,
+                    DIM,
+                    false,
+                )
+                .clicked()
+            {
+                action = Some(RightPanelAction::ClearQueue);
+            }
+            if ui
+                .add(
+                    egui::Button::new(semibold_text(tr(locale, Text::OpenQueue), 11.5, ACCENT))
+                        .frame(false),
+                )
+                .clicked()
+            {
+                action = Some(RightPanelAction::OpenQueuePage);
+            }
+        });
     });
     ui.add_space(6.0);
     if queue.is_empty() {
         ui.label(RichText::new(tr(locale, Text::QueueEmpty)).color(DIM));
         return action;
     }
+    let len = queue.len();
     let time_secs = ui.ctx().input(|i| i.time);
     egui::ScrollArea::vertical()
         .id_salt("rp_up_next")
@@ -428,9 +572,22 @@ fn show_up_next_tab(
         .show(ui, |ui| {
             for (i, it) in queue.iter().enumerate() {
                 let active = Some(i) == current_index;
-                match compact_track_row_removable(ui, it, active, playing, time_secs, locale) {
+                match compact_track_row_removable(
+                    ui,
+                    it,
+                    active,
+                    playing,
+                    i > 0,
+                    i + 1 < len,
+                    time_secs,
+                    locale,
+                ) {
                     Some(CompactAction::Open) => action = Some(RightPanelAction::JumpQueue(i)),
                     Some(CompactAction::Remove) => action = Some(RightPanelAction::RemoveQueue(i)),
+                    Some(CompactAction::MoveUp) => action = Some(RightPanelAction::MoveQueueUp(i)),
+                    Some(CompactAction::MoveDown) => {
+                        action = Some(RightPanelAction::MoveQueueDown(i));
+                    }
                     None => {}
                 }
             }
@@ -438,9 +595,13 @@ fn show_up_next_tab(
     action
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_lyrics_tab(
     ui: &mut Ui,
     lyrics: Option<&LyricsData>,
+    extras: Option<&LyricsExtras>,
+    show_trans: bool,
+    show_roman: bool,
     pos: Duration,
     offset_ms: i32,
     loading: bool,
@@ -456,6 +617,16 @@ fn show_lyrics_tab(
         return None;
     };
     let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if pill_button(ui, tr(locale, Text::TranslateLyrics), None, show_trans).clicked() {
+            action = Some(RightPanelAction::ToggleTranslate);
+        }
+        if pill_button(ui, tr(locale, Text::RomanizeLyrics), None, show_roman).clicked() {
+            action = Some(RightPanelAction::ToggleRomanize);
+        }
+    });
+    ui.add_space(4.0);
     if lyr.is_synced() {
         ui.horizontal(|ui| {
             ui.label(
@@ -480,9 +651,80 @@ fn show_lyrics_tab(
         });
         ui.add_space(6.0);
     }
-    if let Some(to) = synced_lyrics_view(ui, "rp_lyrics", lyr, pos, offset_ms, false, last_active) {
+    if let Some(to) = synced_lyrics_view(
+        ui,
+        "rp_lyrics",
+        lyr,
+        extras,
+        show_trans,
+        show_roman,
+        pos,
+        offset_ms,
+        false,
+        last_active,
+    ) {
         action = Some(RightPanelAction::Seek(to));
     }
+    action
+}
+
+fn show_related_tab(
+    ui: &mut Ui,
+    shelves: Option<&[Shelf]>,
+    loading: bool,
+    current_id: Option<&str>,
+    locale: Locale,
+) -> Option<RightPanelAction> {
+    if loading && shelves.is_none() {
+        ui.centered_and_justified(|ui| ui.add(egui::Spinner::new().size(24.0)));
+        return None;
+    }
+    let Some(shelves) = shelves.filter(|s| !s.is_empty()) else {
+        ui.label(RichText::new(tr(locale, Text::NoRelated)).color(DIM));
+        return None;
+    };
+    let mut action = None;
+    egui::ScrollArea::vertical()
+        .id_salt("rp_related")
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            for (s_idx, sh) in shelves.iter().enumerate() {
+                if sh.items.is_empty() {
+                    continue;
+                }
+                if !sh.title.is_empty() {
+                    ui.label(bold_text(&sh.title, 14.5, TEXT));
+                    ui.add_space(6.0);
+                }
+                match sh.style {
+                    ShelfStyle::Songs => {
+                        for it in &sh.items {
+                            let active = it.playable() && Some(it.video_id.as_str()) == current_id;
+                            if compact_track_row(ui, it, active).clicked() {
+                                action = Some(RightPanelAction::PlayItem(it.clone()));
+                            }
+                        }
+                    }
+                    ShelfStyle::Cards => {
+                        egui::ScrollArea::horizontal()
+                            .id_salt(("rp_rel_cards", s_idx))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 12.0;
+                                    for it in &sh.items {
+                                        let active = it.playable()
+                                            && Some(it.video_id.as_str()) == current_id;
+                                        if media_card(ui, it, active).clicked() {
+                                            action = Some(RightPanelAction::OpenItem(it.clone()));
+                                        }
+                                    }
+                                });
+                            });
+                    }
+                }
+                ui.add_space(14.0);
+            }
+        });
     action
 }
 
@@ -526,13 +768,18 @@ fn compact_track_row(ui: &mut Ui, it: &Item, active: bool) -> egui::Response {
 enum CompactAction {
     Open,
     Remove,
+    MoveUp,
+    MoveDown,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compact_track_row_removable(
     ui: &mut Ui,
     it: &Item,
     active: bool,
     playing: bool,
+    can_up: bool,
+    can_down: bool,
     time_secs: f64,
     locale: Locale,
 ) -> Option<CompactAction> {
@@ -570,8 +817,8 @@ fn compact_track_row_removable(
                 );
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if hovered
-                    && icon_button(
+                if hovered {
+                    if icon_button(
                         ui,
                         regular::X,
                         tr(locale, Text::RemoveTip),
@@ -580,8 +827,18 @@ fn compact_track_row_removable(
                         false,
                     )
                     .clicked()
-                {
-                    action = Some(CompactAction::Remove);
+                    {
+                        action = Some(CompactAction::Remove);
+                    }
+                    if can_down
+                        && icon_button(ui, regular::CARET_DOWN, "↓", 13.0, DIM, false).clicked()
+                    {
+                        action = Some(CompactAction::MoveDown);
+                    }
+                    if can_up && icon_button(ui, regular::CARET_UP, "↑", 13.0, DIM, false).clicked()
+                    {
+                        action = Some(CompactAction::MoveUp);
+                    }
                 }
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;

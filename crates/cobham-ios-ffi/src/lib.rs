@@ -13,6 +13,7 @@ use std::sync::LazyLock;
 use cobham_music::api::{Client, Filter, HttpClient, Item};
 use cobham_music::innertube_stream;
 use cobham_music::stream::{self, AudioQuality};
+use cobham_music::translate;
 use serde::Serialize;
 
 static API_HTTP: LazyLock<HttpClient> = LazyLock::new(Client::build_http_client);
@@ -302,6 +303,62 @@ pub unsafe extern "C" fn cobham_track_details(
     };
     let client = api_client(cookie, lang);
     to_c_json(Ok(client.track_details(&item)))
+}
+
+/// Fetches a rich Artist profile page (`UC...`) with top songs, releases, and bio.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_artist_page(
+    cookie: *const c_char,
+    lang: *const c_char,
+    artist_id: *const c_char,
+) -> *mut c_char {
+    let cookie = unsafe { cstr_to_str(cookie) };
+    let lang = unsafe { cstr_to_str(lang) };
+    let artist_id = unsafe { cstr_to_str(artist_id) };
+    let client = api_client(cookie, lang);
+    to_c_json(client.artist_page(artist_id).map_err(|e| e.to_string()))
+}
+
+/// Fetches Related shelves (similar songs, recommended playlists, similar artists) for `video_id`.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_related(
+    cookie: *const c_char,
+    lang: *const c_char,
+    video_id: *const c_char,
+) -> *mut c_char {
+    let cookie = unsafe { cstr_to_str(cookie) };
+    let lang = unsafe { cstr_to_str(lang) };
+    let video_id = unsafe { cstr_to_str(video_id) };
+    let client = api_client(cookie, lang);
+    to_c_json(client.related(video_id).map_err(|e| e.to_string()))
+}
+
+/// Translates and romanizes a JSON array of lyric lines into `target_lang`.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_translate_lyrics(
+    video_id: *const c_char,
+    lines_json: *const c_char,
+    target_lang: *const c_char,
+) -> *mut c_char {
+    let video_id = unsafe { cstr_to_str(video_id) };
+    let lines_json = unsafe { cstr_to_str(lines_json) };
+    let target_lang = unsafe { cstr_to_str(target_lang) };
+    let lines: Vec<String> = match serde_json::from_str(lines_json) {
+        Ok(v) => v,
+        Err(e) => return to_c_json::<translate::LyricsExtras>(Err(e.to_string())),
+    };
+    let res = translate::fetch_extras(&API_HTTP, video_id, &lines, target_lang)
+        .ok_or_else(|| "translation unavailable".to_owned());
+    to_c_json(res)
 }
 
 /// Resolves a direct playable AAC/MP4 + HLS stream URL anonymously (backward compatible).

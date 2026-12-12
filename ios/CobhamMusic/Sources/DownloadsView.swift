@@ -8,7 +8,7 @@ struct DownloadsView: View {
         let l10n = player.l10n
         NavigationStack {
             Group {
-                if player.downloads.isEmpty {
+                if player.activeDownloads.isEmpty && player.downloads.isEmpty {
                     VStack(spacing: 14) {
                         Image(systemName: "arrow.down.circle")
                             .font(.system(size: 46))
@@ -24,6 +24,73 @@ struct DownloadsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List {
+                        if !player.activeDownloads.isEmpty {
+                            Section(l10n.downloadingTitle) {
+                                ForEach(player.activeDownloads) { dl in
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        HStack(spacing: 12) {
+                                            CoverArtwork(urlString: dl.item.thumbnail, size: 44, cornerRadius: 8)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(dl.item.title)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(AppTheme.textPrimary)
+                                                    .lineLimit(1)
+                                                Text(dl.item.artists)
+                                                    .font(.caption)
+                                                    .foregroundStyle(AppTheme.textSecondary)
+                                                    .lineLimit(1)
+                                            }
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .layoutPriority(1)
+
+                                            if dl.error != nil {
+                                                Button {
+                                                    player.retryDownload(item: dl.item)
+                                                } label: {
+                                                    Image(systemName: "arrow.clockwise")
+                                                        .foregroundStyle(AppTheme.accent)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                            Button {
+                                                player.cancelDownload(videoId: dl.item.videoId)
+                                            } label: {
+                                                Image(systemName: "xmark.circle.fill")
+                                                    .foregroundStyle(AppTheme.textMuted)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+
+                                        if let err = dl.error {
+                                            Text(err)
+                                                .font(.caption2)
+                                                .foregroundStyle(AppTheme.accent)
+                                                .lineLimit(2)
+                                        } else if let frac = dl.fraction, let total = dl.totalBytes {
+                                            ProgressView(value: frac)
+                                                .tint(AppTheme.accent)
+                                            HStack {
+                                                Text("\(Int(frac * 100))%")
+                                                Spacer()
+                                                Text(
+                                                    "\(ByteCountFormatter.string(fromByteCount: Int64(dl.bytesReceived), countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file))"
+                                                )
+                                            }
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(AppTheme.textMuted)
+                                        } else {
+                                            ProgressView()
+                                                .progressViewStyle(.linear)
+                                                .tint(AppTheme.accent)
+                                        }
+                                    }
+                                    .padding(.vertical, 4)
+                                    .listRowBackground(AppTheme.surface)
+                                }
+                            }
+                        }
+
+                        if !player.downloads.isEmpty {
                         // Summary + Play All header
                         Section {
                             HStack(spacing: 12) {
@@ -115,6 +182,7 @@ struct DownloadsView: View {
                                     player.removeDownload(videoId: player.downloads[idx].item.videoId)
                                 }
                             }
+                        }
                         }
                     }
                     .listStyle(.insetGrouped)

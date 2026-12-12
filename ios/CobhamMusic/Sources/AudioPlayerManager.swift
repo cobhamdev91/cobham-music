@@ -21,10 +21,33 @@ final class AudioPlayerManager: ObservableObject {
     @Published var shuffle: Bool = false
     @Published var repeatMode: RepeatOption = .off
     @Published var details: TrackDetails?
+    @Published var lyricsExtras: LyricsExtras?
+    @Published var relatedShelves: [MusicShelf] = []
     @Published var ambientPalette: AmbientPalette = .default
     @Published var errorMessage: String?
     @Published var downloads: [DownloadedItem] = []
     @Published var downloadingIDs: Set<String> = []
+    @Published var activeDownloads: [ActiveDownload] = []
+
+    @Published var showLyricsTranslation: Bool = {
+        if UserDefaults.standard.object(forKey: "show_lyrics_translation") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "show_lyrics_translation")
+    }() {
+        didSet {
+            UserDefaults.standard.set(showLyricsTranslation, forKey: "show_lyrics_translation")
+            if showLyricsTranslation { fetchLyricsTranslationIfNeeded() }
+        }
+    }
+
+    @Published var showLyricsRomanization: Bool = {
+        if UserDefaults.standard.object(forKey: "show_lyrics_romanization") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "show_lyrics_romanization")
+    }() {
+        didSet {
+            UserDefaults.standard.set(showLyricsRomanization, forKey: "show_lyrics_romanization")
+            if showLyricsRomanization { fetchLyricsTranslationIfNeeded() }
+        }
+    }
 
     @Published var account: AccountInfo?
     @Published var likedIDs: Set<String> = []
@@ -117,6 +140,9 @@ final class AudioPlayerManager: ObservableObject {
     private var statusObserver: NSKeyValueObservation?
     private var loadTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
+    private var downloadTasks: [String: Task<Void, Never>] = [:]
+    private var activePlayFallbackURL: String?
+    private var activePlayRetriedFresh = false
 
     private var shuffleOrder: [Int] = []
     private var shufflePos: Int = 0
@@ -719,6 +745,22 @@ final class AudioPlayerManager: ObservableObject {
                         self.seek(to: target)
                     }
                 case .failed:
+                    if let fallback = self.activePlayFallbackURL,
+                       let fallbackURL = URL(string: fallback) {
+                        self.activePlayFallbackURL = nil
+                        let ua = self.cachedStream(for: trackId)?.userAgent
+                        let item = self.makePlayerItem(url: fallbackURL, userAgent: ua)
+                        self.observeItem(item, trackId: trackId)
+                        self.player.replaceCurrentItem(with: item)
+                        self.resume()
+                        return
+                    }
+                    if !self.activePlayRetriedFresh {
+                        self.activePlayRetriedFresh = true
+                        self.streamCache.removeValue(forKey: trackId)
+                        self.loadCurrent(preservingRetryFlag: true)
+                        return
+                    }
                     self.isLoading = false
                     self.isPlaying = false
                     self.streamCache.removeValue(forKey: trackId)
@@ -730,12 +772,65 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    private func loadCurrent() {
+    func retryCurrent() {
+        guard let item = current else { return }
+        streamCache.removeValue(forKey: item.videoId)
+        loadCurrent()
+    }
+
+    private func makePlayerItem(url: URL, userAgent: String?) -> AVPlayerItem {
+        guard let ua = userAgent, !ua.isEmpty else {
+            return AVPlayerItem(url: url)
+        }
+        let asset = AVURLAsset(url: url, options: [
+            "AVURLAssetHTTPHeaderFieldsKey": ["User-Agent": ua]
+        ])
+        return AVPlayerItem(asset: asset)
+    }
+
+    func fetchLyricsTranslationIfNeeded() {
+        guard showLyricsTranslation || showLyricsRomanization,
+              let item = current,
+              let lyrics = details?.lyrics else { return }
+        let lines = lyrics.isSynced
+            ? lyrics.lines.map(\.text)
+            : lyrics.plain.split(separator: "\n").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return }
+        let target = language.hlCode
+        let vid = item.videoId
+        Task {
+            if let extras = try? await CoreBridge.translateLyrics(videoId: vid, lines: lines, targetLang: target),
+               self.current?.videoId == vid {
+                self.lyricsExtras = extras
+            }
+        }
+    }
+
+    func loadRelatedIfNeeded() {
+        guard let item = current, relatedShelves.isEmpty else { return }
+        let vid = item.videoId
+        let activeCookie = cookie
+        let activeLang = language.hlCode
+        Task {
+            if let shelves = try? await CoreBridge.related(videoId: vid, cookie: activeCookie, lang: activeLang),
+               self.current?.videoId == vid {
+                self.relatedShelves = shelves
+            }
+        }
+    }
+
+    private func loadCurrent(preservingRetryFlag: Bool = false) {
         guard let item = current else { return }
         loadTask?.cancel()
         statusObserver?.invalidate()
         errorMessage = nil
-        details = nil
+        if !preservingRetryFlag {
+            details = nil
+            lyricsExtras = nil
+            relatedShelves = []
+            activePlayRetriedFresh = false
+        }
+        activePlayFallbackURL = nil
         position = 0
         duration = 0
         currentLoudnessDb = nil
@@ -748,17 +843,20 @@ final class AudioPlayerManager: ObservableObject {
         let activeQuality = quality
 
         loadTask = Task {
-            // Load synced lyrics, artist bio & like status in parallel.
-            Task {
-                if let fetched = try? await CoreBridge.trackDetails(item: item, cookie: activeCookie, lang: activeLang),
-                   current?.videoId == item.videoId {
-                    self.details = fetched
-                    if let liked = fetched.liked {
-                        if liked {
-                            self.likedIDs.insert(item.videoId)
-                        } else {
-                            self.likedIDs.remove(item.videoId)
+            if !preservingRetryFlag {
+                // Load synced lyrics, artist bio & like status in parallel.
+                Task {
+                    if let fetched = try? await CoreBridge.trackDetails(item: item, cookie: activeCookie, lang: activeLang),
+                       current?.videoId == item.videoId {
+                        self.details = fetched
+                        if let liked = fetched.liked {
+                            if liked {
+                                self.likedIDs.insert(item.videoId)
+                            } else {
+                                self.likedIDs.remove(item.videoId)
+                            }
                         }
+                        self.fetchLyricsTranslationIfNeeded()
                     }
                 }
             }
@@ -792,6 +890,9 @@ final class AudioPlayerManager: ObservableObject {
                 }
                 guard !Task.isCancelled, current?.videoId == item.videoId else { return }
                 let playURLString = stream.hlsUrl ?? stream.url
+                if stream.hlsUrl != nil && stream.url != playURLString {
+                    activePlayFallbackURL = stream.url
+                }
                 guard let url = URL(string: playURLString) else {
                     isLoading = false
                     errorMessage = "Invalid audio stream URL."
@@ -799,7 +900,7 @@ final class AudioPlayerManager: ObservableObject {
                 }
                 currentLoudnessDb = stream.loudnessDb
                 applyLoudnessVolume()
-                let playerItem = AVPlayerItem(url: url)
+                let playerItem = makePlayerItem(url: url, userAgent: stream.userAgent)
                 observeItem(playerItem, trackId: item.videoId)
                 player.replaceCurrentItem(with: playerItem)
                 duration = stream.durationSecs
@@ -869,8 +970,12 @@ final class AudioPlayerManager: ObservableObject {
     func downloadAll(_ items: [MusicItem]) {
         let targets = items.filter { $0.playable && !isDownloaded($0.videoId) && !downloadingIDs.contains($0.videoId) }
         guard !targets.isEmpty else { return }
+        for item in targets {
+            enqueueDownloadEntry(item, totalBytes: nil)
+        }
         Task {
             for item in targets {
+                guard activeDownloads.contains(where: { $0.id == item.videoId }) else { continue }
                 await downloadSingle(item)
             }
         }
@@ -881,13 +986,41 @@ final class AudioPlayerManager: ObservableObject {
             removeDownload(videoId: item.videoId)
             return
         }
-        Task { await downloadSingle(item) }
+        enqueueDownloadEntry(item, totalBytes: nil)
+        downloadTasks[item.videoId]?.cancel()
+        downloadTasks[item.videoId] = Task { await downloadSingle(item) }
+    }
+
+    func cancelDownload(videoId: String) {
+        downloadTasks[videoId]?.cancel()
+        downloadTasks.removeValue(forKey: videoId)
+        downloadingIDs.remove(videoId)
+        activeDownloads.removeAll(where: { $0.id == videoId })
+    }
+
+    func retryDownload(item: MusicItem) {
+        enqueueDownloadEntry(item, totalBytes: nil)
+        downloadTasks[item.videoId]?.cancel()
+        downloadTasks[item.videoId] = Task { await downloadSingle(item) }
+    }
+
+    private func enqueueDownloadEntry(_ item: MusicItem, totalBytes: UInt64?) {
+        if let idx = activeDownloads.firstIndex(where: { $0.id == item.videoId }) {
+            activeDownloads[idx].bytesReceived = 0
+            activeDownloads[idx].totalBytes = totalBytes
+            activeDownloads[idx].error = nil
+        } else {
+            activeDownloads.append(ActiveDownload(item: item, bytesReceived: 0, totalBytes: totalBytes, error: nil))
+        }
     }
 
     private func downloadSingle(_ item: MusicItem) async {
         guard !downloadingIDs.contains(item.videoId), !isDownloaded(item.videoId) else { return }
         downloadingIDs.insert(item.videoId)
-        defer { downloadingIDs.remove(item.videoId) }
+        defer {
+            downloadingIDs.remove(item.videoId)
+            downloadTasks.removeValue(forKey: item.videoId)
+        }
         let activeQuality = quality
         let activeCookie = cookie
         do {
@@ -896,16 +1029,37 @@ final class AudioPlayerManager: ObservableObject {
                 quality: activeQuality,
                 cookie: activeCookie
             )
+            try Task.checkCancellation()
             guard let url = URL(string: stream.url), let dest = localAudioURL(for: item.videoId) else { return }
+            if let idx = activeDownloads.firstIndex(where: { $0.id == item.videoId }) {
+                activeDownloads[idx].totalBytes = stream.contentLength
+            }
             var req = URLRequest(url: url)
             req.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (asyncBytes, resp) = try await URLSession.shared.bytes(for: req)
             if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 throw NSError(
                     domain: "CobhamDownload",
                     code: http.statusCode,
                     userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"]
                 )
+            }
+            let expected = resp.expectedContentLength > 0 ? UInt64(resp.expectedContentLength) : stream.contentLength
+            if let expected, let idx = activeDownloads.firstIndex(where: { $0.id == item.videoId }) {
+                activeDownloads[idx].totalBytes = expected
+            }
+
+            var data = Data(capacity: Int(expected ?? 4_000_000))
+            var lastReported = 0
+            for try await byte in asyncBytes {
+                try Task.checkCancellation()
+                data.append(byte)
+                if data.count - lastReported >= 32 * 1024 {
+                    lastReported = data.count
+                    if let idx = activeDownloads.firstIndex(where: { $0.id == item.videoId }) {
+                        activeDownloads[idx].bytesReceived = UInt64(data.count)
+                    }
+                }
             }
             guard !data.isEmpty else { return }
             try FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
@@ -914,7 +1068,13 @@ final class AudioPlayerManager: ObservableObject {
             downloads.removeAll(where: { $0.item.videoId == item.videoId })
             downloads.insert(entry, at: 0)
             saveDownloadsIndex()
+            activeDownloads.removeAll(where: { $0.id == item.videoId })
+        } catch is CancellationError {
+            activeDownloads.removeAll(where: { $0.id == item.videoId })
         } catch {
+            if let idx = activeDownloads.firstIndex(where: { $0.id == item.videoId }) {
+                activeDownloads[idx].error = error.localizedDescription
+            }
             errorMessage = error.localizedDescription
         }
     }
@@ -971,7 +1131,8 @@ final class AudioPlayerManager: ObservableObject {
         ]
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
 
-        if let url = URL(string: item.thumbnail) {
+        let sizedThumb = ImageURL.sized(item.thumbnail, width: 600, height: 600)
+        if let url = URL(string: sizedThumb) {
             Task {
                 if let (data, _) = try? await URLSession.shared.data(from: url),
                    let image = UIImage(data: data),

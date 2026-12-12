@@ -41,11 +41,27 @@ impl Item {
 /// Artist details shown in the Now Playing panel's "About the artist" card.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ArtistInfo {
+    #[serde(default)]
+    pub artist_id: String,
     pub name: String,
     pub banner: String,
     pub monthly_audience: String,
     pub subscribers: String,
     pub description: String,
+}
+
+/// Full artist profile page with top songs, albums/singles carousels, and related artists.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ArtistPage {
+    pub artist_id: String,
+    pub name: String,
+    pub banner: String,
+    pub monthly_audience: String,
+    pub subscribers: String,
+    pub description: String,
+    pub top_songs: Vec<Item>,
+    pub top_songs_browse_id: String,
+    pub shelves: Vec<Shelf>,
 }
 
 /// Song lyrics fetched from YouTube Music's lyrics tab.
@@ -59,6 +75,7 @@ pub struct Lyrics {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrackExtras {
     pub lyrics_browse_id: Option<String>,
+    pub related_browse_id: Option<String>,
     pub liked: Option<bool>,
 }
 
@@ -242,21 +259,40 @@ fn thumbnail(v: Option<&Value>) -> String {
     url
 }
 
-/// Requests a specific thumbnail size when the URL uses Google CDN `=wN-hN` sizing.
+/// Requests a specific thumbnail size when the URL uses Google CDN `=wN-hN` or `=sN` sizing.
+/// Preserves square-crop flags (`-p` / `-c`) so portrait artist photos are not squished.
 pub fn sized_thumbnail(url: &str, w: u32, h: u32) -> String {
-    let Some((prefix, rest)) = url.split_once("=w") else {
-        return url.to_owned();
-    };
-    let w_len = rest.bytes().take_while(u8::is_ascii_digit).count();
-    let Some(after_w) = rest.get(w_len..).and_then(|r| r.strip_prefix("-h")) else {
-        return url.to_owned();
-    };
-    let h_len = after_w.bytes().take_while(u8::is_ascii_digit).count();
-    if w_len == 0 || h_len == 0 {
-        return url.to_owned();
+    if let Some((prefix, rest)) = url.split_once("=w") {
+        let w_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if let Some(after_w) = rest.get(w_len..).and_then(|r| r.strip_prefix("-h")) {
+            let h_len = after_w.bytes().take_while(u8::is_ascii_digit).count();
+            if w_len > 0 && h_len > 0 {
+                let suffix = &after_w[h_len..];
+                return format!("{prefix}=w{w}-h{h}{suffix}");
+            }
+        }
     }
-    let suffix = &after_w[h_len..];
-    format!("{prefix}=w{w}-h{h}{suffix}")
+    if (url.contains("googleusercontent.com") || url.contains("ggpht.com"))
+        && let Some(eq_idx) = url.rfind('=')
+    {
+        let opts = &url[eq_idx + 1..];
+        if let Some(after_s) = opts.strip_prefix('s') {
+            let digits = after_s.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 {
+                let crop = opts.split('-').any(|p| p == "c" || p == "p") || w == h;
+                let crop_flag = if crop { "-p" } else { "" };
+                return format!("{}=w{w}-h{h}{crop_flag}-l90-rj", &url[..eq_idx]);
+            }
+        }
+    }
+    url.to_owned()
+}
+
+/// Returns the `1280x720` `maxresdefault.jpg` URL for a YouTube video thumbnail on `i.ytimg.com`.
+pub fn ytimg_max(url: &str) -> Option<String> {
+    let after = url.split_once("i.ytimg.com/vi/")?.1;
+    let id = after.split('/').next().filter(|id| !id.is_empty())?;
+    Some(format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg"))
 }
 
 fn is_duration(t: &str) -> bool {
@@ -465,6 +501,11 @@ pub fn track_extras(root: &Value) -> TrackExtras {
                 if !id.is_empty() {
                     extras.lyrics_browse_id = Some(id);
                 }
+            } else if page_type == "MUSIC_PAGE_TYPE_TRACK_RELATED" {
+                let id = s(tab, "/endpoint/browseEndpoint/browseId");
+                if !id.is_empty() {
+                    extras.related_browse_id = Some(id);
+                }
             }
         }
         if extras.liked.is_none()
@@ -554,14 +595,164 @@ pub fn artist_info(root: &Value) -> ArtistInfo {
     {
         description = text(shelf.get("description"));
     }
+    let subscribers = {
+        let sub =
+            text(h.pointer("/subscriptionButton/subscribeButtonRenderer/subscriberCountText"));
+        if sub.is_empty() {
+            text(h.pointer("/subscriptionButton/subscribeButtonRenderer/shortSubscriberCountText"))
+        } else {
+            sub
+        }
+    };
     ArtistInfo {
+        artist_id: String::new(),
         name: text(h.get("title")),
         banner: thumbnail(h.get("thumbnail")),
         monthly_audience: text(h.get("monthlyListenerCount")),
-        subscribers: text(
-            h.pointer("/subscriptionButton/subscribeButtonRenderer/subscriberCountText"),
-        ),
+        subscribers,
         description,
+    }
+}
+
+/// Parses an artist browse response (`UC...`) into a structured [`ArtistPage`].
+pub fn artist_page(artist_id: &str, root: &Value) -> ArtistPage {
+    let info = artist_info(root);
+    let mut page = ArtistPage {
+        artist_id: artist_id.to_owned(),
+        name: info.name,
+        banner: info.banner,
+        monthly_audience: info.monthly_audience,
+        subscribers: info.subscribers,
+        description: info.description,
+        top_songs: Vec::new(),
+        top_songs_browse_id: String::new(),
+        shelves: Vec::new(),
+    };
+
+    let sections = root
+        .pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+
+    for sec in sections {
+        if let Some(sh) = sec.get("musicShelfRenderer")
+            && page.top_songs.is_empty()
+        {
+            if let Some(arr) = sh.get("contents").and_then(Value::as_array) {
+                for entry in arr {
+                    if let Some(r) = entry.get("musicResponsiveListItemRenderer")
+                        && let Some(mut it) = list_item(r)
+                    {
+                        if it.artists.is_empty() {
+                            it.artists.clone_from(&page.name);
+                        }
+                        if it.artist_id.is_empty() {
+                            it.artist_id = artist_id.to_owned();
+                        }
+                        page.top_songs.push(it);
+                    }
+                }
+            }
+            let bid = s(sh, "/bottomEndpoint/browseEndpoint/browseId");
+            let alt = s(
+                sh,
+                "/title/runs/0/navigationEndpoint/browseEndpoint/browseId",
+            );
+            page.top_songs_browse_id = if !bid.is_empty() { bid } else { alt };
+            continue;
+        }
+        if page.description.is_empty()
+            && let Some(desc) = sec.get("musicDescriptionShelfRenderer")
+        {
+            page.description = text(desc.get("description"));
+        }
+        if let Some(carousel) = sec.get("musicCarouselShelfRenderer")
+            && let Some(shelf) = parse_carousel_shelf(carousel)
+        {
+            page.shelves.push(shelf);
+        }
+    }
+
+    if page.shelves.is_empty() && page.top_songs.is_empty() {
+        let fallback_feed = feed(root);
+        page.shelves = fallback_feed.shelves;
+        page.top_songs = list_items(root)
+            .into_iter()
+            .filter(Item::playable)
+            .collect();
+    }
+    page
+}
+
+/// Parses a `MPTR...` Related tab response into song/card shelves.
+pub fn related_shelves(root: &Value) -> Vec<Shelf> {
+    let mut shelves = Vec::new();
+    let sections = root
+        .pointer("/contents/sectionListRenderer/contents")
+        .or_else(|| root.pointer("/contents/singleColumnBrowseResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for sec in sections {
+        if let Some(sh) = sec.get("musicShelfRenderer") {
+            let title = text(sh.get("title"));
+            let items: Vec<Item> = sh
+                .get("contents")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.get("musicResponsiveListItemRenderer").and_then(list_item))
+                .collect();
+            if !items.is_empty() {
+                shelves.push(Shelf {
+                    title,
+                    style: ShelfStyle::Songs,
+                    items,
+                });
+            }
+        } else if let Some(carousel) = sec.get("musicCarouselShelfRenderer")
+            && let Some(shelf) = parse_carousel_shelf(carousel)
+        {
+            shelves.push(shelf);
+        }
+    }
+    if shelves.is_empty() {
+        return feed(root).shelves;
+    }
+    shelves
+}
+
+fn parse_carousel_shelf(sh: &Value) -> Option<Shelf> {
+    let title = text(sh.pointer("/header/musicCarouselShelfBasicHeaderRenderer/title"));
+    let contents = sh
+        .get("contents")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut songs = Vec::new();
+    let mut cards = Vec::new();
+    for entry in contents {
+        if let Some(r) = entry.get("musicResponsiveListItemRenderer") {
+            songs.extend(list_item(r));
+        } else if let Some(r) = entry.get("musicTwoRowItemRenderer") {
+            cards.extend(two_row_item(r));
+        }
+    }
+    if !songs.is_empty() {
+        Some(Shelf {
+            title,
+            style: ShelfStyle::Songs,
+            items: songs,
+        })
+    } else if !cards.is_empty() {
+        Some(Shelf {
+            title,
+            style: ShelfStyle::Cards,
+            items: cards,
+        })
+    } else {
+        None
     }
 }
 
@@ -970,5 +1161,129 @@ mod tests {
             }]
         });
         assert_eq!(search_suggestions(&sugg), vec!["son tung mtp", "den vau"]);
+    }
+
+    #[test]
+    fn rewrites_thumbnails_and_ytimg_max() {
+        assert_eq!(
+            sized_thumbnail(
+                "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj",
+                544,
+                544
+            ),
+            "https://lh3.googleusercontent.com/abc=w544-h544-l90-rj"
+        );
+        assert_eq!(
+            sized_thumbnail(
+                "https://lh3.googleusercontent.com/avatar=s120-c-k-no",
+                240,
+                240
+            ),
+            "https://lh3.googleusercontent.com/avatar=w240-h240-p-l90-rj"
+        );
+        assert_eq!(
+            ytimg_max("https://i.ytimg.com/vi/abc123/hqdefault.jpg?sqp=xyz").as_deref(),
+            Some("https://i.ytimg.com/vi/abc123/maxresdefault.jpg")
+        );
+        assert_eq!(
+            ytimg_max("https://lh3.googleusercontent.com/abc=w544-h544"),
+            None
+        );
+    }
+
+    #[test]
+    fn parses_artist_page_and_related_shelves() {
+        let root = json!({
+            "header": {
+                "musicImmersiveHeaderRenderer": {
+                    "title": { "runs": [{ "text": "Mỹ Tâm" }] },
+                    "monthlyListenerCount": { "runs": [{ "text": "2.1M monthly audience" }] },
+                    "description": { "runs": [{ "text": "Vietnamese pop icon." }] },
+                    "subscriptionButton": {
+                        "subscribeButtonRenderer": {
+                            "subscriberCountText": { "runs": [{ "text": "3.4M" }] }
+                        }
+                    },
+                    "thumbnail": {
+                        "musicThumbnailRenderer": {
+                            "thumbnail": { "thumbnails": [{ "url": "https://lh3.googleusercontent.com/banner=w120-h120" }] }
+                        }
+                    },
+                    "playButton": {
+                        "buttonRenderer": {
+                            "navigationEndpoint": { "watchEndpoint": { "playlistId": "OLAK_shuffle_or_play" } }
+                        }
+                    }
+                }
+            },
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "musicShelfRenderer": {
+                                                "title": { "runs": [{ "text": "Top songs" }] },
+                                                "contents": [
+                                                    {
+                                                        "musicResponsiveListItemRenderer": {
+                                                            "flexColumns": [
+                                                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Ước Gì" }] } } },
+                                                                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Mỹ Tâm" }] } } }
+                                                            ],
+                                                            "playlistItemData": { "videoId": "vid_uocgi" }
+                                                        }
+                                                    }
+                                                ]
+                                            }
+                                        },
+                                        {
+                                            "musicCarouselShelfRenderer": {
+                                                "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Albums" }] } } },
+                                                "contents": [
+                                                    {
+                                                        "musicTwoRowItemRenderer": {
+                                                            "title": { "runs": [{ "text": "Tâm 9" }] },
+                                                            "subtitle": { "runs": [{ "text": "Album · 2017" }] },
+                                                            "navigationEndpoint": {
+                                                                "browseEndpoint": {
+                                                                    "browseId": "MPREb_tam9",
+                                                                    "browseEndpointContextSupportedConfigs": {
+                                                                        "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ALBUM" }
+                                                                    }
+                                                                }
+                                                            },
+                                                            "thumbnailRenderer": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [{ "url": "album_art" }] } } }
+                                                        }
+                                                    }
+                                                ]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+
+        let page = artist_page("UC_mytam", &root);
+        assert_eq!(page.artist_id, "UC_mytam");
+        assert_eq!(page.name, "Mỹ Tâm");
+        assert_eq!(page.monthly_audience, "2.1M monthly audience");
+        assert_eq!(page.subscribers, "3.4M");
+        assert_eq!(page.top_songs.len(), 1);
+        assert_eq!(page.top_songs[0].video_id, "vid_uocgi");
+        assert_eq!(page.shelves.len(), 1);
+        assert_eq!(page.shelves[0].title, "Albums");
+        assert_eq!(page.shelves[0].items[0].browse_id, "MPREb_tam9");
+
+        let rel_shelves = related_shelves(&root);
+        assert_eq!(rel_shelves.len(), 2);
+        assert_eq!(rel_shelves[0].title, "Top songs");
+        assert_eq!(rel_shelves[1].title, "Albums");
     }
 }

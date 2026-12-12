@@ -13,6 +13,13 @@ use crate::ui::widgets::{chip, pill_button};
 use egui_phosphor::regular;
 
 const SPEEDS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
+const TARGET_LANGS: [(&str, &str); 5] = [
+    ("", ""),
+    ("vi", "Tiếng Việt"),
+    ("en", "English"),
+    ("ja", "日本語"),
+    ("ko", "한국어"),
+];
 
 pub struct SettingsState<'a> {
     pub signed_in: bool,
@@ -20,6 +27,9 @@ pub struct SettingsState<'a> {
     pub quality: &'a mut AudioQuality,
     pub normalize_volume: &'a mut bool,
     pub playback_speed: &'a mut f32,
+    pub show_lyrics_translation: &'a mut bool,
+    pub show_lyrics_romanization: &'a mut bool,
+    pub lyrics_target_lang: &'a mut String,
     pub sleep_remaining_mins: Option<u64>,
     pub sleep_end_of_track: bool,
     pub eq_enabled: bool,
@@ -35,6 +45,7 @@ pub enum SettingsAction {
     QualityChanged,
     NormalizeChanged,
     SpeedChanged,
+    LyricsPrefsChanged,
     SetSleepTimer(SleepTimerMode),
     OpenEq,
     OpenSignIn,
@@ -179,6 +190,52 @@ pub fn show(ui: &mut Ui, st: SettingsState<'_>) -> Option<SettingsAction> {
             .clicked()
             {
                 action = Some(SettingsAction::SetSleepTimer(SleepTimerMode::EndOfTrack));
+            }
+        });
+        ui.add_space(14.0);
+
+        ui.label(semibold_text(tr(locale, Text::PanelLyrics), 14.5, TEXT));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .checkbox(
+                    st.show_lyrics_translation,
+                    semibold_text(tr(locale, Text::TranslateLyrics), 13.5, TEXT),
+                )
+                .changed()
+            {
+                action = Some(SettingsAction::LyricsPrefsChanged);
+            }
+            ui.add_space(12.0);
+            if ui
+                .checkbox(
+                    st.show_lyrics_romanization,
+                    semibold_text(tr(locale, Text::RomanizeLyrics), 13.5, TEXT),
+                )
+                .changed()
+            {
+                action = Some(SettingsAction::LyricsPrefsChanged);
+            }
+        });
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(tr(locale, Text::LyricsTargetLang))
+                .color(DIM)
+                .size(12.5),
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for (code, name) in TARGET_LANGS {
+                let lbl = if code.is_empty() {
+                    tr(locale, Text::TranslateAuto)
+                } else {
+                    name
+                };
+                let selected = st.lyrics_target_lang == code;
+                if chip(ui, lbl, selected).clicked() && !selected {
+                    *st.lyrics_target_lang = code.to_owned();
+                    action = Some(SettingsAction::LyricsPrefsChanged);
+                }
             }
         });
         ui.add_space(14.0);

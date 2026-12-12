@@ -1,6 +1,6 @@
 [package]
 name = "cobham-ios-ffi"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "C-ABI static library bridge exposing Cobham Music core to SwiftUI on iOS"
 publish = false

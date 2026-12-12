@@ -34,6 +34,16 @@ pub struct Config {
     pub playback_speed: f32,
     /// Per-track lyric timing offsets in milliseconds (`video_id` -> `offset_ms`).
     pub lyric_offsets: HashMap<String, i32>,
+    /// Show translated lyric lines beneath original lyrics.
+    pub show_lyrics_translation: bool,
+    /// Show romanized reading pills for non-Latin lyrics.
+    pub show_lyrics_romanization: bool,
+    /// Target ISO language code for lyric translation (empty = follow UI locale).
+    pub lyrics_target_lang: String,
+    /// Pin mini player above other windows.
+    pub mini_always_on_top: bool,
+    /// Remembered mini-player window size in points.
+    pub mini_size: [f32; 2],
 }
 
 impl Default for Config {
@@ -53,6 +63,11 @@ impl Default for Config {
             normalize_volume: true,
             playback_speed: 1.0,
             lyric_offsets: HashMap::new(),
+            show_lyrics_translation: true,
+            show_lyrics_romanization: true,
+            lyrics_target_lang: String::new(),
+            mini_always_on_top: true,
+            mini_size: [420.0, 164.0],
         }
     }
 }

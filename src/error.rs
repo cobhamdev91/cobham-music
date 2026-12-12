@@ -54,6 +54,7 @@ pub enum StreamError {
     UnexpectedOutput(String),
     Download { status: Option<u16>, detail: String },
     EmptyStream,
+    Cancelled,
 }
 
 impl fmt::Display for StreamError {
@@ -72,6 +73,7 @@ impl fmt::Display for StreamError {
                 detail,
             } => write!(f, "download error: {detail}"),
             Self::EmptyStream => f.write_str("empty audio stream"),
+            Self::Cancelled => f.write_str("download cancelled"),
         }
     }
 }

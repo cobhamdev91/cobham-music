@@ -9,7 +9,10 @@ use sha1::{Digest, Sha1};
 
 use crate::error::ApiError;
 use crate::lyrics::{self, LyricsData};
-pub use parse::{AccountInfo, ArtistInfo, Feed, Item, Kind, Lyrics, ShelfStyle, sized_thumbnail};
+pub use parse::{
+    AccountInfo, ArtistInfo, ArtistPage, Feed, Item, Kind, Lyrics, Shelf, ShelfStyle,
+    sized_thumbnail, ytimg_max,
+};
 pub type HttpClient = reqwest::blocking::Client;
 
 const ORIGIN: &str = "https://music.youtube.com";
@@ -406,12 +409,39 @@ impl Client {
         if is_valid_id(&item.artist_id)
             && let Ok(art_root) = self.call("browse", json!({ "browseId": item.artist_id }))
         {
-            let info = parse::artist_info(&art_root);
+            let mut info = parse::artist_info(&art_root);
             if !info.name.is_empty() {
+                info.artist_id.clone_from(&item.artist_id);
                 details.artist = Some(info);
             }
         }
         details
+    }
+
+    /// Loads a rich Artist profile page (`UC...`) with top songs, albums/singles, and related artists.
+    pub fn artist_page(&self, artist_id: &str) -> Result<ArtistPage, ApiError> {
+        if !is_valid_id(artist_id) {
+            return Err(ApiError::InvalidId);
+        }
+        let root = self.call("browse", json!({ "browseId": artist_id }))?;
+        Ok(parse::artist_page(artist_id, &root))
+    }
+
+    /// Loads the "Related" shelves (similar songs, recommended playlists, similar artists) for `video_id`.
+    pub fn related(&self, video_id: &str) -> Result<Vec<Shelf>, ApiError> {
+        if !is_valid_id(video_id) {
+            return Err(ApiError::InvalidId);
+        }
+        let next_root = self.call("next", json!({ "videoId": video_id, "isAudioOnly": true }))?;
+        let extras = parse::track_extras(&next_root);
+        let Some(rel_id) = extras.related_browse_id else {
+            return Ok(Vec::new());
+        };
+        if !is_valid_id(&rel_id) {
+            return Ok(Vec::new());
+        }
+        let rel_root = self.call("browse", json!({ "browseId": rel_id }))?;
+        Ok(parse::related_shelves(&rel_root))
     }
 
     /// Likes or unlikes a song (requires a signed-in cookie).

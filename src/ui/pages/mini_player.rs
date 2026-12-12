@@ -1,14 +1,16 @@
-//! Compact Always-On-Top Mini Player view with cover art, live lyric line and transport.
+//! Compact Always-On-Top Mini Player view with resizable strip, pin toggle,
+//! cover play/pause, live lyric + translation line, and transport controls.
 
 use std::time::Duration;
 
-use egui::{Align, Color32, Layout, Rect, RichText, Ui, vec2};
+use egui::{Align, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, Ui, vec2};
 use egui_phosphor::{fill, regular};
 
 use crate::api::Item;
 use crate::i18n::{Locale, Text, tr};
 use crate::lyrics::LyricsData;
-use crate::ui::theme::{ACCENT, DIM, MUTED, TEXT, semibold_text};
+use crate::translate::LyricsExtras;
+use crate::ui::theme::{ACCENT, DIM, MUTED, TEXT, icon_fill_family, semibold_text};
 use crate::ui::widgets::{
     cover_with_shadow, fmt_duration, icon_button, play_circle_button, top_seek_bar,
 };
@@ -20,9 +22,13 @@ pub struct MiniPlayerProps<'a> {
     pub loading: bool,
     pub liked: bool,
     pub eq_enabled: bool,
+    pub always_on_top: bool,
     pub position: Duration,
     pub duration: Duration,
     pub lyrics: Option<&'a LyricsData>,
+    pub lyrics_extras: Option<&'a LyricsExtras>,
+    pub show_trans: bool,
+    pub lyric_offset_ms: i32,
     pub seek_drag: &'a mut Option<f32>,
     pub locale: Locale,
 }
@@ -33,6 +39,7 @@ pub enum MiniPlayerAction {
     Next,
     Seek(Duration),
     ToggleLike,
+    TogglePin,
     OpenEq,
     ExitMini,
 }
@@ -42,12 +49,12 @@ pub fn show(ui: &mut Ui, props: MiniPlayerProps<'_>) -> Vec<MiniPlayerAction> {
     let locale = props.locale;
 
     let avail = ui.available_rect_before_wrap();
-    let large_wm = avail.width() > 540.0 || avail.height() > 240.0;
+    let large_wm = avail.width() > 740.0 || avail.height() > 260.0;
     if large_wm {
         // Fallback when a tiling/maximized WM ignores InnerSize: render as a centered floating card.
-        let card_size = vec2(430.0_f32.min(avail.width() - 24.0), 156.0);
+        let card_size = vec2(450.0_f32.min(avail.width() - 24.0), 166.0);
         let card_rect = Rect::from_center_size(avail.center(), card_size);
-        ui.allocate_rect(avail, egui::Sense::hover());
+        ui.allocate_rect(avail, Sense::hover());
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(card_rect)
@@ -59,10 +66,10 @@ pub fn show(ui: &mut Ui, props: MiniPlayerProps<'_>) -> Vec<MiniPlayerAction> {
                         1.0_f32,
                         Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x1a),
                     ))
-                    .corner_radius(egui::CornerRadius::same(14))
+                    .corner_radius(CornerRadius::same(14))
                     .inner_margin(egui::Margin::same(14))
                     .show(ui, |ui| {
-                        render_body(ui, card_rect, 118.0, props, &mut actions, locale);
+                        render_body(ui, card_rect, 128.0, props, &mut actions, locale);
                     });
             },
         );
@@ -94,21 +101,44 @@ fn render_body(
     }
 
     ui.add_space(6.0);
-    let art_size = (panel_h - 14.0).clamp(96.0, 116.0);
+    let art_size = (panel_h - 14.0).clamp(96.0, 124.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
 
         if let Some(cur) = props.current {
-            cover_with_shadow(ui, &cur.thumbnail, art_size, 10);
+            let art_rect = cover_with_shadow(ui, &cur.thumbnail, art_size, 10);
+            let art_resp = ui.interact(art_rect, ui.id().with("mini_art_toggle"), Sense::click());
+            if art_resp.hovered() {
+                ui.painter().rect_filled(
+                    art_rect,
+                    CornerRadius::same(10),
+                    Color32::from_black_alpha(120),
+                );
+                let glyph = if props.playing {
+                    fill::PAUSE
+                } else {
+                    fill::PLAY
+                };
+                ui.painter().text(
+                    art_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    glyph,
+                    FontId::new(26.0, icon_fill_family()),
+                    Color32::WHITE,
+                );
+            }
+            if art_resp.clicked() {
+                actions.push(MiniPlayerAction::TogglePause);
+            }
         } else {
-            ui.allocate_exact_size(vec2(art_size, art_size), egui::Sense::hover());
+            ui.allocate_exact_size(vec2(art_size, art_size), Sense::hover());
         }
 
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            // Top row: track title + restore button
+            // Top row: track title + Pin + Restore buttons
             ui.horizontal(|ui| {
-                let title_w = (ui.available_width() - 36.0).max(80.0);
+                let title_w = (ui.available_width() - 68.0).max(80.0);
                 ui.vertical(|ui| {
                     ui.set_max_width(title_w);
                     if let Some(cur) = props.current {
@@ -133,6 +163,7 @@ fn render_body(
                     }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
                     if icon_button(
                         ui,
                         regular::ARROWS_OUT_SIMPLE,
@@ -145,25 +176,57 @@ fn render_body(
                     {
                         actions.push(MiniPlayerAction::ExitMini);
                     }
+                    let (pin_glyph, pin_col, pin_tip, pin_fill) = if props.always_on_top {
+                        (
+                            fill::PUSH_PIN,
+                            ACCENT,
+                            tr(locale, Text::UnpinOnTopTip),
+                            true,
+                        )
+                    } else {
+                        (regular::PUSH_PIN, DIM, tr(locale, Text::PinOnTopTip), false)
+                    };
+                    if icon_button(ui, pin_glyph, pin_tip, 15.5, pin_col, pin_fill).clicked() {
+                        actions.push(MiniPlayerAction::TogglePin);
+                    }
                 });
             });
 
-            // Live synced lyric line OR elapsed / total timestamp
-            let live_line = props.lyrics.filter(|l| l.is_synced()).and_then(|l| {
-                l.active_index(props.position)
-                    .map(|idx| l.lines[idx].text.as_str())
+            // Live synced lyric line (+ translation if enabled) OR elapsed / total timestamp
+            let active_pair = props.lyrics.filter(|l| l.is_synced()).and_then(|l| {
+                let idx = l.active_index_with_offset(props.position, props.lyric_offset_ms)?;
+                let text = l.lines.get(idx)?.text.as_str();
+                let trans = if props.show_trans {
+                    props
+                        .lyrics_extras
+                        .and_then(|e| e.trans.get(idx))
+                        .and_then(|o| o.as_deref())
+                } else {
+                    None
+                };
+                Some((text, trans))
             });
-            if let Some(line) = live_line
+            if let Some((line, trans)) = active_pair
                 && !line.is_empty()
             {
                 ui.add(
                     egui::Label::new(
                         RichText::new(line)
                             .size(12.0)
-                            .color(Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0xdc)),
+                            .color(Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0xe4)),
                     )
                     .truncate(),
                 );
+                if let Some(t) = trans {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(t)
+                                .size(11.0)
+                                .color(Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x9c)),
+                        )
+                        .truncate(),
+                    );
+                }
             } else if props.duration > Duration::ZERO {
                 let shown = props
                     .seek_drag

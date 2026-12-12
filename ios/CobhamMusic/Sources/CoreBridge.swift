@@ -131,4 +131,24 @@ enum CoreBridge {
             try decode(cobham_resolve_stream_v2(cookie, videoId, quality.rawValue))
         }.value
     }
+
+    static func artistPage(artistId: String, cookie: String = "", lang: String = "en") async throws -> ArtistPage {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_artist_page(cookie, lang, artistId))
+        }.value
+    }
+
+    static func related(videoId: String, cookie: String = "", lang: String = "en") async throws -> [MusicShelf] {
+        try await Task.detached(priority: .utility) {
+            try decode(cobham_related(cookie, lang, videoId))
+        }.value
+    }
+
+    static func translateLyrics(videoId: String, lines: [String], targetLang: String) async throws -> LyricsExtras {
+        let data = try JSONEncoder().encode(lines)
+        let json = String(data: data, encoding: .utf8) ?? "[]"
+        return try await Task.detached(priority: .utility) {
+            try decode(cobham_translate_lyrics(videoId, json, targetLang))
+        }.value
+    }
 }

@@ -34,6 +34,7 @@ pub struct PlayerBarProps<'a> {
 
 pub enum PlayerBarAction {
     TogglePause,
+    RetryStream,
     Prev,
     Next,
     Seek(Duration),
@@ -42,6 +43,7 @@ pub enum PlayerBarAction {
     ToggleShuffle,
     CycleRepeat,
     ToggleLike,
+    OpenArtist(String, String),
     OpenEq,
     OpenLyrics,
     OpenQueue,
@@ -140,12 +142,62 @@ pub fn show(ui: &mut Ui, props: PlayerBarProps<'_>) -> Vec<PlayerBarAction> {
                 if title_resp.clicked() {
                     actions.push(PlayerBarAction::ToggleExpanded);
                 }
-                let (sub, col) = match (props.error, props.loading) {
-                    (Some(e), _) => (e, ERROR),
-                    (None, true) => (tr(locale, Text::Loading), DIM),
-                    _ => (cur.artists.as_str(), DIM),
-                };
-                ui.add(egui::Label::new(RichText::new(sub).color(col).size(12.0)).truncate());
+                match (props.error, props.loading) {
+                    (Some(e), _) => {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.set_max_width((left_w - 110.0).max(60.0));
+                            ui.add(
+                                egui::Label::new(RichText::new(e).color(ERROR).size(11.5))
+                                    .truncate(),
+                            );
+                            if icon_button(
+                                ui,
+                                regular::ARROW_CLOCKWISE,
+                                tr(locale, Text::RetryBtn),
+                                13.0,
+                                ERROR,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                actions.push(PlayerBarAction::RetryStream);
+                            }
+                        });
+                    }
+                    (None, true) => {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(tr(locale, Text::Loading))
+                                    .color(DIM)
+                                    .size(12.0),
+                            )
+                            .truncate(),
+                        );
+                    }
+                    _ => {
+                        let artist_resp = ui.add(
+                            egui::Label::new(RichText::new(&cur.artists).color(DIM).size(12.0))
+                                .truncate()
+                                .sense(if cur.artist_id.is_empty() {
+                                    Sense::hover()
+                                } else {
+                                    Sense::click()
+                                }),
+                        );
+                        if !cur.artist_id.is_empty() {
+                            if artist_resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if artist_resp.clicked() {
+                                actions.push(PlayerBarAction::OpenArtist(
+                                    cur.artist_id.clone(),
+                                    cur.artists.clone(),
+                                ));
+                            }
+                        }
+                    }
+                }
             });
 
             let (heart_col, heart_tip) = if props.liked {

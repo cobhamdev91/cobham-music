@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -127,42 +128,136 @@ fn resolve(
 }
 
 /// YouTube throttles large single requests; fetch in ranged chunks.
-const CHUNK: u64 = 4 * 1024 * 1024;
+const CHUNK: u64 = 2 * 1024 * 1024;
+const READ_BUF: usize = 32 * 1024;
+const CHUNK_RETRIES: u32 = 3;
 
-fn download(http: &reqwest::blocking::Client, info: &Info) -> Result<Vec<u8>, StreamError> {
-    let mut data = Vec::with_capacity(info.filesize.unwrap_or(4 << 20) as usize);
+fn is_retryable_status(status: Option<u16>) -> bool {
+    matches!(status, None | Some(429) | Some(500..=599))
+}
+
+fn resolve_innertube(
+    http: &reqwest::blocking::Client,
+    cookie: &str,
+    video_id: &str,
+    quality: AudioQuality,
+) -> Result<Info, StreamError> {
+    let s =
+        crate::innertube_stream::resolve_ios_stream_with_cookie(http, cookie, video_id, quality)?;
+    let mut headers = HashMap::new();
+    headers.insert("User-Agent".to_owned(), s.user_agent);
+    Ok(Info {
+        url: s.url,
+        duration: s.duration_secs,
+        http_headers: headers,
+        filesize: s.content_length,
+        loudness_db: s.loudness_db,
+    })
+}
+
+fn download_with_progress(
+    http: &reqwest::blocking::Client,
+    info: &Info,
+    cancel: Option<&AtomicBool>,
+    on_progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, StreamError> {
+    let mut known_total = info.filesize;
+    let mut data = Vec::with_capacity(known_total.unwrap_or(4 << 20) as usize);
+    let mut buf = [0u8; READ_BUF];
+
+    on_progress(0, known_total);
+
     loop {
-        let from = data.len() as u64;
-        let mut req = http
-            .get(&info.url)
-            .header("Range", format!("bytes={from}-{}", from + CHUNK - 1));
-        for (k, v) in &info.http_headers {
-            req = req.header(k, v);
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(StreamError::Cancelled);
         }
-        let resp = req.send().map_err(|e| StreamError::Download {
-            status: e.status().map(|s| s.as_u16()),
-            detail: e.to_string(),
-        })?;
-        let mut resp = resp.error_for_status().map_err(|e| StreamError::Download {
-            status: e.status().map(|s| s.as_u16()),
-            detail: e.to_string(),
-        })?;
-        let total = resp
-            .headers()
-            .get("Content-Range")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.rsplit('/').next())
-            .and_then(|v| v.parse::<u64>().ok());
-        let before = data.len();
-        resp.read_to_end(&mut data)
-            .map_err(|e| StreamError::Download {
-                status: None,
-                detail: e.to_string(),
-            })?;
-        if data.len() == before {
+        let from = data.len() as u64;
+        let mut chunk_err = None;
+        let mut got_eof_bytes = 0usize;
+        let mut resp_total = None;
+
+        for retry in 0..CHUNK_RETRIES {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err(StreamError::Cancelled);
+            }
+            if retry > 0 {
+                std::thread::sleep(Duration::from_millis(250 * u64::from(retry)));
+            }
+            let cur_from = data.len() as u64;
+            let mut req = http.get(&info.url).header(
+                "Range",
+                format!("bytes={cur_from}-{}", cur_from + CHUNK - 1),
+            );
+            for (k, v) in &info.http_headers {
+                req = req.header(k, v);
+            }
+            let resp = match req.send().and_then(|r| r.error_for_status()) {
+                Ok(r) => r,
+                Err(e) => {
+                    let status = e.status().map(|s| s.as_u16());
+                    let err = StreamError::Download {
+                        status,
+                        detail: e.to_string(),
+                    };
+                    if is_retryable_status(status) && retry + 1 < CHUNK_RETRIES {
+                        chunk_err = Some(err);
+                        continue;
+                    }
+                    return Err(err);
+                }
+            };
+
+            if resp_total.is_none() {
+                resp_total = resp
+                    .headers()
+                    .get("Content-Range")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.rsplit('/').next())
+                    .and_then(|v| v.parse::<u64>().ok());
+                if resp_total.is_some() {
+                    known_total = resp_total;
+                }
+            }
+
+            let mut reader = resp;
+            let mut read_failed = false;
+            loop {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    return Err(StreamError::Cancelled);
+                }
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        data.extend_from_slice(&buf[..n]);
+                        got_eof_bytes += n;
+                        on_progress(data.len() as u64, known_total);
+                    }
+                    Err(e) => {
+                        let err = StreamError::Download {
+                            status: None,
+                            detail: e.to_string(),
+                        };
+                        if retry + 1 < CHUNK_RETRIES {
+                            chunk_err = Some(err);
+                            read_failed = true;
+                            break;
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+            if !read_failed {
+                chunk_err = None;
+                break;
+            }
+        }
+        if let Some(err) = chunk_err {
+            return Err(err);
+        }
+        if data.len() as u64 == from || got_eof_bytes == 0 {
             break;
         }
-        match total {
+        match known_total {
             Some(t) if (data.len() as u64) < t => continue,
             _ => break,
         }
@@ -175,8 +270,8 @@ fn download(http: &reqwest::blocking::Client, info: &Info) -> Result<Vec<u8>, St
 
 /// Resolves and downloads the audio for `video_id`.
 ///
-/// Some stream URLs YouTube hands out return HTTP 403 immediately; retrying
-/// `resolve` up to 3 times gets a fresh URL.
+/// Retries fresh stream URLs up to 3 times and falls back between `yt-dlp` and
+/// the pure-Rust InnerTube `VISIONOS` / `IOS_PRODUCER` resolver.
 pub fn fetch(
     http: &reqwest::blocking::Client,
     video_id: &str,
@@ -187,7 +282,7 @@ pub fn fetch(
 }
 
 /// Resolves and downloads audio, passing an optional session `cookie` to the pure-Rust
-/// InnerTube fallback when `yt-dlp` is not installed.
+/// InnerTube fallback whenever `yt-dlp` is unavailable or fails.
 pub fn fetch_with_cookie(
     http: &reqwest::blocking::Client,
     cookie: &str,
@@ -195,28 +290,46 @@ pub fn fetch_with_cookie(
     extra_args: &[String],
     quality: AudioQuality,
 ) -> Result<Track, StreamError> {
+    fetch_with_progress(http, cookie, video_id, extra_args, quality, None, |_, _| {})
+}
+
+/// Resolves and downloads audio with incremental byte-progress reporting and optional cancellation.
+pub fn fetch_with_progress(
+    http: &reqwest::blocking::Client,
+    cookie: &str,
+    video_id: &str,
+    extra_args: &[String],
+    quality: AudioQuality,
+    cancel: Option<&AtomicBool>,
+    mut on_progress: impl FnMut(u64, Option<u64>),
+) -> Result<Track, StreamError> {
+    if !is_valid_video_id(video_id) {
+        return Err(StreamError::InvalidVideoId);
+    }
     let mut last_err = None;
-    for attempt in 1..=3 {
-        let info = match resolve(video_id, extra_args, quality) {
-            Ok(i) => i,
-            Err(StreamError::YtdlpNotFound) => {
-                // Automatic pure-Rust fallback when yt-dlp is unavailable.
-                let s = crate::innertube_stream::resolve_ios_stream_with_cookie(
-                    http, cookie, video_id, quality,
-                )?;
-                let mut headers = HashMap::new();
-                headers.insert("User-Agent".to_owned(), s.user_agent);
-                Info {
-                    url: s.url,
-                    duration: s.duration_secs,
-                    http_headers: headers,
-                    filesize: s.content_length,
-                    loudness_db: s.loudness_db,
+    let mut force_innertube = false;
+
+    for attempt in 1_u64..=3 {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err(StreamError::Cancelled);
+        }
+        let info = if force_innertube {
+            resolve_innertube(http, cookie, video_id, quality)?
+        } else {
+            match resolve(video_id, extra_args, quality) {
+                Ok(i) => i,
+                Err(StreamError::InvalidVideoId) => return Err(StreamError::InvalidVideoId),
+                Err(e) => {
+                    log::info!(
+                        "yt-dlp resolve failed for {video_id} ({e}); falling back to InnerTube"
+                    );
+                    force_innertube = true;
+                    resolve_innertube(http, cookie, video_id, quality)?
                 }
             }
-            Err(e) => return Err(e),
         };
-        match download(http, &info) {
+
+        match download_with_progress(http, &info, cancel, &mut on_progress) {
             Ok(bytes) => {
                 return Ok(Track {
                     bytes: bytes.into(),
@@ -224,6 +337,7 @@ pub fn fetch_with_cookie(
                     loudness_db: info.loudness_db,
                 });
             }
+            Err(StreamError::Cancelled) => return Err(StreamError::Cancelled),
             Err(e) => {
                 let forbidden = matches!(
                     e,
@@ -232,11 +346,21 @@ pub fn fetch_with_cookie(
                         ..
                     }
                 );
+                let retryable = forbidden
+                    || matches!(
+                        e,
+                        StreamError::Download { status, .. } if is_retryable_status(status)
+                    );
                 log::info!("download attempt {attempt} for {video_id} failed: {e}");
                 last_err = Some(e);
-                if !forbidden {
+                if forbidden && !force_innertube {
+                    // Switch to pure-Rust InnerTube URL on subsequent attempt if yt-dlp URL 403s.
+                    force_innertube = true;
+                }
+                if !retryable {
                     break;
                 }
+                std::thread::sleep(Duration::from_millis(300 * attempt));
             }
         }
     }

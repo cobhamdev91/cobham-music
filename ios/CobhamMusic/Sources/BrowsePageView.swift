@@ -6,20 +6,28 @@ struct BrowsePageView: View {
     let seed: MusicItem
 
     @State private var page: BrowsePage?
+    @State private var artistPage: ArtistPage?
     @State private var loading = false
     @State private var error: String?
+
+    private var isArtist: Bool {
+        seed.kind == "Artist" || seed.browseId.hasPrefix("UC")
+    }
 
     var body: some View {
         let l10n = player.l10n
         ScrollView {
+            if isArtist, let art = artistPage {
+                artistBody(art, l10n: l10n)
+            } else {
             VStack(spacing: 18) {
                 // Hero header
                 VStack(spacing: 12) {
                     CoverArtwork(
                         urlString: seed.thumbnail,
                         size: 196,
-                        cornerRadius: seed.kind == "Artist" ? 98 : 14,
-                        isCircle: seed.kind == "Artist"
+                        cornerRadius: isArtist ? 98 : 14,
+                        isCircle: isArtist
                     )
                     .shadow(color: .black.opacity(0.45), radius: 18, y: 10)
 
@@ -75,7 +83,7 @@ struct BrowsePageView: View {
                 .padding(.top, 8)
                 .frame(maxWidth: .infinity)
 
-                if loading && page == nil {
+                if loading && page == nil && artistPage == nil {
                     ProgressView().padding(.top, 40)
                 } else if let error {
                     VStack(spacing: 10) {
@@ -111,10 +119,159 @@ struct BrowsePageView: View {
                 }
             }
             .padding(.bottom, 24)
+            }
         }
         .background(AmbientBackdrop(palette: player.ambientPalette, immersive: false))
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+    }
+
+    private func artistBody(_ art: ArtistPage, l10n: L10n) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(spacing: 10) {
+                CoverArtwork(
+                    urlString: art.banner.isEmpty ? seed.thumbnail : art.banner,
+                    size: 180,
+                    cornerRadius: 90,
+                    isCircle: true
+                )
+                .shadow(color: .black.opacity(0.45), radius: 18, y: 10)
+
+                Text(art.name.isEmpty ? seed.title : art.name)
+                    .font(.title.bold())
+                    .multilineTextAlignment(.center)
+
+                let stats = [art.monthlyAudience, art.subscribers.isEmpty ? "" : "\(art.subscribers) \(l10n.subscribersLabel)"]
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " · ")
+                if !stats.isEmpty {
+                    Text(stats)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+
+                if !art.topSongs.isEmpty {
+                    HStack(spacing: 10) {
+                        Button {
+                            player.playList(art.topSongs, startAt: 0, context: art.name)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "play.fill")
+                                Text(l10n.playAll).fontWeight(.semibold)
+                            }
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 10)
+                            .background(Color.white, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            player.shuffle = true
+                            player.playList(art.topSongs, startAt: 0, context: art.name)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "shuffle")
+                                Text(l10n.shuffleLabel).fontWeight(.semibold)
+                            }
+                            .font(.subheadline)
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(Color.white.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.top, 4)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 8)
+
+            if !art.topSongs.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(l10n.artistTopSongs)
+                        .font(.headline.bold())
+                        .padding(.horizontal, 16)
+                    ForEach(Array(art.topSongs.prefix(10).enumerated()), id: \.offset) { idx, item in
+                        MobileTrackRow(
+                            item: item,
+                            isCurrent: player.current?.videoId == item.videoId,
+                            isDownloaded: player.isDownloaded(item.videoId),
+                            onTap: {
+                                player.playList(art.topSongs, startAt: idx, context: art.name)
+                            }
+                        )
+                        .padding(.horizontal, 12)
+                    }
+                }
+            }
+
+            ForEach(art.shelves) { shelf in
+                if !shelf.items.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(shelf.title)
+                            .font(.headline.bold())
+                            .padding(.horizontal, 16)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(spacing: 14) {
+                                ForEach(shelf.items) { item in
+                                    if item.playable {
+                                        Button {
+                                            player.playList([item], startAt: 0, context: item.title)
+                                        } label: {
+                                            artistShelfCard(item: item)
+                                        }
+                                        .buttonStyle(.plain)
+                                    } else {
+                                        NavigationLink(value: item) {
+                                            artistShelfCard(item: item)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                        }
+                    }
+                }
+            }
+
+            if !art.description.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(l10n.aboutArtist)
+                        .font(.headline.bold())
+                    Text(art.description)
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 16)
+            }
+        }
+        .padding(.bottom, 24)
+    }
+
+    private func artistShelfCard(item: MusicItem) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            CoverArtwork(
+                urlString: item.thumbnail,
+                size: 136,
+                cornerRadius: item.kind == "Artist" ? 68 : 10,
+                isCircle: item.kind == "Artist"
+            )
+            Text(item.title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AppTheme.textPrimary)
+                .lineLimit(1)
+            Text(item.subtitle.isEmpty ? item.artists : item.subtitle)
+                .font(.caption2)
+                .foregroundStyle(AppTheme.textSecondary)
+                .lineLimit(1)
+        }
+        .frame(width: 136)
     }
 
     private func load() async {
@@ -122,11 +279,19 @@ struct BrowsePageView: View {
         loading = true
         error = nil
         do {
-            page = try await CoreBridge.browse(
-                browseId: seed.browseId,
-                cookie: player.cookie,
-                lang: player.language.hlCode
-            )
+            if isArtist {
+                artistPage = try await CoreBridge.artistPage(
+                    artistId: seed.browseId,
+                    cookie: player.cookie,
+                    lang: player.language.hlCode
+                )
+            } else {
+                page = try await CoreBridge.browse(
+                    browseId: seed.browseId,
+                    cookie: player.cookie,
+                    lang: player.language.hlCode
+                )
+            }
         } catch {
             self.error = error.localizedDescription
         }

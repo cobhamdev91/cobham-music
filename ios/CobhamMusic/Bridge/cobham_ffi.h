@@ -55,6 +55,15 @@ char *cobham_track_details(
     const char *duration
 );
 
+/// Fetches a rich Artist profile page (top songs, albums/singles, bio).
+char *cobham_artist_page(const char *cookie, const char *lang, const char *artist_id);
+
+/// Fetches Related shelves for a track.
+char *cobham_related(const char *cookie, const char *lang, const char *video_id);
+
+/// Translates and romanizes a JSON string array of lyric lines into target_lang.
+char *cobham_translate_lyrics(const char *video_id, const char *lines_json, const char *target_lang);
+
 /// Resolves a direct playable AAC/MP4 + HLS stream URL anonymously.
 char *cobham_resolve_stream(const char *video_id, const char *quality);
 

@@ -98,6 +98,17 @@ struct L10n {
     var tabCover: String { vi ? "Đang phát" : "Playing" }
     var tabLyrics: String { vi ? "Lời bài hát" : "Lyrics" }
     var tabUpNext: String { vi ? "Tiếp theo" : "Up next" }
+    var tabArtist: String { vi ? "Nghệ sĩ" : "Artist" }
+    var translateLyrics: String { vi ? "Dịch lời" : "Translate" }
+    var romanizeLyrics: String { vi ? "Phiên âm" : "Romanize" }
+    var downloadingTitle: String { vi ? "Đang tải xuống" : "Downloading" }
+    var artistTopSongs: String { vi ? "Bài hát nổi bật" : "Top songs" }
+    var aboutArtist: String { vi ? "Giới thiệu nghệ sĩ" : "About the artist" }
+    var relatedTitle: String { vi ? "Liên quan" : "Related" }
+    var shuffleLabel: String { vi ? "Trộn bài" : "Shuffle" }
+    var radioLabel: String { "Radio" }
+    var showAllLabel: String { vi ? "Xem tất cả" : "Show all" }
+    var subscribersLabel: String { vi ? "người đăng ký" : "subscribers" }
     var syncedBadge: String { vi ? "Đồng bộ" : "Synced" }
     var noLyrics: String { vi ? "Chưa có lời bài hát cho bài này." : "No lyrics available for this track." }
     var queueEmpty: String { vi ? "Hàng đợi trống." : "Queue is empty." }

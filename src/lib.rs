@@ -12,3 +12,4 @@ pub mod lyrics;
 pub mod queue;
 pub mod session;
 pub mod stream;
+pub mod translate;

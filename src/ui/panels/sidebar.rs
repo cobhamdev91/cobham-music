@@ -17,7 +17,7 @@ pub enum Nav {
     Home,
     Explore,
     Search,
-    Liked,
+    Library,
     Downloads,
     Queue,
     Settings,
@@ -28,6 +28,7 @@ pub struct SidebarProps<'a> {
     pub in_subpage: bool,
     pub queue_len: usize,
     pub downloads_len: usize,
+    pub active_downloads_len: usize,
     pub signed_in: bool,
     pub account: Option<&'a AccountInfo>,
     pub playlists: &'a [Item],
@@ -68,14 +69,11 @@ pub fn show(ui: &mut Ui, props: SidebarProps<'_>) -> Option<SidebarAction> {
     } else {
         tr(locale, Text::NavQueue).to_owned()
     };
-    let dl_label = if props.downloads_len > 0 {
-        format!(
-            "{} ({})",
-            tr(locale, Text::NavDownloads),
-            props.downloads_len
-        )
-    } else {
-        tr(locale, Text::NavDownloads).to_owned()
+    let dl_label = match (props.downloads_len, props.active_downloads_len) {
+        (0, 0) => tr(locale, Text::NavDownloads).to_owned(),
+        (d, 0) => format!("{} ({d})", tr(locale, Text::NavDownloads)),
+        (0, a) => format!("{} (↓{a})", tr(locale, Text::NavDownloads)),
+        (d, a) => format!("{} ({d} · ↓{a})", tr(locale, Text::NavDownloads)),
     };
 
     let entries = [
@@ -90,9 +88,9 @@ pub fn show(ui: &mut Ui, props: SidebarProps<'_>) -> Option<SidebarAction> {
             tr(locale, Text::NavExplore).to_owned(),
         ),
         (
-            Nav::Liked,
-            regular::HEART,
-            tr(locale, Text::NavLiked).to_owned(),
+            Nav::Library,
+            regular::BOOKS,
+            tr(locale, Text::NavLibrary).to_owned(),
         ),
         (Nav::Downloads, regular::DOWNLOAD_SIMPLE, dl_label),
         (Nav::Queue, regular::QUEUE, queue_label),

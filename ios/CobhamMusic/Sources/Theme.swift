@@ -86,7 +86,49 @@ struct AmbientPalette: Equatable {
     }
 }
 
-/// Overflow-safe cover artwork view with strict clipping and tap-target boundaries.
+/// Rewrites Google CDN (`=wN-hN` / `=sN`) thumbnail URLs to request sharp Retina pixel sizes.
+enum ImageURL {
+    static func sized(_ urlString: String, width: Int, height: Int) -> String {
+        guard !urlString.isEmpty else { return urlString }
+        if let eqRange = urlString.range(of: "=w") {
+            let prefix = urlString[..<eqRange.lowerBound]
+            let rest = urlString[eqRange.upperBound...]
+            let wDigits = rest.prefix(while: \.isNumber)
+            let afterW = rest.dropFirst(wDigits.count)
+            if !wDigits.isEmpty, afterW.hasPrefix("-h") {
+                let afterHPrefix = afterW.dropFirst(2)
+                let hDigits = afterHPrefix.prefix(while: \.isNumber)
+                if !hDigits.isEmpty {
+                    let suffix = afterHPrefix.dropFirst(hDigits.count)
+                    return "\(prefix)=w\(width)-h\(height)\(suffix)"
+                }
+            }
+        }
+        if (urlString.contains("googleusercontent.com") || urlString.contains("ggpht.com")),
+           let eqIdx = urlString.lastIndex(of: "=") {
+            let opts = urlString[urlString.index(after: eqIdx)...]
+            if opts.hasPrefix("s") {
+                let digits = opts.dropFirst().prefix(while: \.isNumber)
+                if !digits.isEmpty {
+                    let crop = opts.split(separator: "-").contains(where: { $0 == "c" || $0 == "p" }) || width == height
+                    let flag = crop ? "-p" : ""
+                    return "\(urlString[..<eqIdx])=w\(width)-h\(height)\(flag)-l90-rj"
+                }
+            }
+        }
+        return urlString
+    }
+
+    static func bucketedPx(for points: CGFloat) -> Int {
+        let px = Int(ceil(points * 3.0))
+        for bucket in [180, 360, 600, 900] where px <= bucket {
+            return bucket
+        }
+        return 1080
+    }
+}
+
+/// Overflow-safe cover artwork view with Retina pixel sizing, strict clipping, and tap-target boundaries.
 struct CoverArtwork: View {
     let urlString: String
     let size: CGFloat
@@ -94,8 +136,10 @@ struct CoverArtwork: View {
     var isCircle: Bool = false
 
     var body: some View {
+        let px = ImageURL.bucketedPx(for: size)
+        let resolved = ImageURL.sized(urlString, width: px, height: px)
         Group {
-            if let url = URL(string: urlString), !urlString.isEmpty {
+            if let url = URL(string: resolved), !resolved.isEmpty {
                 AsyncImage(url: url) { phase in
                     switch phase {
                     case .success(let img):
