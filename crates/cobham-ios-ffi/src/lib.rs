@@ -10,10 +10,10 @@
 use std::ffi::{CStr, CString, c_char};
 use std::sync::LazyLock;
 
-use cobham_music::api::{Client, Filter, HttpClient, Item};
-use cobham_music::innertube_stream;
-use cobham_music::stream::{self, AudioQuality};
-use cobham_music::translate;
+use cobham_core::api::{Client, Filter, HttpClient, Item};
+use cobham_core::innertube_stream;
+use cobham_core::stream::{self, AudioQuality};
+use cobham_core::translate;
 use serde::Serialize;
 
 static API_HTTP: LazyLock<HttpClient> = LazyLock::new(Client::build_http_client);

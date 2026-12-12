@@ -1,8 +1,8 @@
-**Cobham Music** là ứng dụng nghe nhạc YouTube Music viết thuần bằng **Rust** (`egui` + `symphonia` + `rodio`), không nhúng trình duyệt Chromium nên khởi động tức thì và tiêu thụ RAM/CPU rất thấp.
+**Cobham Music** là ứng dụng nghe nhạc YouTube Music thuần **Rust** hiệu năng cao, hợp nhất lõi engine đầy đủ từ `ytm-rs` vào hệ sinh thái Cobham với giao diện hiện đại, khởi động nhanh và hỗ trợ song ngữ **Tiếng Việt / English**.
 
 ### Tính năng nổi bật
-- **Trang chủ & Khám phá**: tự tải các danh sách gợi ý, tâm trạng, bảng xếp hạng ngay khi mở app; hỗ trợ đăng nhập 1 chạm từ trình duyệt (Linux, macOS, Windows) để đồng bộ playlist dài & bài đã thích.
-- **Lời bài hát chạy đồng bộ, dịch & phiên âm**: lấy lời LRC từ LRCLIB (tự fallback sang YouTube Music), dịch lời & phiên âm đa ngôn ngữ lưu cache cục bộ, chỉnh độ trễ từng bài (`±0.2s`) và bấm vào câu để tua trực tiếp.
-- **Trang Nghệ sĩ, Thông tin & Mini Player**: trang chi tiết nghệ sĩ đầy đủ (Top songs, Albums, tiểu sử, bài liên quan), chế độ Now Playing toàn cửa sổ (`F11`) và **Mini Player** nổi luôn trên cùng có thể thay đổi kích thước (`Ctrl+M`).
-- **Bộ chỉnh âm 6 băng tần & Âm thanh**: bộ lọc biquad DSP thời gian thực với 8 preset, chuẩn hóa âm lượng tự động (`loudnessDb`), tốc độ phát (`0.75x–2.0x`) và hẹn giờ tắt nhạc.
-- **Tải nghe ngoại tuyến có tiến trình & Khôi phục phiên**: hiển thị tiến trình tải real-time (%, MB, huỷ/thử lại), lưu bài hát để phát không cần mạng, tự khôi phục hàng đợi khi mở lại app và tích hợp **MPRIS2** trên Linux.
+- **Trang chủ, Khám phá, Nghệ sĩ & Thư viện đầy đủ**: đề xuất thông minh, trang chi tiết nghệ sĩ, mục Liên quan (Related), quản lý playlist, lịch sử, bài đã thích và tìm kiếm đa phạm vi.
+- **Lời bài hát Karaoke, Dịch & Phiên âm**: hỗ trợ lời đồng bộ từng chữ (word-sync), dịch lời tự động theo ngôn ngữ chọn, hiển thị phiên âm và lưu cache ngoại tuyến.
+- **Giao diện tùy biến & Video nhạc**: hàng chục theme cài sẵn kèm hiệu ứng nền động GPU shader (`WGPU`/`OpenGL`), Mini Player nổi luôn trên cùng, thu gọn xuống khay hệ thống (System Tray) và phát video H.264 ngay trong app.
+- **Kết nối & Âm thanh chuyên sâu**: EQ, hiệu ứng âm thanh, chuẩn hóa âm lượng, phát qua **AirPlay 2** / **Chromecast**, nhận diện bài hát đang phát, phím tắt toàn hệ thống, **Discord Rich Presence**, **Last.fm / ListenBrainz** và **Listen Together (Jam)**.
+- **Tải nghe ngoại tuyến**: tải kèm metadata, ảnh bìa chất lượng cao và theo dõi tiến trình tải trực tiếp.

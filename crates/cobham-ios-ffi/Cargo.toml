@@ -1,6 +1,6 @@
 [package]
 name = "cobham-ios-ffi"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "C-ABI static library bridge exposing Cobham Music core to SwiftUI on iOS"
 publish = false
@@ -10,6 +10,6 @@ name = "cobham_ios_ffi"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-cobham-music = { path = "../..", default-features = false }
+cobham-core = { path = "../cobham-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -6,7 +6,7 @@ on:
       - main
     paths:
       - "ios/**"
-      - "src/**"
+      - "crates/cobham-core/**"
       - "crates/cobham-ios-ffi/**"
       - "Cargo.toml"
       - "cobham-app.json"

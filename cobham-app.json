@@ -3,10 +3,10 @@
   "id": "cobham-music",
   "name": "Cobham Music",
   "summary": {
-    "vi": "Ứng dụng nghe nhạc YouTube Music thuần Rust siêu nhẹ, có lời đồng bộ, EQ 6 băng tần và tải nghe ngoại tuyến",
-    "en": "Lightweight native Rust YouTube Music desktop client with synced lyrics, 6-band EQ, MPRIS2 and offline downloads"
+    "vi": "Ứng dụng nghe nhạc YouTube Music thuần Rust hiệu năng cao với karaoke, dịch lời, giao diện tùy biến, AirPlay/Cast và tải nghe ngoại tuyến",
+    "en": "Full-featured native Rust YouTube Music desktop client with karaoke & translated lyrics, custom themes, AirPlay/Cast, and offline downloads"
   },
-  "version": "0.3.0",
+  "version": "0.4.0",
   "category": "media",
   "tags": [
     "music",
