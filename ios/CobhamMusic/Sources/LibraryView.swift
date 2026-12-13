@@ -1,14 +1,24 @@
 import SwiftUI
 
-/// Personal YouTube Music Library tab: Account status, Liked Songs, Playlists, Saved Albums, and History.
+/// Personal YouTube Music Library tab: Liked Songs, Playlists (+ creation), Albums, Artists, Podcasts, Uploads & History.
 struct LibraryView: View {
     @EnvironmentObject private var player: AudioPlayerManager
 
-    enum SectionTab: Hashable { case playlists, albums, history }
+    enum SectionTab: Hashable, CaseIterable {
+        case playlists, albums, artists, podcasts, uploads, history
+    }
+
     @State private var section: SectionTab = .playlists
     @State private var showSignIn = false
+    @State private var showCreatePlaylist = false
+    @State private var newPlaylistTitle = ""
+    @State private var creatingPlaylist = false
+
     @State private var playlists: [MusicItem] = []
     @State private var albums: [MusicItem] = []
+    @State private var artists: [MusicItem] = []
+    @State private var podcasts: [MusicItem] = []
+    @State private var uploads: [MusicItem] = []
     @State private var history: [MusicItem] = []
     @State private var loading = false
     @State private var error: String?
@@ -26,6 +36,26 @@ struct LibraryView: View {
             .background(AmbientBackdrop(palette: player.ambientPalette, immersive: false))
             .navigationTitle(l10n.tabLibrary)
             .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                if player.isSignedIn {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            newPlaylistTitle = ""
+                            showCreatePlaylist = true
+                        } label: {
+                            Image(systemName: "plus")
+                                .foregroundStyle(player.accent)
+                        }
+                    }
+                }
+            }
+            .alert(l10n.newPlaylistLabel, isPresented: $showCreatePlaylist) {
+                TextField(l10n.playlistTitleLabel, text: $newPlaylistTitle)
+                Button(l10n.cancel, role: .cancel) {}
+                Button(l10n.saveLabel) {
+                    Task { await createPlaylist() }
+                }
+            }
             .navigationDestination(for: MusicItem.self) { item in
                 BrowsePageView(seed: item)
             }
@@ -45,6 +75,9 @@ struct LibraryView: View {
             } else {
                 playlists = []
                 albums = []
+                artists = []
+                podcasts = []
+                uploads = []
                 history = []
             }
         }
@@ -54,7 +87,7 @@ struct LibraryView: View {
         VStack(spacing: 16) {
             Image(systemName: "person.crop.circle.badge.plus")
                 .font(.system(size: 52))
-                .foregroundStyle(AppTheme.accent)
+                .foregroundStyle(player.accent)
             Text(l10n.librarySignedOutTitle)
                 .font(.title3.bold())
                 .multilineTextAlignment(.center)
@@ -73,7 +106,7 @@ struct LibraryView: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
-                .background(AppTheme.accent, in: Capsule())
+                .background(player.accent, in: Capsule())
             }
             .buttonStyle(.plain)
             .padding(.top, 4)
@@ -81,10 +114,20 @@ struct LibraryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func sectionLabel(_ tab: SectionTab, l10n: L10n) -> String {
+        switch tab {
+        case .playlists: return l10n.filterPlaylists
+        case .albums: return l10n.filterAlbums
+        case .artists: return l10n.filterArtists
+        case .podcasts: return l10n.filterPodcasts
+        case .uploads: return l10n.filterUploads
+        case .history: return l10n.libraryHistory
+        }
+    }
+
     private func signedInBody(l10n: L10n) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                // Account card + Liked Songs shortcut
                 VStack(spacing: 10) {
                     if let acc = player.account {
                         HStack(spacing: 12) {
@@ -123,7 +166,7 @@ struct LibraryView: View {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .fill(
                                         LinearGradient(
-                                            colors: [AppTheme.accent, Color.purple.opacity(0.85)],
+                                            colors: [player.accent, Color.purple.opacity(0.85)],
                                             startPoint: .topLeading,
                                             endPoint: .bottomTrailing
                                         )
@@ -153,13 +196,28 @@ struct LibraryView: View {
                 }
                 .padding(.horizontal, 16)
 
-                Picker("", selection: $section) {
-                    Text(l10n.filterPlaylists).tag(SectionTab.playlists)
-                    Text(l10n.filterAlbums).tag(SectionTab.albums)
-                    Text(l10n.libraryHistory).tag(SectionTab.history)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(SectionTab.allCases, id: \.self) { tab in
+                            let selected = section == tab
+                            Button {
+                                section = tab
+                            } label: {
+                                Text(sectionLabel(tab, l10n: l10n))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(selected ? .black : .white)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(selected ? Color.white : Color.white.opacity(0.12))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
 
                 if loading && currentItemsEmpty {
                     HStack {
@@ -171,7 +229,7 @@ struct LibraryView: View {
                     VStack(spacing: 10) {
                         Text(error)
                             .font(.footnote)
-                            .foregroundStyle(AppTheme.accent)
+                            .foregroundStyle(player.accent)
                             .multilineTextAlignment(.center)
                         Button(l10n.retry) { Task { await loadLibrary(force: true) } }
                             .buttonStyle(.bordered)
@@ -181,51 +239,17 @@ struct LibraryView: View {
                 } else {
                     switch section {
                     case .playlists:
-                        if playlists.isEmpty {
-                            emptyHint(l10n.noResults)
-                        } else {
-                            LazyVStack(spacing: 4) {
-                                ForEach(Array(playlists.enumerated()), id: \.offset) { _, pl in
-                                    NavigationLink(value: pl) {
-                                        MobileBrowseRow(item: pl)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                        }
+                        browseList(playlists, emptyMsg: l10n.noResults)
                     case .albums:
-                        if albums.isEmpty {
-                            emptyHint(l10n.noResults)
-                        } else {
-                            LazyVStack(spacing: 4) {
-                                ForEach(Array(albums.enumerated()), id: \.offset) { _, alb in
-                                    NavigationLink(value: alb) {
-                                        MobileBrowseRow(item: alb)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                        }
+                        browseList(albums, emptyMsg: l10n.noResults)
+                    case .artists:
+                        browseList(artists, emptyMsg: l10n.noResults)
+                    case .podcasts:
+                        browseList(podcasts, emptyMsg: l10n.noResults)
+                    case .uploads:
+                        trackList(uploads, context: l10n.filterUploads, emptyMsg: l10n.noResults)
                     case .history:
-                        if history.isEmpty {
-                            emptyHint(l10n.noResults)
-                        } else {
-                            LazyVStack(spacing: 4) {
-                                ForEach(Array(history.enumerated()), id: \.offset) { idx, item in
-                                    MobileTrackRow(
-                                        item: item,
-                                        isCurrent: player.current?.videoId == item.videoId,
-                                        isDownloaded: player.isDownloaded(item.videoId),
-                                        onTap: {
-                                            player.playList(history, startAt: idx, context: l10n.libraryHistory)
-                                        }
-                                    )
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                        }
+                        trackList(history, context: l10n.libraryHistory, emptyMsg: l10n.noResults)
                     }
                 }
             }
@@ -235,10 +259,49 @@ struct LibraryView: View {
         .refreshable { await loadLibrary(force: true) }
     }
 
+    @ViewBuilder
+    private func browseList(_ items: [MusicItem], emptyMsg: String) -> some View {
+        if items.isEmpty {
+            emptyHint(emptyMsg)
+        } else {
+            LazyVStack(spacing: 4) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, it in
+                    NavigationLink(value: it) {
+                        MobileBrowseRow(item: it)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+    }
+
+    @ViewBuilder
+    private func trackList(_ tracks: [MusicItem], context: String, emptyMsg: String) -> some View {
+        if tracks.isEmpty {
+            emptyHint(emptyMsg)
+        } else {
+            LazyVStack(spacing: 4) {
+                ForEach(Array(tracks.enumerated()), id: \.offset) { idx, item in
+                    MobileTrackRow(
+                        item: item,
+                        isCurrent: player.current?.videoId == item.videoId,
+                        isDownloaded: player.isDownloaded(item.videoId),
+                        onTap: { player.playList(tracks, startAt: idx, context: context) }
+                    )
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+    }
+
     private var currentItemsEmpty: Bool {
         switch section {
         case .playlists: return playlists.isEmpty
         case .albums: return albums.isEmpty
+        case .artists: return artists.isEmpty
+        case .podcasts: return podcasts.isEmpty
+        case .uploads: return uploads.isEmpty
         case .history: return history.isEmpty
         }
     }
@@ -251,21 +314,37 @@ struct LibraryView: View {
             .padding(.top, 40)
     }
 
+    private func createPlaylist() async {
+        let title = newPlaylistTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, !creatingPlaylist else { return }
+        creatingPlaylist = true
+        defer { creatingPlaylist = false }
+        if (try? await CoreBridge.createPlaylist(title: title, cookie: player.cookie, lang: player.language.hlCode)) != nil {
+            await loadLibrary(force: true)
+        }
+    }
+
     private func loadLibrary(force: Bool) async {
         guard player.isSignedIn else { return }
-        if !force && (!playlists.isEmpty || !albums.isEmpty || !history.isEmpty) { return }
+        if !force && (!playlists.isEmpty || !albums.isEmpty || !artists.isEmpty || !podcasts.isEmpty || !uploads.isEmpty || !history.isEmpty) { return }
         loading = true
         error = nil
         let c = player.cookie
         let l = player.language.hlCode
         async let pls = try? CoreBridge.libraryPlaylists(cookie: c, lang: l)
         async let albs = try? CoreBridge.libraryAlbums(cookie: c, lang: l)
+        async let arts = try? CoreBridge.libraryArtists(cookie: c, lang: l)
+        async let pods = try? CoreBridge.libraryPodcasts(cookie: c, lang: l)
+        async let ups = try? CoreBridge.uploads(cookie: c, lang: l)
         async let hist = try? CoreBridge.history(cookie: c, lang: l)
-        let (p, a, h) = await (pls, albs, hist)
+        let (p, a, ar, po, up, h) = await (pls, albs, arts, pods, ups, hist)
         if let p { playlists = p }
         if let a { albums = a }
+        if let ar { artists = ar }
+        if let po { podcasts = po }
+        if let up { uploads = up }
         if let h { history = h }
-        if p == nil && a == nil && h == nil {
+        if p == nil && a == nil && ar == nil && po == nil && up == nil && h == nil {
             error = player.l10n.libraryLoadFailed
         }
         loading = false

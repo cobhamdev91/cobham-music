@@ -1,9 +1,29 @@
 import SwiftUI
 import UIKit
 
+enum AccentPreset: String, CaseIterable, Identifiable {
+    case crimson, ocean, emerald, amber, violet
+    var id: String { rawValue }
+
+    var color: Color {
+        switch self {
+        case .crimson: return Color(red: 1.0, green: 0.26, blue: 0.38)
+        case .ocean: return Color(red: 0.20, green: 0.62, blue: 1.0)
+        case .emerald: return Color(red: 0.16, green: 0.80, blue: 0.52)
+        case .amber: return Color(red: 1.0, green: 0.66, blue: 0.18)
+        case .violet: return Color(red: 0.66, green: 0.44, blue: 1.0)
+        }
+    }
+
+    static var saved: AccentPreset {
+        let raw = UserDefaults.standard.string(forKey: "accent_preset") ?? "crimson"
+        return AccentPreset(rawValue: raw) ?? .crimson
+    }
+}
+
 /// Single source of truth for Cobham Music iOS colors, layout tokens, and reusable visual helpers.
 enum AppTheme {
-    static let accent = Color(red: 1.0, green: 0.26, blue: 0.38)
+    static var accent: Color { AccentPreset.saved.color }
     static let obsidian = Color(red: 0.055, green: 0.055, blue: 0.068)
     static let surface = Color(red: 0.11, green: 0.11, blue: 0.13)
     static let card = Color.white.opacity(0.06)
@@ -75,7 +95,6 @@ struct AmbientPalette: Equatable {
                 }
             }
             guard wSum > 0 else { return AppTheme.obsidian }
-            // Keep background rich yet dark enough for crisp white text readability.
             let r = min(0.42, (rSum / wSum) * 0.55 + 0.06)
             let g = min(0.42, (gSum / wSum) * 0.55 + 0.06)
             let b = min(0.46, (bSum / wSum) * 0.55 + 0.08)

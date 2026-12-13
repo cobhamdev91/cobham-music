@@ -4,11 +4,76 @@ import MediaPlayer
 import SwiftUI
 import UIKit
 
-/// Manages iOS background audio playback (`AVPlayer` + `AVAudioSession`),
-/// interruption & route-change resilience, Lock Screen / Dynamic Island metadata,
-/// Fisher-Yates shuffle deck with next-track prefetching, session resume,
-/// Keychain-backed account state, Like sync, Sleep Timer, Playback Speed,
-/// Loudness Normalization, synced lyrics with timing offsets, and offline downloads.
+/// Streams delegate reporting download progress back without per-byte allocations.
+private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate {
+    private let onProgress: (UInt64, UInt64?) -> Void
+    private var continuation: CheckedContinuation<URL, Error>?
+
+    init(onProgress: @escaping (UInt64, UInt64?) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func awaitFile(task: URLSessionDownloadTask) async throws -> URL {
+        try await withCheckedThrowingContinuation { cont in
+            self.continuation = cont
+            task.resume()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let expected: UInt64? = totalBytesExpectedToWrite > 0 ? UInt64(totalBytesExpectedToWrite) : nil
+        onProgress(UInt64(max(0, totalBytesWritten)), expected)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let err = NSError(
+                domain: "CobhamDownload",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"]
+            )
+            continuation?.resume(throwing: err)
+            continuation = nil
+            return
+        }
+        // Copy out before AV/URLSession cleans up `location`.
+        let tempCopy = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + ".m4a")
+        do {
+            try FileManager.default.copyItem(at: location, to: tempCopy)
+            continuation?.resume(returning: tempCopy)
+            continuation = nil
+        } catch {
+            continuation?.resume(throwing: error)
+            continuation = nil
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        if let error {
+            continuation?.resume(throwing: error)
+            continuation = nil
+        }
+    }
+}
+
+/// Manages iOS background audio/video playback, `AVAudioEngine` DSP (6-band EQ + Pitch/Transpose),
+/// SponsorBlock auto-skipping, Lock Screen / Dynamic Island metadata, shuffle deck, Keychain-backed
+/// session state, fast multi-song offline downloads with folder grouping, and four-locale i18n.
 @MainActor
 final class AudioPlayerManager: ObservableObject {
     @Published var queue: [MusicItem] = []
@@ -25,9 +90,85 @@ final class AudioPlayerManager: ObservableObject {
     @Published var relatedShelves: [MusicShelf] = []
     @Published var ambientPalette: AmbientPalette = .default
     @Published var errorMessage: String?
+
     @Published var downloads: [DownloadedItem] = []
     @Published var downloadingIDs: Set<String> = []
     @Published var activeDownloads: [ActiveDownload] = []
+    @Published var keptCollections: [KeptCollection] = []
+
+    @Published var videoMode: Bool = false
+    @Published var currentVideoHlsUrl: String?
+    var canPlayVideo: Bool { currentVideoHlsUrl != nil }
+
+    @Published var sponsorSegments: [SponsorSegment] = []
+    @Published var sponsorToast: String?
+    private var skippedSegments: Set<String> = []
+
+    @Published var eqPayload: EqPresetsPayload?
+    @Published var eqConfig: EqConfig = {
+        if let data = UserDefaults.standard.data(forKey: "eq_config"),
+           let decoded = try? JSONDecoder().decode(EqConfig.self, from: data) {
+            return decoded
+        }
+        return EqConfig()
+    }() {
+        didSet {
+            if let data = try? JSONEncoder().encode(eqConfig) {
+                UserDefaults.standard.set(data, forKey: "eq_config")
+            }
+            applyDspOrPromoteEngine()
+        }
+    }
+
+    @Published var pitchSemitones: Int = {
+        let v = UserDefaults.standard.integer(forKey: "pitch_semitones")
+        return min(max(v, -12), 12)
+    }() {
+        didSet {
+            let clamped = min(max(pitchSemitones, -12), 12)
+            UserDefaults.standard.set(clamped, forKey: "pitch_semitones")
+            applyDspOrPromoteEngine()
+        }
+    }
+
+    @Published var sponsorBlockEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: "sponsorblock_enabled") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "sponsorblock_enabled")
+    }() {
+        didSet {
+            UserDefaults.standard.set(sponsorBlockEnabled, forKey: "sponsorblock_enabled")
+        }
+    }
+
+    @Published var accentPreset: AccentPreset = AccentPreset.saved {
+        didSet {
+            UserDefaults.standard.set(accentPreset.rawValue, forKey: "accent_preset")
+        }
+    }
+
+    var accent: Color { accentPreset.color }
+
+    @Published var contentCountry: ContentCountry = {
+        let raw = UserDefaults.standard.string(forKey: "content_country") ?? ""
+        return ContentCountry(rawValue: raw) ?? .auto
+    }() {
+        didSet {
+            UserDefaults.standard.set(contentCountry.rawValue, forKey: "content_country")
+        }
+    }
+
+    @Published var lyricsFontScale: LyricsFontScale = {
+        let raw = UserDefaults.standard.string(forKey: "lyrics_font_scale") ?? "standard"
+        return LyricsFontScale(rawValue: raw) ?? .standard
+    }() {
+        didSet { UserDefaults.standard.set(lyricsFontScale.rawValue, forKey: "lyrics_font_scale") }
+    }
+
+    @Published var lyricsCentered: Bool = {
+        UserDefaults.standard.bool(forKey: "lyrics_centered")
+    }() {
+        didSet { UserDefaults.standard.set(lyricsCentered, forKey: "lyrics_centered") }
+    }
 
     @Published var showLyricsTranslation: Bool = {
         if UserDefaults.standard.object(forKey: "show_lyrics_translation") == nil { return true }
@@ -91,10 +232,12 @@ final class AudioPlayerManager: ObservableObject {
         didSet {
             let clamped = min(max(playbackSpeed, 0.5), 2.0)
             UserDefaults.standard.set(clamped, forKey: "playback_speed")
-            if isPlaying {
+            if usingProAudio {
+                proAudio.applyDSP(rate: clamped, pitchSemitones: pitchSemitones, eq: eqConfig, volume: computedGain())
+            } else if isPlaying {
                 player.rate = clamped
-                updateNowPlayingElapsed()
             }
+            updateNowPlayingElapsed()
         }
     }
 
@@ -110,6 +253,7 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     var l10n: L10n { L10n(language: language) }
+    var glCode: String { contentCountry.rawValue }
 
     var current: MusicItem? {
         guard let idx = currentIndex, queue.indices.contains(idx) else { return nil }
@@ -131,7 +275,13 @@ final class AudioPlayerManager: ObservableObject {
         sleepDeadline != nil || sleepEndOfTrack
     }
 
+    var avPlayer: AVPlayer { player }
+
     private let player = AVPlayer()
+    private let proAudio = ProAudioController()
+    private var usingProAudio = false
+    private var dspTimer: Timer?
+
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
@@ -140,6 +290,7 @@ final class AudioPlayerManager: ObservableObject {
     private var statusObserver: NSKeyValueObservation?
     private var loadTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
+    private var dspCacheTask: Task<Void, Never>?
     private var downloadTasks: [String: Task<Void, Never>] = [:]
     private var activePlayFallbackURL: String?
     private var activePlayRetriedFresh = false
@@ -164,8 +315,17 @@ final class AudioPlayerManager: ObservableObject {
             .appendingPathComponent("Downloads", isDirectory: true)
     }
 
+    private var streamCacheDir: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("StreamAudioCache", isDirectory: true)
+    }
+
     private var downloadsIndexURL: URL {
         downloadsDir.appendingPathComponent("index.json")
+    }
+
+    private var keptCollectionsURL: URL {
+        downloadsDir.appendingPathComponent("kept.json")
     }
 
     private var sessionURL: URL {
@@ -174,13 +334,233 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     init() {
+        eqPayload = CoreBridge.eqPresets()
         configureAudioSession()
         configureRemoteCommands()
         installObservers()
+        proAudio.onEnded = { [weak self] in
+            guard let self else { return }
+            if self.sleepEndOfTrack {
+                self.sleepEndOfTrack = false
+                self.pause()
+            } else {
+                self.next(automatic: true)
+            }
+        }
         reloadDownloads()
+        reloadKeptCollections()
         restoreSession()
         if isSignedIn {
             Task { await refreshAccount() }
+        }
+        Task { await syncKeptCollections() }
+    }
+
+    // MARK: - DSP & EQ Presets
+
+    private var needsProAudioDSP: Bool {
+        !videoMode && (eqConfig.enabled || pitchSemitones != 0)
+    }
+
+    func selectEqPreset(_ presetId: String) {
+        let presets = eqPayload?.presets ?? EqConfig.fallbackPresets
+        if let match = presets.first(where: { $0.id == presetId }) {
+            eqConfig = EqConfig(enabled: presetId != "flat", presetId: presetId, bands: match.gains)
+        }
+    }
+
+    func setEqBand(index: Int, db: Float) {
+        guard eqConfig.bands.indices.contains(index) else { return }
+        var next = eqConfig
+        next.bands[index] = min(max(db, -12), 12)
+        next.presetId = "custom"
+        next.enabled = true
+        eqConfig = next
+    }
+
+    func resetEq() {
+        eqConfig = EqConfig()
+    }
+
+    private func computedGain() -> Float {
+        guard normalizeVolume, let db = currentLoudnessDb, db.isFinite else {
+            return 1.0
+        }
+        let corrDb = min(0.0, max(-12.0, -db))
+        let gain = Float(pow(10.0, corrDb / 20.0))
+        return min(max(gain, 0.2), 1.0)
+    }
+
+    private func applyLoudnessVolume() {
+        let vol = computedGain()
+        if usingProAudio {
+            proAudio.applyDSP(rate: playbackSpeed, pitchSemitones: pitchSemitones, eq: eqConfig, volume: vol)
+        } else {
+            player.volume = vol
+        }
+    }
+
+    private func applyDspOrPromoteEngine() {
+        let vol = computedGain()
+        if usingProAudio {
+            proAudio.applyDSP(rate: playbackSpeed, pitchSemitones: pitchSemitones, eq: eqConfig, volume: vol)
+            return
+        }
+        guard needsProAudioDSP, let cur = current else { return }
+        if let local = resolvedLocalPlayableURL(for: cur.videoId) {
+            promoteToProAudio(fileURL: local, trackId: cur.videoId, startAt: position)
+        } else if let cached = cachedStream(for: cur.videoId) {
+            cacheStreamForProAudio(stream: cached, videoId: cur.videoId)
+        }
+    }
+
+    private func promoteToProAudio(fileURL: URL, trackId: String, startAt: Double) {
+        guard current?.videoId == trackId, !videoMode else { return }
+        let wasPlaying = isPlaying
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        do {
+            let dur = try proAudio.load(
+                fileURL: fileURL,
+                startAt: startAt,
+                autoPlay: wasPlaying,
+                rate: playbackSpeed,
+                pitchSemitones: pitchSemitones,
+                eq: eqConfig,
+                volume: computedGain()
+            )
+            usingProAudio = true
+            if dur.isFinite && dur > 0 {
+                duration = dur
+            }
+            position = startAt
+            startDspTimerIfNeeded()
+            updateNowPlayingInfo()
+        } catch {
+            usingProAudio = false
+        }
+    }
+
+    private func cacheStreamForProAudio(stream: ResolvedStream, videoId: String) {
+        guard let url = URL(string: stream.url) else { return }
+        dspCacheTask?.cancel()
+        let dest = streamCacheURL(for: videoId)
+        dspCacheTask = Task {
+            if let dest, FileManager.default.fileExists(atPath: dest.path) {
+                if current?.videoId == videoId, needsProAudioDSP, !usingProAudio {
+                    promoteToProAudio(fileURL: dest, trackId: videoId, startAt: position)
+                }
+                return
+            }
+            guard let dest else { return }
+            var req = URLRequest(url: url)
+            req.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
+            let config = URLSessionConfiguration.default
+            let delegate = DownloadProgressDelegate { _, _ in }
+            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
+            do {
+                let tmp = try await delegate.awaitFile(task: session.downloadTask(with: req))
+                try FileManager.default.createDirectory(at: streamCacheDir, withIntermediateDirectories: true)
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    try? FileManager.default.removeItem(at: dest)
+                }
+                try FileManager.default.moveItem(at: tmp, to: dest)
+                pruneStreamCacheIfNeeded()
+                if current?.videoId == videoId, needsProAudioDSP, !usingProAudio {
+                    promoteToProAudio(fileURL: dest, trackId: videoId, startAt: position)
+                }
+            } catch {
+                // Keep streaming via AVPlayer silently if direct audio cache fails.
+            }
+        }
+    }
+
+    private func streamCacheURL(for videoId: String) -> URL? {
+        guard isValidId(videoId) else { return nil }
+        return streamCacheDir.appendingPathComponent("\(videoId).m4a")
+    }
+
+    private func resolvedLocalPlayableURL(for videoId: String) -> URL? {
+        if let dl = localAudioURL(for: videoId), FileManager.default.fileExists(atPath: dl.path) {
+            return dl
+        }
+        if let sc = streamCacheURL(for: videoId), FileManager.default.fileExists(atPath: sc.path) {
+            return sc
+        }
+        return nil
+    }
+
+    private func pruneStreamCacheIfNeeded() {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: streamCacheDir,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+            options: .skipsHiddenFiles
+        ) else { return }
+        var total: UInt64 = 0
+        var entries: [(URL, UInt64, Date)] = []
+        for u in urls {
+            let vals = try? u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let sz = UInt64(max(0, vals?.fileSize ?? 0))
+            let dt = vals?.contentModificationDate ?? Date.distantPast
+            total += sz
+            entries.append((u, sz, dt))
+        }
+        let maxBytes: UInt64 = 250 * 1024 * 1024
+        guard total > maxBytes else { return }
+        entries.sort { $0.2 < $1.2 }
+        for (u, sz, _) in entries where total > maxBytes {
+            try? FileManager.default.removeItem(at: u)
+            total -= sz
+        }
+    }
+
+    private func startDspTimerIfNeeded() {
+        dspTimer?.invalidate()
+        dspTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.usingProAudio, self.isPlaying else { return }
+                let sec = self.proAudio.currentPosition()
+                if sec.isFinite && sec >= 0 {
+                    self.handleTick(sec: sec)
+                }
+            }
+        }
+    }
+
+    // MARK: - Video Mode Switching
+
+    func setVideoMode(_ enabled: Bool) {
+        guard videoMode != enabled else { return }
+        if enabled && !canPlayVideo { return }
+        let curPos = position
+        let wasPlaying = isPlaying
+        videoMode = enabled
+        guard let item = current, let stream = cachedStream(for: item.videoId) else { return }
+
+        if enabled, let vidStr = stream.videoHlsUrl, let vidURL = URL(string: vidStr) {
+            if usingProAudio {
+                proAudio.stop()
+                usingProAudio = false
+                dspTimer?.invalidate()
+            }
+            let pItem = makePlayerItem(url: vidURL, userAgent: stream.userAgent)
+            pendingResumeSeek = curPos > 1 ? curPos : nil
+            observeItem(pItem, trackId: item.videoId)
+            player.replaceCurrentItem(with: pItem)
+            if wasPlaying { resume() }
+        } else {
+            // Switch back to audio stream or DSP path.
+            if let local = resolvedLocalPlayableURL(for: item.videoId), needsProAudioDSP {
+                promoteToProAudio(fileURL: local, trackId: item.videoId, startAt: curPos)
+                if wasPlaying { resume() }
+            } else if let url = URL(string: stream.hlsUrl ?? stream.url) {
+                let pItem = makePlayerItem(url: url, userAgent: stream.userAgent)
+                pendingResumeSeek = curPos > 1 ? curPos : nil
+                observeItem(pItem, trackId: item.videoId)
+                player.replaceCurrentItem(with: pItem)
+                if wasPlaying { resume() }
+            }
         }
     }
 
@@ -222,23 +602,14 @@ final class AudioPlayerManager: ObservableObject {
         }
         let id = item.videoId
         let nextLike = !likedIDs.contains(id)
-        if nextLike {
-            likedIDs.insert(id)
-        } else {
-            likedIDs.remove(id)
-        }
+        if nextLike { likedIDs.insert(id) } else { likedIDs.remove(id) }
         let c = cookie
         let l = language.hlCode
         Task {
             do {
                 _ = try await CoreBridge.setLike(videoId: id, like: nextLike, cookie: c, lang: l)
             } catch {
-                // Roll back optimistic toggle on network/API failure
-                if nextLike {
-                    likedIDs.remove(id)
-                } else {
-                    likedIDs.insert(id)
-                }
+                if nextLike { likedIDs.remove(id) } else { likedIDs.insert(id) }
                 errorMessage = error.localizedDescription
             }
         }
@@ -318,21 +689,45 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    private func handleTick(sec: Double) {
+        position = sec
+        updateNowPlayingElapsed()
+        if sponsorBlockEnabled, isPlaying {
+            for seg in sponsorSegments where !skippedSegments.contains(seg.id) {
+                if seg.fits(duration: duration), sec >= seg.start, sec < seg.end - 0.5 {
+                    skippedSegments.insert(seg.id)
+                    seek(to: seg.end)
+                    showSponsorToast()
+                    break
+                }
+            }
+        }
+        if let deadline = sleepDeadline, Date() >= deadline {
+            sleepDeadline = nil
+            pause()
+        }
+        if isPlaying && Date().timeIntervalSince(lastSavedSessionAt) > 10 {
+            saveSession()
+        }
+    }
+
+    private func showSponsorToast() {
+        sponsorToast = l10n.skippedSegmentToast
+        Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if sponsorToast == l10n.skippedSegmentToast {
+                sponsorToast = nil
+            }
+        }
+    }
+
     private func installObservers() {
         let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            guard let self else { return }
+            guard let self, !self.usingProAudio else { return }
             let sec = time.seconds
             if sec.isFinite && sec >= 0 {
-                self.position = sec
-                self.updateNowPlayingElapsed()
-                if let deadline = self.sleepDeadline, Date() >= deadline {
-                    self.sleepDeadline = nil
-                    self.pause()
-                }
-                if self.isPlaying && Date().timeIntervalSince(self.lastSavedSessionAt) > 10 {
-                    self.saveSession()
-                }
+                self.handleTick(sec: sec)
             }
         }
         endObserver = NotificationCenter.default.addObserver(
@@ -341,7 +736,7 @@ final class AudioPlayerManager: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, !self.usingProAudio else { return }
                 if self.sleepEndOfTrack {
                     self.sleepEndOfTrack = false
                     self.pause()
@@ -357,9 +752,10 @@ final class AudioPlayerManager: ObservableObject {
         ) { [weak self] note in
             let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             Task { @MainActor in
-                self?.isPlaying = false
-                self?.isLoading = false
-                self?.errorMessage = err?.localizedDescription ?? "Playback failed."
+                guard let self, !self.usingProAudio else { return }
+                self.isPlaying = false
+                self.isLoading = false
+                self.errorMessage = err?.localizedDescription ?? "Playback failed."
             }
         }
         interruptionObserver = NotificationCenter.default.addObserver(
@@ -502,6 +898,8 @@ final class AudioPlayerManager: ObservableObject {
             hasLoadedCurrentItem = false
             pause()
             player.replaceCurrentItem(with: nil)
+            proAudio.stop()
+            usingProAudio = false
             ambientPalette = .default
             saveSession()
             return
@@ -509,9 +907,7 @@ final class AudioPlayerManager: ObservableObject {
         if let old = oldCurrent {
             let shifted = old - offsets.filter { $0 < old }.count
             currentIndex = min(shifted, queue.count - 1)
-            if shuffle {
-                rebuildShuffleDeck(pinFirst: currentIndex)
-            }
+            if shuffle { rebuildShuffleDeck(pinFirst: currentIndex) }
             if removingCurrent {
                 loadCurrent()
             } else {
@@ -542,7 +938,11 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func pause() {
-        player.pause()
+        if usingProAudio {
+            proAudio.pause()
+        } else {
+            player.pause()
+        }
         isPlaying = false
         updateNowPlayingInfo()
         saveSession()
@@ -554,15 +954,23 @@ final class AudioPlayerManager: ObservableObject {
             return
         }
         try? AVAudioSession.sharedInstance().setActive(true)
-        player.play()
-        player.rate = playbackSpeed
+        if usingProAudio {
+            proAudio.play()
+        } else {
+            player.play()
+            player.rate = playbackSpeed
+        }
         isPlaying = true
         updateNowPlayingInfo()
     }
 
     func seek(to seconds: Double) {
         let clamped = max(0, min(seconds, max(duration, seconds)))
-        player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600))
+        if usingProAudio {
+            proAudio.seek(to: clamped, autoPlay: isPlaying)
+        } else {
+            player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600))
+        }
         position = clamped
         updateNowPlayingElapsed()
     }
@@ -611,7 +1019,6 @@ final class AudioPlayerManager: ObservableObject {
             return
         }
 
-        // Queue reached end -> fetch YouTube Music autoplay radio
         if let seed = current?.videoId {
             let activeCookie = cookie
             let activeLang = language.hlCode
@@ -685,18 +1092,7 @@ final class AudioPlayerManager: ObservableObject {
         return repeatMode == .all ? 0 : nil
     }
 
-    // MARK: - Stream Resolution, Prefetch & Loudness
-
-    private func applyLoudnessVolume() {
-        guard normalizeVolume, let db = currentLoudnessDb, db.isFinite else {
-            player.volume = 1.0
-            return
-        }
-        // AVPlayer.volume ranges 0.0...1.0; attenuate loud masters cleanly toward -14 LUFS.
-        let corrDb = min(0.0, max(-12.0, -db))
-        let gain = Float(pow(10.0, corrDb / 20.0))
-        player.volume = min(max(gain, 0.2), 1.0)
-    }
+    // MARK: - Stream Resolution & Prefetch
 
     private func cachedStream(for videoId: String) -> ResolvedStream? {
         guard let entry = streamCache[videoId] else { return nil }
@@ -731,7 +1127,7 @@ final class AudioPlayerManager: ObservableObject {
         statusObserver?.invalidate()
         statusObserver = playerItem.observe(\.status, options: [.new]) { [weak self] item, _ in
             Task { @MainActor in
-                guard let self, self.current?.videoId == trackId else { return }
+                guard let self, self.current?.videoId == trackId, !self.usingProAudio else { return }
                 switch item.status {
                 case .readyToPlay:
                     self.isLoading = false
@@ -822,12 +1218,22 @@ final class AudioPlayerManager: ObservableObject {
     private func loadCurrent(preservingRetryFlag: Bool = false) {
         guard let item = current else { return }
         loadTask?.cancel()
+        dspCacheTask?.cancel()
         statusObserver?.invalidate()
         errorMessage = nil
+        if usingProAudio {
+            proAudio.stop()
+            usingProAudio = false
+            dspTimer?.invalidate()
+        }
         if !preservingRetryFlag {
             details = nil
             lyricsExtras = nil
             relatedShelves = []
+            sponsorSegments = []
+            skippedSegments = []
+            currentVideoHlsUrl = nil
+            videoMode = false
             activePlayRetriedFresh = false
         }
         activePlayFallbackURL = nil
@@ -844,25 +1250,51 @@ final class AudioPlayerManager: ObservableObject {
 
         loadTask = Task {
             if !preservingRetryFlag {
-                // Load synced lyrics, artist bio & like status in parallel.
                 Task {
                     if let fetched = try? await CoreBridge.trackDetails(item: item, cookie: activeCookie, lang: activeLang),
                        current?.videoId == item.videoId {
                         self.details = fetched
                         if let liked = fetched.liked {
-                            if liked {
-                                self.likedIDs.insert(item.videoId)
-                            } else {
-                                self.likedIDs.remove(item.videoId)
-                            }
+                            if liked { self.likedIDs.insert(item.videoId) } else { self.likedIDs.remove(item.videoId) }
                         }
                         self.fetchLyricsTranslationIfNeeded()
                     }
                 }
+                Task {
+                    let segs = await CoreBridge.sponsorBlock(videoId: item.videoId)
+                    if current?.videoId == item.videoId {
+                        self.sponsorSegments = segs
+                    }
+                }
             }
 
-            // Prefer offline file when already downloaded.
             if let localURL = localAudioURL(for: item.videoId), FileManager.default.fileExists(atPath: localURL.path) {
+                if needsProAudioDSP {
+                    do {
+                        let start = pendingResumeSeek ?? 0
+                        pendingResumeSeek = nil
+                        let dur = try proAudio.load(
+                            fileURL: localURL,
+                            startAt: start,
+                            autoPlay: true,
+                            rate: playbackSpeed,
+                            pitchSemitones: pitchSemitones,
+                            eq: eqConfig,
+                            volume: computedGain()
+                        )
+                        usingProAudio = true
+                        duration = dur > 0 ? dur : (downloads.first(where: { $0.item.videoId == item.videoId })?.durationSecs ?? 0)
+                        position = start
+                        isLoading = false
+                        isPlaying = true
+                        startDspTimerIfNeeded()
+                        updateNowPlayingInfo()
+                        prefetchNext()
+                        return
+                    } catch {
+                        usingProAudio = false
+                    }
+                }
                 let playerItem = AVPlayerItem(url: localURL)
                 observeItem(playerItem, trackId: item.videoId)
                 player.replaceCurrentItem(with: playerItem)
@@ -889,6 +1321,35 @@ final class AudioPlayerManager: ObservableObject {
                     stream = fetched
                 }
                 guard !Task.isCancelled, current?.videoId == item.videoId else { return }
+                currentVideoHlsUrl = stream.videoHlsUrl
+                currentLoudnessDb = stream.loudnessDb
+                applyLoudnessVolume()
+
+                if needsProAudioDSP, let cached = streamCacheURL(for: item.videoId),
+                   FileManager.default.fileExists(atPath: cached.path) {
+                    let start = pendingResumeSeek ?? 0
+                    pendingResumeSeek = nil
+                    if let dur = try? proAudio.load(
+                        fileURL: cached,
+                        startAt: start,
+                        autoPlay: true,
+                        rate: playbackSpeed,
+                        pitchSemitones: pitchSemitones,
+                        eq: eqConfig,
+                        volume: computedGain()
+                    ) {
+                        usingProAudio = true
+                        duration = dur > 0 ? dur : stream.durationSecs
+                        position = start
+                        isLoading = false
+                        isPlaying = true
+                        startDspTimerIfNeeded()
+                        updateNowPlayingInfo()
+                        prefetchNext()
+                        return
+                    }
+                }
+
                 let playURLString = stream.hlsUrl ?? stream.url
                 if stream.hlsUrl != nil && stream.url != playURLString {
                     activePlayFallbackURL = stream.url
@@ -898,8 +1359,6 @@ final class AudioPlayerManager: ObservableObject {
                     errorMessage = "Invalid audio stream URL."
                     return
                 }
-                currentLoudnessDb = stream.loudnessDb
-                applyLoudnessVolume()
                 let playerItem = makePlayerItem(url: url, userAgent: stream.userAgent)
                 observeItem(playerItem, trackId: item.videoId)
                 player.replaceCurrentItem(with: playerItem)
@@ -907,6 +1366,10 @@ final class AudioPlayerManager: ObservableObject {
                 resume()
                 updateNowPlayingInfo()
                 prefetchNext()
+
+                if needsProAudioDSP {
+                    cacheStreamForProAudio(stream: stream, videoId: item.videoId)
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 isLoading = false
@@ -961,34 +1424,82 @@ final class AudioPlayerManager: ObservableObject {
         hasLoadedCurrentItem = false
     }
 
-    // MARK: - Offline Downloads
+    // MARK: - Fast Parallel Offline Downloads & Keep Downloaded
 
     func isDownloaded(_ videoId: String) -> Bool {
         downloads.contains(where: { $0.item.videoId == videoId })
     }
 
-    func downloadAll(_ items: [MusicItem]) {
-        let targets = items.filter { $0.playable && !isDownloaded($0.videoId) && !downloadingIDs.contains($0.videoId) }
-        guard !targets.isEmpty else { return }
-        for item in targets {
-            enqueueDownloadEntry(item, totalBytes: nil)
+    func isKeptCollection(_ browseId: String) -> Bool {
+        keptCollections.contains(where: { $0.browseId == browseId })
+    }
+
+    func toggleKeepCollection(browseId: String, title: String, currentItems: [MusicItem]) {
+        if let idx = keptCollections.firstIndex(where: { $0.browseId == browseId }) {
+            keptCollections.remove(at: idx)
+            saveKeptCollections()
+        } else {
+            keptCollections.append(KeptCollection(browseId: browseId, title: title))
+            saveKeptCollections()
+            downloadAll(currentItems, folderId: browseId, folderName: title)
         }
-        Task {
-            for item in targets {
-                guard activeDownloads.contains(where: { $0.id == item.videoId }) else { continue }
-                await downloadSingle(item)
+    }
+
+    func syncKeptCollections() async {
+        let kept = keptCollections
+        guard !kept.isEmpty else { return }
+        let c = cookie
+        let l = language.hlCode
+        for col in kept {
+            if let page = try? await CoreBridge.browse(browseId: col.browseId, cookie: c, lang: l) {
+                downloadAll(page.items, folderId: col.browseId, folderName: page.title.isEmpty ? col.title : page.title)
             }
         }
     }
 
-    func toggleDownload(for item: MusicItem) {
+    func downloadAll(_ items: [MusicItem], folderId: String? = nil, folderName: String? = nil) {
+        let targets = items.filter { $0.playable && !isDownloaded($0.videoId) && !downloadingIDs.contains($0.videoId) }
+        guard !targets.isEmpty else { return }
+        for item in targets {
+            enqueueDownloadEntry(item, totalBytes: nil, folderId: folderId, folderName: folderName)
+        }
+        Task {
+            // Bounded 4-way concurrent downloads for turbo playlist saving without saturating UI/audio.
+            var index = 0
+            let limit = 4
+            await withTaskGroup(of: Void.self) { group in
+                while index < min(limit, targets.count) {
+                    let item = targets[index]
+                    index += 1
+                    group.addTask { @MainActor in
+                        if self.activeDownloads.contains(where: { $0.id == item.videoId }) {
+                            await self.downloadSingle(item, folderId: folderId, folderName: folderName)
+                        }
+                    }
+                }
+                while await group.next() != nil {
+                    if index < targets.count {
+                        let nextItem = targets[index]
+                        index += 1
+                        group.addTask { @MainActor in
+                            if self.activeDownloads.contains(where: { $0.id == nextItem.videoId }) {
+                                await self.downloadSingle(nextItem, folderId: folderId, folderName: folderName)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func toggleDownload(for item: MusicItem, folderId: String? = nil, folderName: String? = nil) {
         if isDownloaded(item.videoId) {
             removeDownload(videoId: item.videoId)
             return
         }
-        enqueueDownloadEntry(item, totalBytes: nil)
+        enqueueDownloadEntry(item, totalBytes: nil, folderId: folderId, folderName: folderName)
         downloadTasks[item.videoId]?.cancel()
-        downloadTasks[item.videoId] = Task { await downloadSingle(item) }
+        downloadTasks[item.videoId] = Task { await downloadSingle(item, folderId: folderId, folderName: folderName) }
     }
 
     func cancelDownload(videoId: String) {
@@ -998,23 +1509,32 @@ final class AudioPlayerManager: ObservableObject {
         activeDownloads.removeAll(where: { $0.id == videoId })
     }
 
-    func retryDownload(item: MusicItem) {
-        enqueueDownloadEntry(item, totalBytes: nil)
+    func retryDownload(item: MusicItem, folderId: String? = nil, folderName: String? = nil) {
+        enqueueDownloadEntry(item, totalBytes: nil, folderId: folderId, folderName: folderName)
         downloadTasks[item.videoId]?.cancel()
-        downloadTasks[item.videoId] = Task { await downloadSingle(item) }
+        downloadTasks[item.videoId] = Task { await downloadSingle(item, folderId: folderId, folderName: folderName) }
     }
 
-    private func enqueueDownloadEntry(_ item: MusicItem, totalBytes: UInt64?) {
+    private func enqueueDownloadEntry(_ item: MusicItem, totalBytes: UInt64?, folderId: String?, folderName: String?) {
         if let idx = activeDownloads.firstIndex(where: { $0.id == item.videoId }) {
             activeDownloads[idx].bytesReceived = 0
             activeDownloads[idx].totalBytes = totalBytes
+            activeDownloads[idx].folderId = folderId
+            activeDownloads[idx].folderName = folderName
             activeDownloads[idx].error = nil
         } else {
-            activeDownloads.append(ActiveDownload(item: item, bytesReceived: 0, totalBytes: totalBytes, error: nil))
+            activeDownloads.append(ActiveDownload(
+                item: item,
+                bytesReceived: 0,
+                totalBytes: totalBytes,
+                folderId: folderId,
+                folderName: folderName,
+                error: nil
+            ))
         }
     }
 
-    private func downloadSingle(_ item: MusicItem) async {
+    private func downloadSingle(_ item: MusicItem, folderId: String? = nil, folderName: String? = nil) async {
         guard !downloadingIDs.contains(item.videoId), !isDownloaded(item.videoId) else { return }
         downloadingIDs.insert(item.videoId)
         defer {
@@ -1023,6 +1543,7 @@ final class AudioPlayerManager: ObservableObject {
         }
         let activeQuality = quality
         let activeCookie = cookie
+        let activeLang = language.hlCode
         do {
             let stream = try await CoreBridge.resolveStream(
                 videoId: item.videoId,
@@ -1034,41 +1555,54 @@ final class AudioPlayerManager: ObservableObject {
             if let idx = activeDownloads.firstIndex(where: { $0.id == item.videoId }) {
                 activeDownloads[idx].totalBytes = stream.contentLength
             }
+
             var req = URLRequest(url: url)
             req.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
-            let (asyncBytes, resp) = try await URLSession.shared.bytes(for: req)
-            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                throw NSError(
-                    domain: "CobhamDownload",
-                    code: http.statusCode,
-                    userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"]
-                )
-            }
-            let expected = resp.expectedContentLength > 0 ? UInt64(resp.expectedContentLength) : stream.contentLength
-            if let expected, let idx = activeDownloads.firstIndex(where: { $0.id == item.videoId }) {
-                activeDownloads[idx].totalBytes = expected
-            }
 
-            var data = Data(capacity: Int(expected ?? 4_000_000))
-            var lastReported = 0
-            for try await byte in asyncBytes {
-                try Task.checkCancellation()
-                data.append(byte)
-                if data.count - lastReported >= 32 * 1024 {
-                    lastReported = data.count
-                    if let idx = activeDownloads.firstIndex(where: { $0.id == item.videoId }) {
-                        activeDownloads[idx].bytesReceived = UInt64(data.count)
+            var lastUiReport = Date.distantPast
+            let delegate = DownloadProgressDelegate { [weak self] written, expected in
+                let now = Date()
+                guard now.timeIntervalSince(lastUiReport) >= 0.12 || (expected != nil && written >= expected!) else { return }
+                lastUiReport = now
+                Task { @MainActor [weak self] in
+                    guard let self, let idx = self.activeDownloads.firstIndex(where: { $0.id == item.videoId }) else { return }
+                    self.activeDownloads[idx].bytesReceived = written
+                    if let expected {
+                        self.activeDownloads[idx].totalBytes = expected
                     }
                 }
             }
-            guard !data.isEmpty else { return }
+            let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
+
+            let tempURL = try await delegate.awaitFile(task: session.downloadTask(with: req))
+            try Task.checkCancellation()
+
             try FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
-            try data.write(to: dest, options: .atomic)
-            let entry = DownloadedItem(item: item, durationSecs: stream.durationSecs, sizeBytes: UInt64(data.count))
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try? FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.moveItem(at: tempURL, to: dest)
+            let attrs = try? FileManager.default.attributesOfItem(atPath: dest.path)
+            let byteCount = (attrs?[.size] as? NSNumber)?.uint64Value ?? (stream.contentLength ?? 0)
+
+            let activeEntry = activeDownloads.first(where: { $0.id == item.videoId })
+            let entry = DownloadedItem(
+                item: item,
+                durationSecs: stream.durationSecs,
+                sizeBytes: byteCount,
+                folderId: folderId ?? activeEntry?.folderId,
+                folderName: folderName ?? activeEntry?.folderName
+            )
             downloads.removeAll(where: { $0.item.videoId == item.videoId })
             downloads.insert(entry, at: 0)
             saveDownloadsIndex()
             activeDownloads.removeAll(where: { $0.id == item.videoId })
+
+            // Cache offline lyrics in the background without blocking next download.
+            Task.detached(priority: .utility) {
+                _ = try? await CoreBridge.trackDetails(item: item, cookie: activeCookie, lang: activeLang)
+            }
         } catch is CancellationError {
             activeDownloads.removeAll(where: { $0.id == item.videoId })
         } catch {
@@ -1087,11 +1621,24 @@ final class AudioPlayerManager: ObservableObject {
         saveDownloadsIndex()
     }
 
-    private func localAudioURL(for videoId: String) -> URL? {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
-        guard (6...32).contains(videoId.count), videoId.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
-            return nil
+    func removeFolderDownloads(folderName: String) {
+        let targets = downloads.filter { $0.folderName == folderName }
+        for t in targets {
+            if let url = localAudioURL(for: t.item.videoId) {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
+        downloads.removeAll(where: { $0.folderName == folderName })
+        saveDownloadsIndex()
+    }
+
+    private func isValidId(_ videoId: String) -> Bool {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        return (6...32).contains(videoId.count) && videoId.unicodeScalars.allSatisfy({ allowed.contains($0) })
+    }
+
+    private func localAudioURL(for videoId: String) -> URL? {
+        guard isValidId(videoId) else { return nil }
         return downloadsDir.appendingPathComponent("\(videoId).m4a")
     }
 
@@ -1111,6 +1658,22 @@ final class AudioPlayerManager: ObservableObject {
         try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
         if let data = try? JSONEncoder().encode(downloads) {
             try? data.write(to: downloadsIndexURL, options: .atomic)
+        }
+    }
+
+    private func reloadKeptCollections() {
+        guard let data = try? Data(contentsOf: keptCollectionsURL),
+              let saved = try? JSONDecoder().decode([KeptCollection].self, from: data) else {
+            keptCollections = []
+            return
+        }
+        keptCollections = saved
+    }
+
+    private func saveKeptCollections() {
+        try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(keptCollections) {
+            try? data.write(to: keptCollectionsURL, options: .atomic)
         }
     }
 

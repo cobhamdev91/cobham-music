@@ -10,12 +10,13 @@ use sha1::{Digest, Sha1};
 use crate::error::ApiError;
 use crate::lyrics::{self, LyricsData};
 pub use parse::{
-    AccountInfo, ArtistInfo, ArtistPage, Feed, Item, Kind, Lyrics, Shelf, ShelfStyle,
-    sized_thumbnail, ytimg_max,
+    AccountInfo, ArtistInfo, ArtistPage, Feed, Item, Kind, Lyrics, Mood, MoodGroup, Shelf,
+    ShelfStyle, sized_thumbnail, ytimg_max,
 };
 pub type HttpClient = reqwest::blocking::Client;
 
 const ORIGIN: &str = "https://music.youtube.com";
+const YOUTUBE_ORIGIN: &str = "https://www.youtube.com";
 const CLIENT_NAME: &str = "WEB_REMIX";
 const CLIENT_VERSION: &str = "1.20241127.01.00";
 const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
@@ -55,6 +56,8 @@ impl Filter {
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct Page {
     pub title: String,
+    #[serde(default)]
+    pub save_id: String,
     pub items: Vec<Item>,
 }
 
@@ -74,12 +77,17 @@ fn is_valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn list_id(id: &str) -> &str {
+    id.strip_prefix("VL").unwrap_or(id)
+}
+
 /// Cheap to clone; share it with worker threads.
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::blocking::Client,
     cookie: String,
-    hl: &'static str,
+    hl: String,
+    gl: String,
 }
 
 impl Client {
@@ -95,10 +103,25 @@ impl Client {
         cookie: &str,
         hl: &'static str,
     ) -> Self {
+        Self::with_http_locale(http, cookie, hl, "")
+    }
+
+    /// Creates a client with explicit InnerTube UI language (`hl`) and content country (`gl`).
+    pub fn with_http_locale(
+        http: reqwest::blocking::Client,
+        cookie: &str,
+        hl: &str,
+        gl: &str,
+    ) -> Self {
         Self {
             http,
             cookie: cookie.trim().to_owned(),
-            hl,
+            hl: if hl.trim().is_empty() {
+                "en".to_owned()
+            } else {
+                hl.trim().to_owned()
+            },
+            gl: gl.trim().to_ascii_uppercase(),
         }
     }
 
@@ -124,10 +147,10 @@ impl Client {
 
     /// `SAPISIDHASH <ts>_<sha1(ts SAPISID origin)>`, which cookie-authenticated
     /// requests must carry.
-    fn auth_header(&self) -> Option<String> {
+    fn auth_header(&self, origin: &str) -> Option<String> {
         let sid = self.sapisid()?;
         let ts = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-        let hash = Sha1::digest(format!("{ts} {sid} {ORIGIN}"));
+        let hash = Sha1::digest(format!("{ts} {sid} {origin}"));
         let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
         Some(format!("SAPISIDHASH {ts}_{hex}"))
     }
@@ -136,25 +159,52 @@ impl Client {
         &self,
         endpoint: &str,
         extra_query: Option<(&str, &str)>,
+        body: Value,
+    ) -> Result<Value, ApiError> {
+        self.call_origin(
+            ORIGIN,
+            CLIENT_NAME,
+            CLIENT_VERSION,
+            endpoint,
+            extra_query,
+            body,
+        )
+    }
+
+    fn call_origin(
+        &self,
+        origin: &str,
+        client_name: &str,
+        client_version: &str,
+        endpoint: &str,
+        extra_query: Option<(&str, &str)>,
         mut body: Value,
     ) -> Result<Value, ApiError> {
+        let mut client_ctx = json!({
+            "clientName": client_name,
+            "clientVersion": client_version,
+            "hl": self.hl
+        });
+        if !self.gl.is_empty() {
+            client_ctx["gl"] = json!(self.gl);
+        }
         body["context"] = json!({
-            "client": { "clientName": CLIENT_NAME, "clientVersion": CLIENT_VERSION, "hl": self.hl },
+            "client": client_ctx,
             "user": {},
         });
         let mut req = self
             .http
-            .post(format!("{ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false"))
-            .header("Origin", ORIGIN)
-            .header("X-Origin", ORIGIN)
-            .header("Referer", format!("{ORIGIN}/"));
+            .post(format!("{origin}/youtubei/v1/{endpoint}?prettyPrint=false"))
+            .header("Origin", origin)
+            .header("X-Origin", origin)
+            .header("Referer", format!("{origin}/"));
         if let Some((k, v)) = extra_query {
             req = req.query(&[(k, v)]);
         }
         req = req.json(&body);
         if !self.cookie.is_empty() {
             req = req.header("Cookie", &self.cookie);
-            if let Some(auth) = self.auth_header() {
+            if let Some(auth) = self.auth_header(origin) {
                 req = req
                     .header("Authorization", auth)
                     .header("X-Goog-AuthUser", "0");
@@ -262,8 +312,17 @@ impl Client {
             }
         }
 
+        let save_id = if !header.save_id.is_empty() {
+            header.save_id
+        } else if is_playlist {
+            list_id(browse_id).to_owned()
+        } else {
+            String::new()
+        };
+
         Ok(Page {
             title: header.title,
+            save_id,
             items,
         })
     }
@@ -319,6 +378,24 @@ impl Client {
         Ok(parse::feed(&root))
     }
 
+    /// Loads Moods & Genres tile groups (`FEmusic_moods_and_genres`).
+    pub fn moods(&self) -> Result<Vec<MoodGroup>, ApiError> {
+        let root = self.call("browse", json!({ "browseId": "FEmusic_moods_and_genres" }))?;
+        Ok(parse::moods(&root))
+    }
+
+    /// Loads a Mood or Genre category feed (`FEmusic_moods_and_genres_category`).
+    pub fn mood_category(&self, params: &str) -> Result<Feed, ApiError> {
+        if params.trim().is_empty() {
+            return Err(ApiError::InvalidId);
+        }
+        let root = self.call(
+            "browse",
+            json!({ "browseId": "FEmusic_moods_and_genres_category", "params": params }),
+        )?;
+        Ok(parse::feed(&root))
+    }
+
     /// Loads the signed-in user's saved/created playlists for the sidebar.
     pub fn library_playlists(&self) -> Result<Vec<Item>, ApiError> {
         if !self.signed_in() {
@@ -347,6 +424,30 @@ impl Client {
             json!({ "browseId": "FEmusic_library_corpus_track_artists" }),
         )?;
         Ok(parse::library_items(&root))
+    }
+
+    /// Loads the signed-in user's saved podcasts (`FEmusic_liked_podcasts`).
+    pub fn library_podcasts(&self) -> Result<Vec<Item>, ApiError> {
+        if !self.signed_in() {
+            return Err(ApiError::NotSignedIn);
+        }
+        let root = self.call("browse", json!({ "browseId": "FEmusic_liked_podcasts" }))?;
+        Ok(parse::library_items(&root))
+    }
+
+    /// Loads the signed-in user's privately uploaded songs (`FEmusic_library_privately_owned_tracks`).
+    pub fn uploads(&self) -> Result<Vec<Item>, ApiError> {
+        if !self.signed_in() {
+            return Err(ApiError::NotSignedIn);
+        }
+        let root = self.call(
+            "browse",
+            json!({ "browseId": "FEmusic_library_privately_owned_tracks" }),
+        )?;
+        Ok(parse::list_items(&root)
+            .into_iter()
+            .filter(Item::playable)
+            .collect())
     }
 
     /// Loads the signed-in user's recently played songs (`FEmusic_history`).
@@ -454,6 +555,189 @@ impl Client {
         }
         let endpoint = if like { "like/like" } else { "like/removelike" };
         self.call(endpoint, json!({ "target": { "videoId": video_id } }))?;
+        Ok(())
+    }
+
+    fn require_write(&self, endpoint: &str, body: Value) -> Result<Value, ApiError> {
+        if !self.signed_in() {
+            return Err(ApiError::NotSignedIn);
+        }
+        let value = self.call(endpoint, body)?;
+        if value["status"]
+            .as_str()
+            .is_some_and(|s| !s.contains("SUCCEEDED"))
+        {
+            return Err(ApiError::Parse {
+                endpoint: endpoint.to_owned(),
+                detail: "YouTube Music rejected the change".to_owned(),
+            });
+        }
+        Ok(value)
+    }
+
+    /// Creates a new private playlist, optionally seeded with an initial `video_id`.
+    pub fn create_playlist(&self, title: &str, video_id: Option<&str>) -> Result<String, ApiError> {
+        let clean_title: String = title
+            .trim()
+            .chars()
+            .filter(|c| !matches!(c, '<' | '>'))
+            .collect();
+        if clean_title.is_empty() {
+            return Err(ApiError::InvalidId);
+        }
+        let mut body = json!({
+            "title": clean_title,
+            "description": "",
+            "privacyStatus": "PRIVATE"
+        });
+        if let Some(vid) = video_id.filter(|v| !v.is_empty()) {
+            if !is_valid_id(vid) {
+                return Err(ApiError::InvalidId);
+            }
+            body["videoIds"] = json!([vid]);
+        }
+        let value = self.require_write("playlist/create", body)?;
+        value["playlistId"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| ApiError::Parse {
+                endpoint: "playlist/create".to_owned(),
+                detail: "Missing playlistId in response".to_owned(),
+            })
+    }
+
+    /// Updates a user playlist's title and description.
+    pub fn edit_playlist_meta(
+        &self,
+        playlist_id: &str,
+        title: &str,
+        description: &str,
+    ) -> Result<(), ApiError> {
+        let pid = list_id(playlist_id);
+        if !is_valid_id(pid) || title.trim().is_empty() {
+            return Err(ApiError::InvalidId);
+        }
+        self.require_write(
+            "browse/edit_playlist",
+            json!({
+                "playlistId": pid,
+                "actions": [
+                    { "action": "ACTION_SET_PLAYLIST_NAME", "playlistName": title.trim() },
+                    { "action": "ACTION_SET_PLAYLIST_DESCRIPTION", "playlistDescription": description }
+                ]
+            }),
+        )?;
+        Ok(())
+    }
+
+    /// Deletes a user-owned playlist.
+    pub fn delete_playlist(&self, playlist_id: &str) -> Result<(), ApiError> {
+        let pid = list_id(playlist_id);
+        if !is_valid_id(pid) {
+            return Err(ApiError::InvalidId);
+        }
+        self.require_write("playlist/delete", json!({ "playlistId": pid }))?;
+        Ok(())
+    }
+
+    /// Adds `video_id` to `playlist_id` (skipping duplicates safely).
+    pub fn add_to_playlist(&self, playlist_id: &str, video_id: &str) -> Result<(), ApiError> {
+        let pid = list_id(playlist_id);
+        if !is_valid_id(pid) || !is_valid_id(video_id) {
+            return Err(ApiError::InvalidId);
+        }
+        self.require_write(
+            "browse/edit_playlist",
+            json!({
+                "playlistId": pid,
+                "actions": [{
+                    "action": "ACTION_ADD_VIDEO",
+                    "addedVideoId": video_id,
+                    "dedupeOption": "DEDUPE_OPTION_DROP_DUPLICATE"
+                }]
+            }),
+        )?;
+        Ok(())
+    }
+
+    /// Removes `video_id` (and optional `set_video_id`) from `playlist_id`.
+    pub fn remove_from_playlist(
+        &self,
+        playlist_id: &str,
+        video_id: &str,
+        set_video_id: &str,
+    ) -> Result<(), ApiError> {
+        let pid = list_id(playlist_id);
+        if !is_valid_id(pid) || !is_valid_id(video_id) {
+            return Err(ApiError::InvalidId);
+        }
+        let action = if set_video_id.is_empty() {
+            json!({ "action": "ACTION_REMOVE_VIDEO_BY_VIDEO_ID", "removedVideoId": video_id })
+        } else {
+            json!({ "action": "ACTION_REMOVE_VIDEO", "removedVideoId": video_id, "setVideoId": set_video_id })
+        };
+        self.require_write(
+            "browse/edit_playlist",
+            json!({ "playlistId": pid, "actions": [action] }),
+        )?;
+        Ok(())
+    }
+
+    /// Returns IDs of the signed-in user's playlists that currently contain `video_id`.
+    pub fn playlists_with_video(&self, video_id: &str) -> Result<Vec<String>, ApiError> {
+        if !self.signed_in() {
+            return Err(ApiError::NotSignedIn);
+        }
+        if !is_valid_id(video_id) {
+            return Err(ApiError::InvalidId);
+        }
+        let value = self.call_origin(
+            YOUTUBE_ORIGIN,
+            "WEB",
+            "2.20250301.00.00",
+            "playlist/get_add_to_playlist",
+            None,
+            json!({ "videoIds": [video_id], "excludeWatchLater": true }),
+        )?;
+        Ok(parse::playlists_holding(&value))
+    }
+
+    /// Subscribes or unsubscribes to an artist channel (`UC...`).
+    pub fn set_subscribed(&self, channel_id: &str, subscribe: bool) -> Result<(), ApiError> {
+        if !is_valid_id(channel_id) {
+            return Err(ApiError::InvalidId);
+        }
+        let endpoint = if subscribe {
+            "subscription/subscribe"
+        } else {
+            "subscription/unsubscribe"
+        };
+        self.require_write(endpoint, json!({ "channelIds": [channel_id] }))?;
+        Ok(())
+    }
+
+    /// Saves or removes an album (`MPRE...` or `OLAK...`) or playlist (`VL...` / `PL...`).
+    pub fn save_collection(&self, browse_or_playlist_id: &str, save: bool) -> Result<(), ApiError> {
+        if !self.signed_in() {
+            return Err(ApiError::NotSignedIn);
+        }
+        if !is_valid_id(browse_or_playlist_id) {
+            return Err(ApiError::InvalidId);
+        }
+        let target_id = if browse_or_playlist_id.starts_with("MPRE") {
+            let page = self.browse(browse_or_playlist_id)?;
+            if page.save_id.is_empty() {
+                return Err(ApiError::Parse {
+                    endpoint: "browse".to_owned(),
+                    detail: "Album has no saveable playlist ID".to_owned(),
+                });
+            }
+            page.save_id
+        } else {
+            list_id(browse_or_playlist_id).to_owned()
+        };
+        let endpoint = if save { "like/like" } else { "like/removelike" };
+        self.call(endpoint, json!({ "target": { "playlistId": target_id } }))?;
         Ok(())
     }
 }

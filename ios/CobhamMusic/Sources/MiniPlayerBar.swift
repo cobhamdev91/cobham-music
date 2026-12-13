@@ -31,7 +31,7 @@ struct MiniPlayerBar: View {
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Color.white.opacity(0.12))
                     Rectangle()
-                        .fill(AppTheme.accent)
+                        .fill(player.accent)
                         .frame(width: geo.size.width * progress)
                 }
             }
@@ -48,7 +48,7 @@ struct MiniPlayerBar: View {
                         .truncationMode(.tail)
                     Text(liveSubtitle)
                         .font(.caption)
-                        .foregroundStyle(player.errorMessage == nil ? AppTheme.textSecondary : AppTheme.accent)
+                        .foregroundStyle(player.errorMessage == nil ? AppTheme.textSecondary : player.accent)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -60,7 +60,7 @@ struct MiniPlayerBar: View {
                         Button { player.retryCurrent() } label: {
                             Image(systemName: "arrow.clockwise")
                                 .font(.body.weight(.semibold))
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(player.accent)
                                 .frame(width: 34, height: 34)
                                 .contentShape(Rectangle())
                         }

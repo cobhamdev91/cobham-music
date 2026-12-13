@@ -70,6 +70,57 @@ char *cobham_resolve_stream(const char *video_id, const char *quality);
 /// Resolves a direct playable AAC/MP4 + HLS stream URL with optional session cookie and loudness metadata.
 char *cobham_resolve_stream_v2(const char *cookie, const char *video_id, const char *quality);
 
+/// Fetches Home feed with explicit content country (gl).
+char *cobham_home_v2(const char *cookie, const char *lang, const char *gl, const char *mood_params);
+
+/// Fetches Explore feed with explicit content country (gl).
+char *cobham_explore_v2(const char *cookie, const char *lang, const char *gl);
+
+/// Fetches Moods & Genres tile groups.
+char *cobham_moods(const char *cookie, const char *lang, const char *gl);
+
+/// Fetches Mood or Genre category feed by params.
+char *cobham_mood_category(const char *cookie, const char *lang, const char *gl, const char *params);
+
+/// Fetches the signed-in user's subscribed/library artists.
+char *cobham_library_artists(const char *cookie, const char *lang);
+
+/// Fetches the signed-in user's saved podcasts.
+char *cobham_library_podcasts(const char *cookie, const char *lang);
+
+/// Fetches the signed-in user's privately uploaded tracks.
+char *cobham_uploads(const char *cookie, const char *lang);
+
+/// Creates a private playlist (video_id may be empty).
+char *cobham_create_playlist(const char *cookie, const char *lang, const char *title, const char *video_id);
+
+/// Updates a playlist's title and description.
+char *cobham_edit_playlist(const char *cookie, const char *lang, const char *playlist_id, const char *title, const char *description);
+
+/// Deletes a user-owned playlist.
+char *cobham_delete_playlist(const char *cookie, const char *lang, const char *playlist_id);
+
+/// Adds video_id to playlist_id.
+char *cobham_add_to_playlist(const char *cookie, const char *lang, const char *playlist_id, const char *video_id);
+
+/// Removes video_id (optional set_video_id) from playlist_id.
+char *cobham_remove_from_playlist(const char *cookie, const char *lang, const char *playlist_id, const char *video_id, const char *set_video_id);
+
+/// Returns playlist IDs containing video_id.
+char *cobham_playlists_with_video(const char *cookie, const char *lang, const char *video_id);
+
+/// Subscribes (subscribe != 0) or unsubscribes an artist channel.
+char *cobham_set_subscribed(const char *cookie, const char *lang, const char *channel_id, int subscribe);
+
+/// Saves (save != 0) or removes an album or playlist.
+char *cobham_save_collection(const char *cookie, const char *lang, const char *browse_id, int save);
+
+/// Fetches SponsorBlock skip segments for video_id.
+char *cobham_sponsorblock(const char *video_id);
+
+/// Returns shared 6-band Equalizer frequencies and preset definitions.
+char *cobham_eq_presets(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,10 +1,12 @@
 import SwiftUI
 
-/// Mobile Home & Explore discovery feed with mood chips, paged Quick Picks, and media carousels.
+/// Mobile Home & Explore discovery feed with mood chips, Moods & Genres hub, paged Quick Picks, and media carousels.
 struct HomeView: View {
     @EnvironmentObject private var player: AudioPlayerManager
 
     enum Mode { case home, explore }
+    enum Route: Hashable { case moods }
+
     @State private var mode: Mode = .home
     @State private var homeFeed: MusicFeed?
     @State private var exploreFeed: MusicFeed?
@@ -21,11 +23,10 @@ struct HomeView: View {
             GeometryReader { geo in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        // Brand header + Home / Explore switch
                         HStack(spacing: 10) {
                             HStack(spacing: 8) {
                                 ZStack {
-                                    Circle().fill(AppTheme.accent).frame(width: 28, height: 28)
+                                    Circle().fill(player.accent).frame(width: 28, height: 28)
                                     Image(systemName: "music.note")
                                         .font(.system(size: 13, weight: .bold))
                                         .foregroundStyle(.white)
@@ -48,7 +49,7 @@ struct HomeView: View {
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
 
-                        // Mood filter chips (Home)
+                        // Mood filter chips (Home) + quick Moods & Genres link (Explore)
                         if mode == .home, let chips = activeFeed?.chips, !chips.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
@@ -74,6 +75,25 @@ struct HomeView: View {
                                 }
                                 .padding(.horizontal, 16)
                             }
+                        } else if mode == .explore {
+                            NavigationLink(value: Route.moods) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "square.grid.2x2.fill")
+                                        .foregroundStyle(player.accent)
+                                    Text(l10n.moodsGenresTitle)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(AppTheme.textMuted)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .background(AppTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 16)
                         }
 
                         if loading && activeFeed == nil {
@@ -86,7 +106,7 @@ struct HomeView: View {
                             VStack(spacing: 12) {
                                 Text(error)
                                     .font(.footnote)
-                                    .foregroundStyle(AppTheme.accent)
+                                    .foregroundStyle(player.accent)
                                     .multilineTextAlignment(.center)
                                 Button(l10n.retry) { Task { await loadActive(force: true) } }
                                     .buttonStyle(.bordered)
@@ -110,12 +130,23 @@ struct HomeView: View {
             .navigationDestination(for: MusicItem.self) { item in
                 BrowsePageView(seed: item)
             }
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .moods:
+                    MoodsBrowserView()
+                }
+            }
         }
         .task { await loadActive(force: false) }
         .onChange(of: mode) { _ in
             Task { await loadActive(force: false) }
         }
         .onChange(of: player.language) { _ in
+            Task { await loadActive(force: true) }
+        }
+        .onChange(of: player.contentCountry) { _ in
+            homeFeed = nil
+            exploreFeed = nil
             Task { await loadActive(force: true) }
         }
     }
@@ -149,7 +180,6 @@ struct HomeView: View {
             .padding(.horizontal, 16)
 
             if shelf.style == "Songs" {
-                // 3-row horizontal paged song columns sized safely to viewport width (no overflow on SE).
                 let colWidth = min(max(viewportWidth - 48, 250), 330)
                 let colCount = Int(ceil(Double(shelf.items.count) / 3.0))
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -176,7 +206,6 @@ struct HomeView: View {
                     .padding(.horizontal, 16)
                 }
             } else {
-                // Media carousel cards (albums, playlists, artists, videos)
                 let cardW: CGFloat = min(148, max(124, viewportWidth * 0.36))
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 14) {
@@ -238,7 +267,7 @@ struct HomeView: View {
             loading = true
             error = nil
             do {
-                exploreFeed = try await CoreBridge.explore(cookie: player.cookie, lang: player.language.hlCode)
+                exploreFeed = try await CoreBridge.explore(cookie: player.cookie, lang: player.language.hlCode, gl: player.glCode)
             } catch {
                 self.error = error.localizedDescription
             }
@@ -253,6 +282,7 @@ struct HomeView: View {
             homeFeed = try await CoreBridge.home(
                 cookie: player.cookie,
                 lang: player.language.hlCode,
+                gl: player.glCode,
                 moodParams: moodParams
             )
         } catch {

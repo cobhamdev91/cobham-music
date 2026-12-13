@@ -39,6 +39,20 @@ impl EqPreset {
         Self::LateNight,
     ];
 
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Flat => "flat",
+            Self::BassBoost => "bass_boost",
+            Self::Vocal => "vocal",
+            Self::Electronic => "electronic",
+            Self::Rock => "rock",
+            Self::Pop => "pop",
+            Self::Acoustic => "acoustic",
+            Self::LateNight => "late_night",
+            Self::Custom => "custom",
+        }
+    }
+
     pub const fn gains(self) -> [f32; BAND_COUNT] {
         match self {
             Self::Flat | Self::Custom => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -253,6 +267,40 @@ fn build_coeffs(bands: &[f32; BAND_COUNT], sample_rate: f64) -> [Coeffs; BAND_CO
     ]
 }
 
+/// Wire description of a selectable EQ preset for FFI consumers.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct EqPresetInfo {
+    pub id: &'static str,
+    pub gains: [f32; BAND_COUNT],
+}
+
+/// Complete EQ catalog returned by `cobham_eq_presets`.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct EqPresetsPayload {
+    pub band_freqs: [f32; BAND_COUNT],
+    pub band_labels: [&'static str; BAND_COUNT],
+    pub min_db: f32,
+    pub max_db: f32,
+    pub presets: Vec<EqPresetInfo>,
+}
+
+/// Returns the single source of truth EQ band frequencies and selectable preset curves.
+pub fn presets_payload() -> EqPresetsPayload {
+    EqPresetsPayload {
+        band_freqs: BAND_FREQS,
+        band_labels: BAND_LABELS,
+        min_db: MIN_DB,
+        max_db: MAX_DB,
+        presets: EqPreset::SELECTABLE
+            .into_iter()
+            .map(|p| EqPresetInfo {
+                id: p.id(),
+                gains: p.gains(),
+            })
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,5 +314,13 @@ mod tests {
         boost.apply_preset(EqPreset::BassBoost);
         assert!(boost.response_db(35.0, 44_100.0) > 5.0);
         assert!(boost.response_db(35.0, 44_100.0) > boost.response_db(1000.0, 44_100.0) + 4.0);
+    }
+
+    #[test]
+    fn presets_payload_lists_all_selectable_presets() {
+        let payload = presets_payload();
+        assert_eq!(payload.band_freqs, BAND_FREQS);
+        assert_eq!(payload.presets.len(), EqPreset::SELECTABLE.len());
+        assert_eq!(payload.presets[0].id, "flat");
     }
 }
