@@ -70,6 +70,7 @@ final class ProAudioController {
         eq: EqConfig,
         volume: Float
     ) throws -> Double {
+        stop()
         let file = try AVAudioFile(forReading: fileURL)
         currentFile = file
         let format = file.processingFormat
@@ -139,6 +140,7 @@ final class ProAudioController {
     func play() {
         guard currentFile != nil else { return }
         if !engine.isRunning {
+            engine.prepare()
             try? engine.start()
         }
         playerNode.play()
@@ -153,6 +155,10 @@ final class ProAudioController {
     func stop() {
         generation &+= 1
         playerNode.stop()
+        playerNode.reset()
+        if engine.isRunning {
+            engine.stop()
+        }
         playingState = false
         currentFile = nil
         baseSeekFrame = 0

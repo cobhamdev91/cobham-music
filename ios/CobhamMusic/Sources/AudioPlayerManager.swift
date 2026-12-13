@@ -7,16 +7,60 @@ import UIKit
 /// Streams delegate reporting download progress back without per-byte allocations.
 private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate {
     private let onProgress: (UInt64, UInt64?) -> Void
+    private let lock = NSLock()
     private var continuation: CheckedContinuation<URL, Error>?
+    private var pendingResult: Result<URL, Error>?
+    private var finished = false
 
     init(onProgress: @escaping (UInt64, UInt64?) -> Void) {
         self.onProgress = onProgress
     }
 
+    private func complete(_ result: Result<URL, Error>) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        finished = true
+        let cont = continuation
+        continuation = nil
+        if cont == nil {
+            pendingResult = result
+        }
+        lock.unlock()
+        if let cont {
+            switch result {
+            case .success(let url):
+                cont.resume(returning: url)
+            case .failure(let error):
+                cont.resume(throwing: error)
+            }
+        }
+    }
+
     func awaitFile(task: URLSessionDownloadTask) async throws -> URL {
-        try await withCheckedThrowingContinuation { cont in
-            self.continuation = cont
-            task.resume()
+        try Task.checkCancellation()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                lock.lock()
+                if finished, let result = pendingResult {
+                    pendingResult = nil
+                    lock.unlock()
+                    switch result {
+                    case .success(let url):
+                        cont.resume(returning: url)
+                    case .failure(let error):
+                        cont.resume(throwing: error)
+                    }
+                    return
+                }
+                self.continuation = cont
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
         }
     }
 
@@ -42,8 +86,7 @@ private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelega
                 code: http.statusCode,
                 userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"]
             )
-            continuation?.resume(throwing: err)
-            continuation = nil
+            complete(.failure(err))
             return
         }
         // Copy out before AV/URLSession cleans up `location`.
@@ -51,11 +94,9 @@ private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelega
             .appendingPathComponent(UUID().uuidString + ".m4a")
         do {
             try FileManager.default.copyItem(at: location, to: tempCopy)
-            continuation?.resume(returning: tempCopy)
-            continuation = nil
+            complete(.success(tempCopy))
         } catch {
-            continuation?.resume(throwing: error)
-            continuation = nil
+            complete(.failure(error))
         }
     }
 
@@ -65,8 +106,7 @@ private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelega
         didCompleteWithError error: Error?
     ) {
         if let error {
-            continuation?.resume(throwing: error)
-            continuation = nil
+            complete(.failure(error))
         }
     }
 }
@@ -291,7 +331,7 @@ final class AudioPlayerManager: ObservableObject {
             UserDefaults.standard.set(clamped, forKey: "playback_speed")
             if usingProAudio {
                 proAudio.applyDSP(rate: clamped, pitchSemitones: pitchSemitones, eq: eqConfig, volume: computedGain())
-            } else if isPlaying {
+            } else if isPlaying && player.currentItem != nil {
                 player.rate = clamped
             }
             updateNowPlayingElapsed()
@@ -337,20 +377,22 @@ final class AudioPlayerManager: ObservableObject {
     private var player = AVPlayer()
     private var stagingPlayer: AVPlayer?
     private var videoSwitchTask: Task<Void, Never>?
-    private var videoSwitchStatusObserver: NSKeyValueObservation?
-    private var videoSwitchCancel: (() -> Void)?
+    private var videoSwitchCancel: (@MainActor () -> Void)?
     private var videoSwitchToken: Int = 0
+    private var loadGeneration: UInt64 = 0
     private let proAudio = ProAudioController()
     private var usingProAudio = false
     private var dspTimer: Timer?
 
     private var timeObserver: Any?
+    private weak var timeObserverOwner: AVPlayer?
     private var endObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var routeObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
     private var loadTask: Task<Void, Never>?
+    private var radioTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
     private var dspCacheTask: Task<Void, Never>?
     private var downloadTasks: [String: Task<Void, Never>] = [:]
@@ -422,8 +464,12 @@ final class AudioPlayerManager: ObservableObject {
 
     // MARK: - DSP & EQ Presets
 
+    private var hasActiveDsp: Bool {
+        eqConfig.enabled || pitchSemitones != 0
+    }
+
     private var needsProAudioDSP: Bool {
-        !videoMode && (eqConfig.enabled || pitchSemitones != 0)
+        !videoMode && pendingVideoMode != true && hasActiveDsp
     }
 
     func selectEqPreset(_ presetId: String) {
@@ -470,49 +516,76 @@ final class AudioPlayerManager: ObservableObject {
             proAudio.applyDSP(rate: playbackSpeed, pitchSemitones: pitchSemitones, eq: eqConfig, volume: vol)
             return
         }
-        guard needsProAudioDSP, let cur = current else { return }
+        guard needsProAudioDSP, player.currentItem != nil, let cur = current else { return }
+        let generation = loadGeneration
         if let local = resolvedLocalPlayableURL(for: cur.videoId) {
-            promoteToProAudio(fileURL: local, trackId: cur.videoId, startAt: position)
+            promoteToProAudio(fileURL: local, trackId: cur.videoId, generation: generation, startAt: livePlaybackPosition())
         } else if let cached = cachedStream(for: cur.videoId) {
-            cacheStreamForProAudio(stream: cached, videoId: cur.videoId)
+            cacheStreamForProAudio(stream: cached, videoId: cur.videoId, generation: generation)
         }
     }
 
-    private func promoteToProAudio(fileURL: URL, trackId: String, startAt: Double) {
-        guard current?.videoId == trackId, !videoMode else { return }
+    private func promoteToProAudio(
+        fileURL: URL,
+        trackId: String,
+        generation: UInt64,
+        startAt: Double
+    ) {
+        guard current?.videoId == trackId,
+              loadGeneration == generation,
+              !videoMode,
+              pendingVideoMode != true,
+              player.currentItem != nil else { return }
         let wasPlaying = isPlaying
-        player.pause()
-        player.replaceCurrentItem(with: nil)
+        let effectiveStart = pendingResumeSeek ?? startAt
         do {
+            // Prepare & schedule on ProAudio first without starting output; only tear down AVPlayer
+            // once ProAudio is guaranteed ready, ensuring zero overlap and zero silent failure.
             let dur = try proAudio.load(
                 fileURL: fileURL,
-                startAt: startAt,
-                autoPlay: wasPlaying,
+                startAt: effectiveStart,
+                autoPlay: false,
                 rate: playbackSpeed,
                 pitchSemitones: pitchSemitones,
                 eq: eqConfig,
                 volume: computedGain()
             )
+            pendingResumeSeek = nil
+            statusObserver?.invalidate()
+            statusObserver = nil
+            player.pause()
+            player.cancelPendingPrerolls()
+            player.replaceCurrentItem(with: nil)
             usingProAudio = true
+            isLoading = false
             if dur.isFinite && dur > 0 {
                 duration = dur
             }
-            position = startAt
+            position = effectiveStart
+            if wasPlaying {
+                try? AVAudioSession.sharedInstance().setActive(true)
+                proAudio.play()
+                isPlaying = true
+            } else {
+                isPlaying = false
+            }
             startDspTimerIfNeeded()
             updateNowPlayingInfo()
         } catch {
+            proAudio.stop()
             usingProAudio = false
         }
     }
 
-    private func cacheStreamForProAudio(stream: ResolvedStream, videoId: String) {
+    private func cacheStreamForProAudio(stream: ResolvedStream, videoId: String, generation: UInt64) {
         guard let url = URL(string: stream.url) else { return }
         dspCacheTask?.cancel()
         let dest = streamCacheURL(for: videoId)
         dspCacheTask = Task {
+            guard !Task.isCancelled, loadGeneration == generation else { return }
             if let dest, FileManager.default.fileExists(atPath: dest.path) {
-                if current?.videoId == videoId, needsProAudioDSP, !usingProAudio {
-                    promoteToProAudio(fileURL: dest, trackId: videoId, startAt: position)
+                if current?.videoId == videoId, loadGeneration == generation, needsProAudioDSP, !usingProAudio {
+                    promoteToProAudio(fileURL: dest, trackId: videoId, generation: generation, startAt: livePlaybackPosition())
                 }
                 return
             }
@@ -525,14 +598,19 @@ final class AudioPlayerManager: ObservableObject {
             defer { session.finishTasksAndInvalidate() }
             do {
                 let tmp = try await delegate.awaitFile(task: session.downloadTask(with: req))
+                guard !Task.isCancelled, loadGeneration == generation else {
+                    try? FileManager.default.removeItem(at: tmp)
+                    return
+                }
                 try FileManager.default.createDirectory(at: streamCacheDir, withIntermediateDirectories: true)
                 if FileManager.default.fileExists(atPath: dest.path) {
                     try? FileManager.default.removeItem(at: dest)
                 }
                 try FileManager.default.moveItem(at: tmp, to: dest)
                 pruneStreamCacheIfNeeded()
-                if current?.videoId == videoId, needsProAudioDSP, !usingProAudio {
-                    promoteToProAudio(fileURL: dest, trackId: videoId, startAt: position)
+                if !Task.isCancelled, loadGeneration == generation, current?.videoId == videoId,
+                   needsProAudioDSP, !usingProAudio {
+                    promoteToProAudio(fileURL: dest, trackId: videoId, generation: generation, startAt: livePlaybackPosition())
                 }
             } catch {
                 // Keep streaming via AVPlayer silently if direct audio cache fails.
@@ -603,49 +681,72 @@ final class AudioPlayerManager: ObservableObject {
         return (sec.isFinite && sec >= 0) ? sec : position
     }
 
+    /// Guarantees at most one audio engine can ever emit audio by silencing and clearing
+    /// `AVPlayer`, any pending video-switch staging player, and `ProAudioController`.
+    private func stopAllPlaybackEngines() {
+        cancelPendingVideoSwitch()
+        statusObserver?.invalidate()
+        statusObserver = nil
+        player.pause()
+        player.cancelPendingPrerolls()
+        player.replaceCurrentItem(with: nil)
+        proAudio.stop()
+        usingProAudio = false
+        dspTimer?.invalidate()
+        dspTimer = nil
+    }
+
     private func cancelPendingVideoSwitch() {
         videoSwitchToken += 1
         videoSwitchTask?.cancel()
         videoSwitchTask = nil
-        videoSwitchStatusObserver?.invalidate()
-        videoSwitchStatusObserver = nil
-        videoSwitchCancel?()
+        let cancel = videoSwitchCancel
         videoSwitchCancel = nil
-        stagingPlayer?.pause()
-        stagingPlayer?.replaceCurrentItem(with: nil)
+        cancel?()
+        if let stage = stagingPlayer {
+            stage.isMuted = true
+            stage.pause()
+            stage.cancelPendingPrerolls()
+            stage.replaceCurrentItem(with: nil)
+        }
         stagingPlayer = nil
         pendingVideoMode = nil
         isSwitchingVideoMode = false
     }
 
-    private func waitForReady(_ pItem: AVPlayerItem, timeoutSeconds: Double = 12) async -> Bool {
+    private func waitForReady(_ pItem: AVPlayerItem, token: Int, timeoutSeconds: Double = 12) async -> Bool {
         if pItem.status == .readyToPlay { return true }
         if pItem.status == .failed { return false }
-        final class ResumeGate: @unchecked Sendable {
+        final class WaitState: @unchecked Sendable {
             var done = false
+            var observer: NSKeyValueObservation?
+            var timeoutTask: Task<Void, Never>?
         }
         return await withCheckedContinuation { continuation in
-            let gate = ResumeGate()
-            let complete: @MainActor (Bool) -> Void = { ok in
-                guard !gate.done else { return }
-                gate.done = true
-                self.videoSwitchStatusObserver?.invalidate()
-                self.videoSwitchStatusObserver = nil
-                self.videoSwitchCancel = nil
+            let state = WaitState()
+            let complete: @MainActor (Bool) -> Void = { [weak self] ok in
+                guard !state.done else { return }
+                state.done = true
+                state.observer?.invalidate()
+                state.observer = nil
+                state.timeoutTask?.cancel()
+                state.timeoutTask = nil
+                if let self, self.videoSwitchToken == token {
+                    self.videoSwitchCancel = nil
+                }
                 continuation.resume(returning: ok)
             }
             self.videoSwitchCancel = {
-                Task { @MainActor in complete(false) }
+                complete(false)
             }
-            let timeoutTask = Task { @MainActor in
+            state.timeoutTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
                 complete(false)
             }
-            self.videoSwitchStatusObserver = pItem.observe(\.status, options: [.new]) { item, _ in
+            state.observer = pItem.observe(\.status, options: [.new]) { item, _ in
                 let st = item.status
                 guard st == .readyToPlay || st == .failed else { return }
                 Task { @MainActor in
-                    timeoutTask.cancel()
                     complete(st == .readyToPlay)
                 }
             }
@@ -682,22 +783,34 @@ final class AudioPlayerManager: ObservableObject {
 
         cancelPendingVideoSwitch()
         let token = videoSwitchToken
+        let generation = loadGeneration
         let trackId = item.videoId
 
-        // Fast zero-network path when switching to local/cached Audio with DSP enabled.
-        if !enabled && needsProAudioDSP, let local = resolvedLocalPlayableURL(for: trackId) {
+        // Fast zero-network path when switching from Video to local/cached Audio with DSP enabled.
+        if !enabled && hasActiveDsp, let local = resolvedLocalPlayableURL(for: trackId) {
             let livePos = livePlaybackPosition()
-            let wasPlaying = isPlaying
             videoMode = false
-            promoteToProAudio(fileURL: local, trackId: trackId, startAt: livePos)
-            if wasPlaying && !usingProAudio { resume() }
-            return
+            promoteToProAudio(
+                fileURL: local,
+                trackId: trackId,
+                generation: generation,
+                startAt: livePos
+            )
+            if usingProAudio {
+                return
+            }
+            videoMode = true
         }
 
         let targetURLString: String? = enabled
             ? stream.videoHlsUrl
             : (stream.hlsUrl ?? stream.url)
         guard let urlStr = targetURLString, let targetURL = URL(string: urlStr) else { return }
+
+        if enabled {
+            dspCacheTask?.cancel()
+            dspCacheTask = nil
+        }
 
         pendingVideoMode = enabled
         isSwitchingVideoMode = true
@@ -715,9 +828,20 @@ final class AudioPlayerManager: ObservableObject {
         stage.replaceCurrentItem(with: pItem)
 
         videoSwitchTask = Task { [weak self] in
-            guard let self else { return }
-            let ready = await self.waitForReady(pItem)
-            guard ready, !Task.isCancelled, self.videoSwitchToken == token, self.current?.videoId == trackId else {
+            let cleanupStage = {
+                stage.isMuted = true
+                stage.pause()
+                stage.cancelPendingPrerolls()
+                stage.replaceCurrentItem(with: nil)
+            }
+            guard let self else {
+                cleanupStage()
+                return
+            }
+            let ready = await self.waitForReady(pItem, token: token)
+            guard ready, !Task.isCancelled, self.videoSwitchToken == token,
+                  self.loadGeneration == generation, self.current?.videoId == trackId else {
+                cleanupStage()
                 if self.videoSwitchToken == token {
                     self.cancelPendingVideoSwitch()
                 }
@@ -727,7 +851,9 @@ final class AudioPlayerManager: ObservableObject {
             let wasPlaying = self.isPlaying
             let initialTarget = self.livePlaybackPosition() + (wasPlaying ? 0.22 : 0.0)
             _ = await self.seekAsync(on: stage, to: CMTime(seconds: max(0, initialTarget), preferredTimescale: 600))
-            guard !Task.isCancelled, self.videoSwitchToken == token, self.current?.videoId == trackId else {
+            guard !Task.isCancelled, self.videoSwitchToken == token,
+                  self.loadGeneration == generation, self.current?.videoId == trackId else {
+                cleanupStage()
                 if self.videoSwitchToken == token {
                     self.cancelPendingVideoSwitch()
                 }
@@ -736,7 +862,9 @@ final class AudioPlayerManager: ObservableObject {
 
             if wasPlaying {
                 await self.prerollAsync(on: stage, rate: self.playbackSpeed)
-                guard !Task.isCancelled, self.videoSwitchToken == token, self.current?.videoId == trackId else {
+                guard !Task.isCancelled, self.videoSwitchToken == token,
+                      self.loadGeneration == generation, self.current?.videoId == trackId else {
+                    cleanupStage()
                     if self.videoSwitchToken == token {
                         self.cancelPendingVideoSwitch()
                     }
@@ -749,30 +877,37 @@ final class AudioPlayerManager: ObservableObject {
                 }
             }
 
-            guard !Task.isCancelled, self.videoSwitchToken == token, self.current?.videoId == trackId else {
+            guard !Task.isCancelled, self.videoSwitchToken == token,
+                  self.loadGeneration == generation, self.current?.videoId == trackId else {
+                cleanupStage()
                 if self.videoSwitchToken == token {
                     self.cancelPendingVideoSwitch()
                 }
                 return
             }
 
-            // Atomic zero-gap handoff.
+            // Atomic zero-gap handoff: silence & tear down previous engines BEFORE unmuting `stage`.
             let finalWasPlaying = self.isPlaying
             let oldPlayer = self.player
-            if self.usingProAudio {
-                self.proAudio.stop()
-                self.usingProAudio = false
-                self.dspTimer?.invalidate()
-            } else {
-                self.removeTimeObserver(from: oldPlayer)
-            }
+            self.removeTimeObserver()
+            self.statusObserver?.invalidate()
+            self.statusObserver = nil
+            oldPlayer.isMuted = true
+            oldPlayer.pause()
+            oldPlayer.cancelPendingPrerolls()
+            oldPlayer.replaceCurrentItem(with: nil)
+
+            self.proAudio.stop()
+            self.usingProAudio = false
+            self.dspTimer?.invalidate()
+            self.dspTimer = nil
 
             stage.isMuted = false
             stage.volume = self.computedGain()
             self.player = stage
             self.stagingPlayer = nil
             self.attachTimeObserver(to: stage)
-            self.observeItem(pItem, trackId: trackId)
+            self.observeItem(pItem, trackId: trackId, generation: generation)
             self.videoMode = enabled
             self.pendingVideoMode = nil
             self.isSwitchingVideoMode = false
@@ -791,13 +926,11 @@ final class AudioPlayerManager: ObservableObject {
                 self.isPlaying = false
             }
 
-            oldPlayer.pause()
-            oldPlayer.replaceCurrentItem(with: nil)
             self.position = self.livePlaybackPosition()
             self.updateNowPlayingInfo()
 
             if !enabled && self.needsProAudioDSP {
-                self.cacheStreamForProAudio(stream: stream, videoId: trackId)
+                self.cacheStreamForProAudio(stream: stream, videoId: trackId, generation: generation)
             }
         }
     }
@@ -964,16 +1097,18 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    private func removeTimeObserver(from targetPlayer: AVPlayer) {
-        if let old = timeObserver {
-            targetPlayer.removeTimeObserver(old)
-            timeObserver = nil
+    private func removeTimeObserver() {
+        if let old = timeObserver, let owner = timeObserverOwner {
+            owner.removeTimeObserver(old)
         }
+        timeObserver = nil
+        timeObserverOwner = nil
     }
 
     private func attachTimeObserver(to targetPlayer: AVPlayer) {
-        removeTimeObserver(from: targetPlayer)
+        removeTimeObserver()
         let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
+        timeObserverOwner = targetPlayer
         timeObserver = targetPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             guard let self, !self.usingProAudio else { return }
             let sec = time.seconds
@@ -1029,6 +1164,8 @@ final class AudioPlayerManager: ObservableObject {
                 guard let self else { return }
                 switch type {
                 case .began:
+                    self.player.pause()
+                    self.proAudio.pause()
                     self.isPlaying = false
                     self.updateNowPlayingInfo()
                 case .ended:
@@ -1151,15 +1288,24 @@ final class AudioPlayerManager: ObservableObject {
         queue.remove(atOffsets: offsets)
         playHistory.removeAll()
         if queue.isEmpty {
+            loadGeneration &+= 1
+            loadTask?.cancel()
+            loadTask = nil
+            radioTask?.cancel()
+            radioTask = nil
+            dspCacheTask?.cancel()
+            dspCacheTask = nil
             currentIndex = nil
             shuffleOrder.removeAll()
             shufflePos = 0
             hasLoadedCurrentItem = false
-            pause()
-            player.replaceCurrentItem(with: nil)
-            proAudio.stop()
-            usingProAudio = false
+            stopAllPlaybackEngines()
+            isPlaying = false
+            isLoading = false
+            position = 0
+            duration = 0
             ambientPalette = .default
+            updateNowPlayingInfo()
             saveSession()
             return
         }
@@ -1197,11 +1343,9 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func pause() {
-        if usingProAudio {
-            proAudio.pause()
-        } else {
-            player.pause()
-        }
+        proAudio.pause()
+        player.pause()
+        stagingPlayer?.pause()
         isPlaying = false
         updateNowPlayingInfo()
         saveSession()
@@ -1214,12 +1358,18 @@ final class AudioPlayerManager: ObservableObject {
         }
         try? AVAudioSession.sharedInstance().setActive(true)
         if usingProAudio {
+            player.pause()
+            player.replaceCurrentItem(with: nil)
             proAudio.play()
-        } else {
+            isPlaying = true
+        } else if player.currentItem != nil {
+            proAudio.stop()
             player.play()
             player.rate = playbackSpeed
+            isPlaying = true
+        } else {
+            return
         }
-        isPlaying = true
         updateNowPlayingInfo()
     }
 
@@ -1285,8 +1435,13 @@ final class AudioPlayerManager: ObservableObject {
         if let seed = current?.videoId {
             let activeCookie = cookie
             let activeLang = language.hlCode
-            Task {
+            let generation = loadGeneration
+            radioTask?.cancel()
+            radioTask = Task {
                 if let more = try? await CoreBridge.radio(videoId: seed, cookie: activeCookie, lang: activeLang),
+                   !Task.isCancelled,
+                   self.loadGeneration == generation,
+                   self.current?.videoId == seed,
                    !more.isEmpty {
                     let existing = Set(queue.map(\.videoId))
                     let fresh = more.filter { $0.playable && !existing.contains($0.videoId) }
@@ -1406,11 +1561,15 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    private func observeItem(_ playerItem: AVPlayerItem, trackId: String) {
+    private func observeItem(_ playerItem: AVPlayerItem, trackId: String, generation: UInt64) {
         statusObserver?.invalidate()
         statusObserver = playerItem.observe(\.status, options: [.new]) { [weak self] item, _ in
             Task { @MainActor in
-                guard let self, self.current?.videoId == trackId, !self.usingProAudio else { return }
+                guard let self,
+                      self.loadGeneration == generation,
+                      item === self.player.currentItem,
+                      self.current?.videoId == trackId,
+                      !self.usingProAudio else { return }
                 switch item.status {
                 case .readyToPlay:
                     self.isLoading = false
@@ -1428,9 +1587,9 @@ final class AudioPlayerManager: ObservableObject {
                        let fallbackURL = URL(string: fallback) {
                         self.activePlayFallbackURL = nil
                         let ua = self.cachedStream(for: trackId)?.userAgent
-                        let item = self.makePlayerItem(url: fallbackURL, userAgent: ua)
-                        self.observeItem(item, trackId: trackId)
-                        self.player.replaceCurrentItem(with: item)
+                        let fallbackItem = self.makePlayerItem(url: fallbackURL, userAgent: ua)
+                        self.observeItem(fallbackItem, trackId: trackId, generation: generation)
+                        self.player.replaceCurrentItem(with: fallbackItem)
                         self.resume()
                         return
                     }
@@ -1500,16 +1659,17 @@ final class AudioPlayerManager: ObservableObject {
 
     private func loadCurrent(preservingRetryFlag: Bool = false) {
         guard let item = current else { return }
-        cancelPendingVideoSwitch()
+        loadGeneration &+= 1
+        let generation = loadGeneration
         loadTask?.cancel()
+        loadTask = nil
+        radioTask?.cancel()
+        radioTask = nil
         dspCacheTask?.cancel()
-        statusObserver?.invalidate()
+        dspCacheTask = nil
+        stopAllPlaybackEngines()
         errorMessage = nil
-        if usingProAudio {
-            proAudio.stop()
-            usingProAudio = false
-            dspTimer?.invalidate()
-        }
+        isPlaying = false
         if !preservingRetryFlag {
             details = nil
             lyricsExtras = nil
@@ -1531,6 +1691,7 @@ final class AudioPlayerManager: ObservableObject {
         currentLoudnessDb = nil
         isLoading = true
         hasLoadedCurrentItem = true
+        updateNowPlayingInfo()
         saveSession()
 
         let activeCookie = cookie
@@ -1541,6 +1702,7 @@ final class AudioPlayerManager: ObservableObject {
             if !preservingRetryFlag {
                 Task {
                     if let fetched = try? await CoreBridge.trackDetails(item: item, cookie: activeCookie, lang: activeLang),
+                       self.loadGeneration == generation,
                        current?.videoId == item.videoId {
                         self.details = fetched
                         if let liked = fetched.liked {
@@ -1551,17 +1713,20 @@ final class AudioPlayerManager: ObservableObject {
                 }
                 Task {
                     let segs = await CoreBridge.sponsorBlock(videoId: item.videoId)
-                    if current?.videoId == item.videoId {
+                    if self.loadGeneration == generation, current?.videoId == item.videoId {
                         self.sponsorSegments = segs
                     }
                 }
             }
 
             if let localURL = localAudioURL(for: item.videoId), FileManager.default.fileExists(atPath: localURL.path) {
+                guard !Task.isCancelled, loadGeneration == generation, current?.videoId == item.videoId else { return }
                 if needsProAudioDSP {
                     do {
                         let start = pendingResumeSeek ?? 0
                         pendingResumeSeek = nil
+                        player.pause()
+                        player.replaceCurrentItem(with: nil)
                         let dur = try proAudio.load(
                             fileURL: localURL,
                             startAt: start,
@@ -1581,11 +1746,14 @@ final class AudioPlayerManager: ObservableObject {
                         prefetchNext()
                         return
                     } catch {
+                        proAudio.stop()
                         usingProAudio = false
                     }
                 }
+                proAudio.stop()
+                usingProAudio = false
                 let playerItem = AVPlayerItem(url: localURL)
-                observeItem(playerItem, trackId: item.videoId)
+                observeItem(playerItem, trackId: item.videoId, generation: generation)
                 player.replaceCurrentItem(with: playerItem)
                 applyLoudnessVolume()
                 duration = downloads.first(where: { $0.item.videoId == item.videoId })?.durationSecs ?? 0
@@ -1609,7 +1777,7 @@ final class AudioPlayerManager: ObservableObject {
                     streamCache[item.videoId] = CachedStream(stream: fetched, fetchedAt: Date())
                     stream = fetched
                 }
-                guard !Task.isCancelled, current?.videoId == item.videoId else { return }
+                guard !Task.isCancelled, loadGeneration == generation, current?.videoId == item.videoId else { return }
                 currentVideoHlsUrl = stream.videoHlsUrl
                 currentLoudnessDb = stream.loudnessDb
                 applyLoudnessVolume()
@@ -1618,6 +1786,8 @@ final class AudioPlayerManager: ObservableObject {
                    FileManager.default.fileExists(atPath: cached.path) {
                     let start = pendingResumeSeek ?? 0
                     pendingResumeSeek = nil
+                    player.pause()
+                    player.replaceCurrentItem(with: nil)
                     if let dur = try? proAudio.load(
                         fileURL: cached,
                         startAt: start,
@@ -1637,6 +1807,8 @@ final class AudioPlayerManager: ObservableObject {
                         prefetchNext()
                         return
                     }
+                    proAudio.stop()
+                    usingProAudio = false
                 }
 
                 let wantVideo = preferVideoMode && stream.videoHlsUrl != nil && !needsProAudioDSP
@@ -1647,11 +1819,14 @@ final class AudioPlayerManager: ObservableObject {
                 }
                 guard let url = URL(string: playURLString) else {
                     isLoading = false
+                    isPlaying = false
                     errorMessage = "Invalid audio stream URL."
                     return
                 }
+                proAudio.stop()
+                usingProAudio = false
                 let playerItem = makePlayerItem(url: url, userAgent: stream.userAgent)
-                observeItem(playerItem, trackId: item.videoId)
+                observeItem(playerItem, trackId: item.videoId, generation: generation)
                 player.replaceCurrentItem(with: playerItem)
                 duration = stream.durationSecs
                 resume()
@@ -1659,11 +1834,12 @@ final class AudioPlayerManager: ObservableObject {
                 prefetchNext()
 
                 if needsProAudioDSP {
-                    cacheStreamForProAudio(stream: stream, videoId: item.videoId)
+                    cacheStreamForProAudio(stream: stream, videoId: item.videoId, generation: generation)
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, loadGeneration == generation else { return }
                 isLoading = false
+                isPlaying = false
                 errorMessage = error.localizedDescription
             }
         }
