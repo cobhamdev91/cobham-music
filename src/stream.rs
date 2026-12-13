@@ -19,10 +19,15 @@ use std::time::Duration;
 use bytes::Bytes;
 
 const BLOCK: u64 = 256 * 1024;
+/// Offline downloads fetch whole 1 MiB blocks: fewer HTTP range round-trips per song.
+const DOWNLOAD_BLOCK: u64 = 1024 * 1024;
 /// The first block is smaller: a decoder opens after a few hundred bytes, so playback
 /// waits on this one alone, and it still holds seconds of audio while the next arrive.
 const FIRST: u64 = 64 * 1024;
 const WORKERS: usize = 4;
+/// Blocks ahead of the reader's current cursor needed right away so playback won't stall
+/// (~832 KiB / ~25s at 256 kbps, or 4 HLS segments): background downloads yield for these.
+const URGENT_BLOCKS: usize = 4;
 /// Tries per block before the download gives up, waiting a little longer each time
 /// (about half a minute in all): long enough to ride out a dropped connection.
 const RETRIES: u32 = 6;
@@ -44,19 +49,19 @@ const WINDOWED_FROM: u64 = 40 * 1024 * 1024;
 const AHEAD: usize = 40;
 const BEHIND: usize = 8;
 
-/// Block `idx`'s first byte in a file.
-fn block_start(idx: usize) -> u64 {
-    if idx == 0 { 0 } else { FIRST + (idx as u64 - 1) * BLOCK }
+/// Block `idx`'s first byte in a file with first block `first` and subsequent `block` size.
+fn block_start_in(first: u64, block: u64, idx: usize) -> u64 {
+    if idx == 0 { 0 } else { first + (idx as u64 - 1) * block }
 }
 
-/// The block holding byte `pos` of a file.
-fn block_of(pos: u64) -> usize {
-    if pos < FIRST { 0 } else { 1 + ((pos - FIRST) / BLOCK) as usize }
+/// The block holding byte `pos` of a file with first block `first` and subsequent `block` size.
+fn block_of_in(first: u64, block: u64, pos: u64) -> usize {
+    if pos < first { 0 } else { 1 + ((pos - first) / block) as usize }
 }
 
 /// How many blocks a file of `total` bytes takes.
-fn block_count(total: u64) -> usize {
-    if total == 0 { 0 } else { block_of(total - 1) + 1 }
+fn block_count_in(first: u64, block: u64, total: u64) -> usize {
+    if total == 0 { 0 } else { block_of_in(first, block, total - 1) + 1 }
 }
 
 /// What a download fetches.
@@ -131,6 +136,8 @@ pub struct Shared {
     inner: Mutex<Inner>,
     ready: Condvar,
     pub total: u64,
+    first_block: u64,
+    block_size: u64,
     /// Track length reported by the stream metadata (0 if unknown).
     pub duration_ms: u64,
     /// YouTube's loudness for this stream, in dB above its -14 LUFS target.
@@ -159,23 +166,28 @@ impl Shared {
     /// A buffer for `total` bytes. `head_only` (a prefetch) fetches just the start until
     /// a reader opens it.
     pub fn new(total: u64, duration_ms: u64, loudness_db: Option<f32>, opus: bool, head_only: bool) -> Arc<Self> {
-        Self::build(block_count(total), total, total > WINDOWED_FROM, duration_ms, loudness_db, opus, false, None, head_only)
+        Self::build(block_count_in(FIRST, BLOCK, total), total, total > WINDOWED_FROM, duration_ms, loudness_db, opus, false, None, head_only, FIRST, BLOCK)
+    }
+
+    /// A full-file buffer sized for offline downloading (1 MiB HTTP range blocks, kept whole).
+    pub fn for_download(total: u64, duration_ms: u64, loudness_db: Option<f32>, opus: bool) -> Arc<Self> {
+        Self::build(block_count_in(DOWNLOAD_BLOCK, DOWNLOAD_BLOCK, total), total, false, duration_ms, loudness_db, opus, false, None, false, DOWNLOAD_BLOCK, DOWNLOAD_BLOCK)
     }
 
     /// A buffer for a podcast feed's file of `total` bytes.
     pub fn feed(total: u64, duration_ms: u64, head_only: bool) -> Arc<Self> {
-        Self::build(block_count(total), total, total > WINDOWED_FROM, duration_ms, None, false, true, None, head_only)
+        Self::build(block_count_in(FIRST, BLOCK, total), total, total > WINDOWED_FROM, duration_ms, None, false, true, None, head_only, FIRST, BLOCK)
     }
 
     /// A buffer for an HLS stream's segments, starting at `starts` (s).
     pub fn segmented(starts: Vec<f64>, duration_ms: u64, loudness_db: Option<f32>, head_only: bool) -> Arc<Self> {
         // About as many segments (~7 s) as a windowed file has blocks (~8 s at 256 kbps).
         let windowed = starts.len() as u64 > WINDOWED_FROM / BLOCK;
-        Self::build(starts.len(), 0, windowed, duration_ms, loudness_db, false, false, Some(starts.into()), head_only)
+        Self::build(starts.len(), 0, windowed, duration_ms, loudness_db, false, false, Some(starts.into()), head_only, FIRST, BLOCK)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build(n: usize, total: u64, windowed: bool, duration_ms: u64, loudness_db: Option<f32>, opus: bool, feed: bool, segments: Option<Arc<[f64]>>, head_only: bool) -> Arc<Self> {
+    fn build(n: usize, total: u64, windowed: bool, duration_ms: u64, loudness_db: Option<f32>, opus: bool, feed: bool, segments: Option<Arc<[f64]>>, head_only: bool, first_block: u64, block_size: u64) -> Arc<Self> {
         let limit = if head_only { HEAD_BLOCKS.min(n) } else { n };
         LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Arc::new(Self {
@@ -196,6 +208,8 @@ impl Shared {
             }),
             ready: Condvar::new(),
             total,
+            first_block,
+            block_size,
             duration_ms,
             loudness_db,
             opus,
@@ -209,6 +223,14 @@ impl Shared {
         })
     }
 
+    fn block_start(&self, idx: usize) -> u64 {
+        block_start_in(self.first_block, self.block_size, idx)
+    }
+
+    fn block_of(&self, pos: u64) -> usize {
+        block_of_in(self.first_block, self.block_size, pos)
+    }
+
     /// A buffer that already holds the whole file (a downloaded song).
     pub fn from_bytes(data: Vec<u8>, duration_ms: u64, loudness_db: Option<f32>) -> Arc<Self> {
         let total = data.len() as u64;
@@ -217,7 +239,7 @@ impl Shared {
         let opus = data.starts_with(b"OggS") || data.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]);
         let shared = Self::new(total, duration_ms, loudness_db, opus, false);
         let n = shared.inner.lock().unwrap().blocks.len();
-        let blocks: Vec<Option<Bytes>> = (0..n).map(|i| Some(data.slice(block_start(i) as usize..block_start(i + 1).min(total) as usize))).collect();
+        let blocks: Vec<Option<Bytes>> = (0..n).map(|i| Some(data.slice(shared.block_start(i) as usize..shared.block_start(i + 1).min(total) as usize))).collect();
         {
             let mut inner = shared.inner.lock().unwrap();
             inner.blocks = blocks;
@@ -252,7 +274,7 @@ impl Shared {
         let secs = match &self.segments {
             _ if n == inner.blocks.len() => self.duration_ms as f64 / 1000.0,
             Some(starts) => starts.get(n).copied().unwrap_or(0.0),
-            None => block_start(n) as f64 / self.total.max(1) as f64 * self.duration_ms as f64 / 1000.0,
+            None => self.block_start(n) as f64 / self.total.max(1) as f64 * self.duration_ms as f64 / 1000.0,
         };
         Duration::from_secs_f64(secs.max(0.0))
     }
@@ -315,10 +337,23 @@ impl Shared {
     }
 
     /// A block a reader may need now is still to come (a windowed file counts only its
-    /// window): downloads in the background make way for it.
+    /// window).
+    #[cfg(test)]
     pub fn filling(&self) -> bool {
         let inner = self.inner.lock().unwrap();
         !inner.cancelled && inner.error.is_none() && (0..inner.limit).any(|i| inner.blocks[i].is_none() && inner.in_window(i))
+    }
+
+    /// True while blocks immediately around or ahead of the playback cursor are still
+    /// missing: background downloads pause only for this urgent window instead of an entire song.
+    pub fn filling_urgent(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        if inner.cancelled || inner.error.is_some() {
+            return false;
+        }
+        let start = inner.want.min(inner.limit);
+        let end = (start + URGENT_BLOCKS).min(inner.limit);
+        (start..end).any(|i| inner.blocks[i].is_none() && inner.in_window(i))
     }
 
     /// Stop downloading (e.g. a prefetch that was superseded).
@@ -420,7 +455,7 @@ impl Shared {
     }
 
     fn range(&self, idx: usize) -> (u64, u64) {
-        (block_start(idx), block_start(idx + 1).min(self.total) - 1)
+        (self.block_start(idx), self.block_start(idx + 1).min(self.total) - 1)
     }
 }
 
@@ -566,7 +601,7 @@ pub async fn download_behind(http: reqwest::Client, media: Media, ua: String, sh
         set.spawn(async move {
             loop {
                 if let Some(ahead) = &ahead {
-                    while ahead().is_some_and(|s| !Arc::ptr_eq(&s, &shared) && s.filling()) {
+                    while ahead().is_some_and(|s| !Arc::ptr_eq(&s, &shared) && s.filling_urgent()) {
                         tokio::time::sleep(Duration::from_millis(250)).await;
                     }
                 }
@@ -832,9 +867,9 @@ impl Read for StreamReader {
         if out.is_empty() || self.pos >= self.shared.total {
             return Ok(0);
         }
-        let idx = block_of(self.pos);
+        let idx = self.shared.block_of(self.pos);
         let block = self.block_at(idx)?;
-        let off = (self.pos - block_start(idx)) as usize;
+        let off = (self.pos - self.shared.block_start(idx)) as usize;
         let n = out.len().min(block.len() - off);
         out[..n].copy_from_slice(&block[off..off + n]);
         self.pos += n as u64;
@@ -1474,7 +1509,7 @@ mod tests {
 
     #[tokio::test]
     async fn windowed_download_keeps_workers_until_last_reader_leaves() {
-        let shared = super::Shared::build(1, 1, true, 0, None, false, false, None, false);
+        let shared = super::Shared::build(1, 1, true, 0, None, false, false, None, false, super::FIRST, super::BLOCK);
         let reader = super::StreamReader::new(shared.clone());
         shared.put(0, bytes::Bytes::from_static(b"x"));
         // Fetching every block once signals finished, but seeks may need evicted blocks again.
@@ -1592,5 +1627,32 @@ mod tests {
         println!("  {left:.1} s left");
         // Coarse: an estimate from the bitrate.
         assert!((left - (secs - half.as_secs_f64())).abs() < 5.0, "seek off");
+    }
+
+    #[test]
+    fn download_buffer_uses_one_mib_blocks() {
+        let total = 2 * super::DOWNLOAD_BLOCK + 123;
+        let shared = super::Shared::for_download(total, 120_000, None, false);
+        assert_eq!(shared.range(0), (0, super::DOWNLOAD_BLOCK - 1));
+        assert_eq!(shared.range(1), (super::DOWNLOAD_BLOCK, 2 * super::DOWNLOAD_BLOCK - 1));
+        assert_eq!(shared.range(2), (2 * super::DOWNLOAD_BLOCK, total - 1));
+        assert_eq!(shared.block_of(0), 0);
+        assert_eq!(shared.block_of(super::DOWNLOAD_BLOCK), 1);
+        assert_eq!(shared.block_of(total - 1), 2);
+    }
+
+    #[test]
+    fn filling_urgent_releases_background_once_head_is_buffered() {
+        let total = super::FIRST + 9 * super::BLOCK;
+        let shared = super::Shared::new(total, 180_000, None, false, false);
+        assert!(shared.filling_urgent());
+        for i in 0..super::URGENT_BLOCKS {
+            shared.put(i, bytes::Bytes::from_static(b"chunk"));
+        }
+        assert!(shared.filling(), "tail blocks are still missing");
+        assert!(!shared.filling_urgent(), "urgent head is buffered; background downloads should proceed");
+
+        shared.inner.lock().unwrap().want = 7;
+        assert!(shared.filling_urgent(), "seeking past the buffered head makes urgent window true again");
     }
 }

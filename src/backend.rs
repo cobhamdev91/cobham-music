@@ -859,7 +859,7 @@ pub async fn like_many(
 
 /// Songs of an album or playlist downloaded at once (each over `stream::WORKERS`
 /// connections, behind the playing song).
-const DOWNLOADS_AT_ONCE: usize = 2;
+const DOWNLOADS_AT_ONCE: usize = 4;
 
 /// One automatic download request, until the backend queues it or asks for confirmation.
 #[derive(Clone)]
@@ -1235,7 +1235,7 @@ impl Backend {
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> anyhow::Result<Self> {
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(4)
             .thread_name("net")
             .enable_all()
             .build()?;
@@ -2894,36 +2894,44 @@ impl Backend {
             let current = self.current.clone();
             Arc::new(move || current.lock().unwrap().as_ref().map(|(_, s)| s.clone())) as stream::Ahead
         });
-        let mut tries = 0;
-        let shared = loop {
-            tries += 1;
-            let (source, s) = self.resolve(&t.id, if opus { Want::Opus } else { Want::Aac }).await?;
-            log::info!("download {}: {} bytes from {source:?}", t.id, s.size);
-            anyhow::ensure!(!opus || s.opus || !crate::downloads::opus_only(), "this song has no Opus stream, and downloads are set to skip it");
-            anyhow::ensure!(s.starts.is_none(), "downloads need the file stream");
-            // Saved as a tagged .m4a or .opus, which a feed's MP3 isn't.
-            anyhow::ensure!(!matches!(s.media, stream::Media::Feed(_)), "episodes of podcasts added by RSS can't be downloaded");
-            let shared = s.buffer(false);
-            self.note_refusal(&shared, source, &t.id);
-            let refresh = Some(self.refresher(source, &t.id, &s));
-            stream::download_behind(self.http(), s.media, s.user_agent, shared.clone(), refresh, ahead.clone()).await;
-            if let Some(done) = download_ended(&t.id, shared, tries)? {
-                break done;
+        let audio_fut = async {
+            let mut tries = 0;
+            loop {
+                tries += 1;
+                let (source, s) = self.resolve(&t.id, if opus { Want::Opus } else { Want::Aac }).await?;
+                log::info!("download {}: {} bytes from {source:?}", t.id, s.size);
+                anyhow::ensure!(!opus || s.opus || !crate::downloads::opus_only(), "this song has no Opus stream, and downloads are set to skip it");
+                anyhow::ensure!(s.starts.is_none(), "downloads need the file stream");
+                // Saved as a tagged .m4a or .opus, which a feed's MP3 isn't.
+                anyhow::ensure!(!matches!(s.media, stream::Media::Feed(_)), "episodes of podcasts added by RSS can't be downloaded");
+                let shared = s.download_buffer();
+                self.note_refusal(&shared, source, &t.id);
+                let refresh = Some(self.refresher(source, &t.id, &s));
+                stream::download_behind(self.http(), s.media, s.user_agent, shared.clone(), refresh, ahead.clone()).await;
+                if let Some(done) = download_ended(&t.id, shared, tries)? {
+                    return Ok::<_, anyhow::Error>(done);
+                }
             }
         };
+        let cover_url = model::pick(&t.thumbs, 120).map(|u| sized(u, 1200));
+        let cover_fut = async {
+            let Some(url) = cover_url else { return Ok(None) };
+            Ok::<_, anyhow::Error>(async { self.http().get(url).send().await?.error_for_status()?.bytes().await }.await.ok().map(|b| b.to_vec()))
+        };
+        let plays_fut = async {
+            // Not every list gives a song's plays (album pages often don't): keep them with the download.
+            if t.plays.is_none() {
+                match ytm::song_plays(&self.api, t).await {
+                    Ok(plays) => return Ok::<_, anyhow::Error>(plays),
+                    Err(e) => log::debug!("download {}: no play count: {e:#}", t.id),
+                }
+            }
+            Ok(t.plays)
+        };
+        let (shared, cover, plays) = tokio::try_join!(audio_fut, cover_fut, plays_fut)?;
         let audio = shared.bytes().ok_or_else(|| anyhow::anyhow!("the download stopped early"))?;
-        let cover = match model::pick(&t.thumbs, 120).map(|u| sized(u, 1200)) {
-            Some(url) => async { self.http().get(url).send().await?.error_for_status()?.bytes().await }.await.ok().map(|b| b.to_vec()),
-            None => None,
-        };
         let (mut t, duration_ms, loudness) = (t.clone(), shared.duration_ms, shared.loudness_db);
-        // Not every list gives a song's plays (album pages often don't): keep them with the download.
-        if t.plays.is_none() {
-            match ytm::song_plays(&self.api, &t).await {
-                Ok(plays) => t.plays = plays,
-                Err(e) => log::debug!("download {}: no play count: {e:#}", t.id),
-            }
-        }
+        t.plays = plays;
         let path = tokio::task::spawn_blocking(move || crate::downloads::save(&t, &audio, duration_ms, loudness, cover, for_video, folder.as_ref())).await??;
         Ok((path, true))
     }
@@ -3057,9 +3065,15 @@ impl Backend {
             // Saved meanwhile by another download, lyrics and all.
             return Ok(None);
         }
-        // Its lyrics too, for offline: before the next song, so a long run doesn't pile them up.
-        let found = self.lyrics_for(&song).await.sources.len();
-        log::info!("download {}: lyrics from {found} source(s) kept", song.id);
+        // Cache lyrics on a bounded background semaphore so workers immediately move to the next song.
+        static LYRICS_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+        let this = self.clone();
+        let lyric_song = song.clone();
+        self.rt.spawn(async move {
+            let Ok(_permit) = LYRICS_SLOTS.acquire().await else { return };
+            let found = this.lyrics_for(&lyric_song).await.sources.len();
+            log::info!("download {}: lyrics from {found} source(s) kept", lyric_song.id);
+        });
         Ok(Some(Saved { id: song.id, path, new }))
     }
 
@@ -3603,6 +3617,15 @@ struct ResolvedStream {
 }
 
 impl ResolvedStream {
+    /// A full-file buffer sized for offline downloading (larger HTTP range blocks, kept whole).
+    fn download_buffer(&self) -> Arc<Shared> {
+        match (&self.starts, &self.media) {
+            (Some(starts), _) => Shared::segmented(starts.clone(), self.duration_ms, self.loudness_db, false),
+            (None, stream::Media::Feed(_)) => Shared::feed(self.size, self.duration_ms, false),
+            (None, _) => Shared::for_download(self.size, self.duration_ms, self.loudness_db, self.opus),
+        }
+    }
+
     /// A buffer laid out for this stream. `head_only`: a prefetch's.
     fn buffer(&self, head_only: bool) -> Arc<Shared> {
         match (&self.starts, &self.media) {
@@ -3971,11 +3994,11 @@ mod download_queue_tests {
     fn selections_get_keys_of_their_own_and_workers_are_capped() {
         let mut q = DownloadQueue::default();
         assert_eq!(q.add(None, String::new(), 1, songs(&["1"]), None, None).0, "selection-1");
-        assert_eq!(q.add(None, String::new(), 2, songs(&["2", "3"]), None, None).0, "selection-2");
-        assert_eq!(q.more_workers(), DOWNLOADS_AT_ONCE.min(3));
+        assert_eq!(q.add(None, String::new(), 4, songs(&["2", "3", "4", "5"]), None, None).0, "selection-2");
+        assert_eq!(q.more_workers(), DOWNLOADS_AT_ONCE.min(5));
         assert_eq!(q.more_workers(), 0);
         while q.next().is_some() {}
-        assert_eq!(q.workers, DOWNLOADS_AT_ONCE.min(3) - 1);
+        assert_eq!(q.workers, DOWNLOADS_AT_ONCE.min(5) - 1);
     }
 
     #[test]
