@@ -97,6 +97,8 @@ final class AudioPlayerManager: ObservableObject {
     @Published var keptCollections: [KeptCollection] = []
 
     @Published var videoMode: Bool = false
+    @Published var pendingVideoMode: Bool?
+    @Published var isSwitchingVideoMode: Bool = false
     @Published var currentVideoHlsUrl: String?
     var canPlayVideo: Bool { currentVideoHlsUrl != nil }
 
@@ -332,7 +334,12 @@ final class AudioPlayerManager: ObservableObject {
 
     var avPlayer: AVPlayer { player }
 
-    private let player = AVPlayer()
+    private var player = AVPlayer()
+    private var stagingPlayer: AVPlayer?
+    private var videoSwitchTask: Task<Void, Never>?
+    private var videoSwitchStatusObserver: NSKeyValueObservation?
+    private var videoSwitchCancel: (() -> Void)?
+    private var videoSwitchToken: Int = 0
     private let proAudio = ProAudioController()
     private var usingProAudio = false
     private var dspTimer: Timer?
@@ -587,36 +594,210 @@ final class AudioPlayerManager: ObservableObject {
 
     // MARK: - Video Mode Switching
 
+    private func livePlaybackPosition() -> Double {
+        if usingProAudio {
+            let sec = proAudio.currentPosition()
+            return (sec.isFinite && sec >= 0) ? sec : position
+        }
+        let sec = player.currentTime().seconds
+        return (sec.isFinite && sec >= 0) ? sec : position
+    }
+
+    private func cancelPendingVideoSwitch() {
+        videoSwitchToken += 1
+        videoSwitchTask?.cancel()
+        videoSwitchTask = nil
+        videoSwitchStatusObserver?.invalidate()
+        videoSwitchStatusObserver = nil
+        videoSwitchCancel?()
+        videoSwitchCancel = nil
+        stagingPlayer?.pause()
+        stagingPlayer?.replaceCurrentItem(with: nil)
+        stagingPlayer = nil
+        pendingVideoMode = nil
+        isSwitchingVideoMode = false
+    }
+
+    private func waitForReady(_ pItem: AVPlayerItem, timeoutSeconds: Double = 12) async -> Bool {
+        if pItem.status == .readyToPlay { return true }
+        if pItem.status == .failed { return false }
+        final class ResumeGate: @unchecked Sendable {
+            var done = false
+        }
+        return await withCheckedContinuation { continuation in
+            let gate = ResumeGate()
+            let complete: @MainActor (Bool) -> Void = { ok in
+                guard !gate.done else { return }
+                gate.done = true
+                self.videoSwitchStatusObserver?.invalidate()
+                self.videoSwitchStatusObserver = nil
+                self.videoSwitchCancel = nil
+                continuation.resume(returning: ok)
+            }
+            self.videoSwitchCancel = {
+                Task { @MainActor in complete(false) }
+            }
+            let timeoutTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                complete(false)
+            }
+            self.videoSwitchStatusObserver = pItem.observe(\.status, options: [.new]) { item, _ in
+                let st = item.status
+                guard st == .readyToPlay || st == .failed else { return }
+                Task { @MainActor in
+                    timeoutTask.cancel()
+                    complete(st == .readyToPlay)
+                }
+            }
+        }
+    }
+
+    private func seekAsync(on targetPlayer: AVPlayer, to time: CMTime) async -> Bool {
+        await withCheckedContinuation { continuation in
+            targetPlayer.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+                continuation.resume(returning: finished)
+            }
+        }
+    }
+
+    private func prerollAsync(on targetPlayer: AVPlayer, rate: Float) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            targetPlayer.preroll(atRate: max(0.5, rate)) { _ in
+                continuation.resume()
+            }
+        }
+    }
+
     func setVideoMode(_ enabled: Bool) {
-        guard videoMode != enabled else { return }
+        let targetState = pendingVideoMode ?? videoMode
+        guard targetState != enabled else { return }
         if enabled && !canPlayVideo { return }
-        let curPos = position
-        let wasPlaying = isPlaying
-        videoMode = enabled
         guard let item = current, let stream = cachedStream(for: item.videoId) else { return }
 
-        if enabled, let vidStr = stream.videoHlsUrl, let vidURL = URL(string: vidStr) {
-            if usingProAudio {
-                proAudio.stop()
-                usingProAudio = false
-                dspTimer?.invalidate()
+        // If user taps back to the currently active mode while staging, just cancel staging cleanly.
+        if videoMode == enabled {
+            cancelPendingVideoSwitch()
+            return
+        }
+
+        cancelPendingVideoSwitch()
+        let token = videoSwitchToken
+        let trackId = item.videoId
+
+        // Fast zero-network path when switching to local/cached Audio with DSP enabled.
+        if !enabled && needsProAudioDSP, let local = resolvedLocalPlayableURL(for: trackId) {
+            let livePos = livePlaybackPosition()
+            let wasPlaying = isPlaying
+            videoMode = false
+            promoteToProAudio(fileURL: local, trackId: trackId, startAt: livePos)
+            if wasPlaying && !usingProAudio { resume() }
+            return
+        }
+
+        let targetURLString: String? = enabled
+            ? stream.videoHlsUrl
+            : (stream.hlsUrl ?? stream.url)
+        guard let urlStr = targetURLString, let targetURL = URL(string: urlStr) else { return }
+
+        pendingVideoMode = enabled
+        isSwitchingVideoMode = true
+
+        // Stage the target AVPlayerItem silently on a muted staging player while the active stream
+        // continues playing without any interruption; once buffered, pre-seeked and prerolled at the
+        // live playback timestamp, swap atomically so there is no audible pause/stutter.
+        let stage = AVPlayer()
+        stage.isMuted = true
+        stage.volume = computedGain()
+        stage.automaticallyWaitsToMinimizeStalling = true
+        let pItem = makePlayerItem(url: targetURL, userAgent: stream.userAgent)
+        pItem.preferredForwardBufferDuration = 4
+        stagingPlayer = stage
+        stage.replaceCurrentItem(with: pItem)
+
+        videoSwitchTask = Task { [weak self] in
+            guard let self else { return }
+            let ready = await self.waitForReady(pItem)
+            guard ready, !Task.isCancelled, self.videoSwitchToken == token, self.current?.videoId == trackId else {
+                if self.videoSwitchToken == token {
+                    self.cancelPendingVideoSwitch()
+                }
+                return
             }
-            let pItem = makePlayerItem(url: vidURL, userAgent: stream.userAgent)
-            pendingResumeSeek = curPos > 1 ? curPos : nil
-            observeItem(pItem, trackId: item.videoId)
-            player.replaceCurrentItem(with: pItem)
-            if wasPlaying { resume() }
-        } else {
-            // Switch back to audio stream or DSP path.
-            if let local = resolvedLocalPlayableURL(for: item.videoId), needsProAudioDSP {
-                promoteToProAudio(fileURL: local, trackId: item.videoId, startAt: curPos)
-                if wasPlaying { resume() }
-            } else if let url = URL(string: stream.hlsUrl ?? stream.url) {
-                let pItem = makePlayerItem(url: url, userAgent: stream.userAgent)
-                pendingResumeSeek = curPos > 1 ? curPos : nil
-                observeItem(pItem, trackId: item.videoId)
-                player.replaceCurrentItem(with: pItem)
-                if wasPlaying { resume() }
+
+            let wasPlaying = self.isPlaying
+            let initialTarget = self.livePlaybackPosition() + (wasPlaying ? 0.22 : 0.0)
+            _ = await self.seekAsync(on: stage, to: CMTime(seconds: max(0, initialTarget), preferredTimescale: 600))
+            guard !Task.isCancelled, self.videoSwitchToken == token, self.current?.videoId == trackId else {
+                if self.videoSwitchToken == token {
+                    self.cancelPendingVideoSwitch()
+                }
+                return
+            }
+
+            if wasPlaying {
+                await self.prerollAsync(on: stage, rate: self.playbackSpeed)
+                guard !Task.isCancelled, self.videoSwitchToken == token, self.current?.videoId == trackId else {
+                    if self.videoSwitchToken == token {
+                        self.cancelPendingVideoSwitch()
+                    }
+                    return
+                }
+                let liveNow = self.livePlaybackPosition()
+                let stageNow = stage.currentTime().seconds
+                if !stageNow.isFinite || abs(stageNow - liveNow) > 0.45 {
+                    _ = await self.seekAsync(on: stage, to: CMTime(seconds: max(0, liveNow + 0.08), preferredTimescale: 600))
+                }
+            }
+
+            guard !Task.isCancelled, self.videoSwitchToken == token, self.current?.videoId == trackId else {
+                if self.videoSwitchToken == token {
+                    self.cancelPendingVideoSwitch()
+                }
+                return
+            }
+
+            // Atomic zero-gap handoff.
+            let finalWasPlaying = self.isPlaying
+            let oldPlayer = self.player
+            if self.usingProAudio {
+                self.proAudio.stop()
+                self.usingProAudio = false
+                self.dspTimer?.invalidate()
+            } else {
+                self.removeTimeObserver(from: oldPlayer)
+            }
+
+            stage.isMuted = false
+            stage.volume = self.computedGain()
+            self.player = stage
+            self.stagingPlayer = nil
+            self.attachTimeObserver(to: stage)
+            self.observeItem(pItem, trackId: trackId)
+            self.videoMode = enabled
+            self.pendingVideoMode = nil
+            self.isSwitchingVideoMode = false
+            self.videoSwitchTask = nil
+
+            let dur = pItem.duration.seconds
+            if dur.isFinite && dur > 0 {
+                self.duration = dur
+            }
+            if finalWasPlaying {
+                try? AVAudioSession.sharedInstance().setActive(true)
+                stage.playImmediately(atRate: self.playbackSpeed)
+                self.isPlaying = true
+            } else {
+                stage.pause()
+                self.isPlaying = false
+            }
+
+            oldPlayer.pause()
+            oldPlayer.replaceCurrentItem(with: nil)
+            self.position = self.livePlaybackPosition()
+            self.updateNowPlayingInfo()
+
+            if !enabled && self.needsProAudioDSP {
+                self.cacheStreamForProAudio(stream: stream, videoId: trackId)
             }
         }
     }
@@ -783,22 +964,35 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    private func installObservers() {
+    private func removeTimeObserver(from targetPlayer: AVPlayer) {
+        if let old = timeObserver {
+            targetPlayer.removeTimeObserver(old)
+            timeObserver = nil
+        }
+    }
+
+    private func attachTimeObserver(to targetPlayer: AVPlayer) {
+        removeTimeObserver(from: targetPlayer)
         let interval = CMTime(seconds: 0.2, preferredTimescale: 600)
-        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+        timeObserver = targetPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             guard let self, !self.usingProAudio else { return }
             let sec = time.seconds
             if sec.isFinite && sec >= 0 {
                 self.handleTick(sec: sec)
             }
         }
+    }
+
+    private func installObservers() {
+        attachTimeObserver(to: player)
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
+            let endedItem = note.object as? AVPlayerItem
             Task { @MainActor in
-                guard let self, !self.usingProAudio else { return }
+                guard let self, !self.usingProAudio, endedItem === self.player.currentItem else { return }
                 if self.sleepEndOfTrack {
                     self.sleepEndOfTrack = false
                     self.pause()
@@ -812,9 +1006,10 @@ final class AudioPlayerManager: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] note in
+            let failedItem = note.object as? AVPlayerItem
             let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             Task { @MainActor in
-                guard let self, !self.usingProAudio else { return }
+                guard let self, !self.usingProAudio, failedItem === self.player.currentItem else { return }
                 self.isPlaying = false
                 self.isLoading = false
                 self.errorMessage = err?.localizedDescription ?? "Playback failed."
@@ -1112,8 +1307,22 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
-    func previous() {
-        if position > 3.0 {
+    var peekPreviousItem: MusicItem? {
+        if let prevIdx = playHistory.last, queue.indices.contains(prevIdx) {
+            return queue[prevIdx]
+        }
+        guard let idx = currentIndex, !queue.isEmpty else { return nil }
+        if idx > 0 { return queue[idx - 1] }
+        return (repeatMode == .all && queue.count > 1) ? queue.last : nil
+    }
+
+    var peekNextItem: MusicItem? {
+        guard let idx = peekNextIndex(), queue.indices.contains(idx) else { return nil }
+        return queue[idx]
+    }
+
+    func previous(forceTrack: Bool = false) {
+        if !forceTrack && position > 3.0 {
             seek(to: 0)
             return
         }
@@ -1126,13 +1335,19 @@ final class AudioPlayerManager: ObservableObject {
             loadCurrent()
             return
         }
-        guard let idx = currentIndex, idx > 0 else {
-            seek(to: 0)
+        if let idx = currentIndex, idx > 0 {
+            currentIndex = idx - 1
+            pendingResumeSeek = nil
+            loadCurrent()
             return
         }
-        currentIndex = idx - 1
-        pendingResumeSeek = nil
-        loadCurrent()
+        if repeatMode == .all && queue.count > 1 {
+            currentIndex = queue.count - 1
+            pendingResumeSeek = nil
+            loadCurrent()
+            return
+        }
+        seek(to: 0)
     }
 
     private func rebuildShuffleDeck(pinFirst: Int?) {
@@ -1285,6 +1500,7 @@ final class AudioPlayerManager: ObservableObject {
 
     private func loadCurrent(preservingRetryFlag: Bool = false) {
         guard let item = current else { return }
+        cancelPendingVideoSwitch()
         loadTask?.cancel()
         dspCacheTask?.cancel()
         statusObserver?.invalidate()
