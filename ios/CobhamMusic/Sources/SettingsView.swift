@@ -1,13 +1,15 @@
 import SwiftUI
 
-/// Mobile Settings tab: Google WebView Sign-In (Keychain), audio quality, loudness normalization,
-/// playback speed, sleep timer, language (EN/VI), SideStore wireless updates, and privacy policy.
+/// Mobile Settings tab: Google WebView Sign-In, Audio & DSP (EQ, Pitch, SponsorBlock, Speed),
+/// 4-locale UI + searchable Content Country + Accent Theme, SideStore updates, and Privacy.
 struct SettingsView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.openURL) private var openURL
     @StateObject private var updater = UpdateChecker()
     @State private var showGoogleSignIn = false
     @State private var showManualCookie = false
+    @State private var showEQSheet = false
+    @State private var showCountrySheet = false
 
     var body: some View {
         let l10n = player.l10n
@@ -21,7 +23,7 @@ struct SettingsView: View {
                             } else {
                                 Image(systemName: "person.crop.circle.fill")
                                     .font(.title2)
-                                    .foregroundStyle(AppTheme.accent)
+                                    .foregroundStyle(player.accent)
                             }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(player.account?.name ?? l10n.signedInAs)
@@ -44,7 +46,7 @@ struct SettingsView: View {
                             showGoogleSignIn = true
                         } label: {
                             Label(l10n.signInWithGoogle, systemImage: "person.crop.circle.badge.plus")
-                                .foregroundStyle(AppTheme.accent)
+                                .foregroundStyle(player.accent)
                                 .fontWeight(.semibold)
                         }
                     }
@@ -74,8 +76,30 @@ struct SettingsView: View {
                         }
                     }
 
+                    Button {
+                        showEQSheet = true
+                    } label: {
+                        HStack {
+                            Label(l10n.equalizerLabel, systemImage: "slider.horizontal.3")
+                                .foregroundStyle(.white)
+                            Spacer()
+                            let summary = player.eqConfig.enabled
+                                ? l10n.eqPresetName(player.eqConfig.presetId)
+                                : (player.pitchSemitones != 0 ? String(format: "%+d st", player.pitchSemitones) : l10n.sleepOff)
+                            Text(summary)
+                                .font(.caption)
+                                .foregroundStyle((player.eqConfig.enabled || player.pitchSemitones != 0) ? player.accent : AppTheme.textSecondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.textMuted)
+                        }
+                    }
+
                     Toggle(l10n.normalizeVolumeLabel, isOn: $player.normalizeVolume)
-                        .tint(AppTheme.accent)
+                        .tint(player.accent)
+
+                    Toggle(l10n.sponsorBlockLabel, isOn: $player.sponsorBlockEnabled)
+                        .tint(player.accent)
 
                     Picker(l10n.playbackSpeedTitle, selection: $player.playbackSpeed) {
                         Text("0.75×").tag(Float(0.75))
@@ -91,12 +115,48 @@ struct SettingsView: View {
                 }
 
                 Section(l10n.settingsLanguageSection) {
-                    Picker(l10n.settingsLanguageSection, selection: $player.language) {
-                        Text(l10n.langAuto).tag(AppLanguage.auto)
-                        Text(l10n.langEn).tag(AppLanguage.en)
-                        Text(l10n.langVi).tag(AppLanguage.vi)
+                    Picker(l10n.uiLanguageLabel, selection: $player.language) {
+                        ForEach(AppLanguage.allCases) { lang in
+                            Text(lang.displayName).tag(lang)
+                        }
                     }
-                    .pickerStyle(.segmented)
+
+                    Button {
+                        showCountrySheet = true
+                    } label: {
+                        HStack {
+                            Text(l10n.contentCountryLabel)
+                                .foregroundStyle(.white)
+                            Spacer()
+                            Text(player.contentCountry.displayName)
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.textSecondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.textMuted)
+                        }
+                    }
+
+                    HStack {
+                        Text(l10n.accentColorLabel)
+                        Spacer()
+                        HStack(spacing: 10) {
+                            ForEach(AccentPreset.allCases) { preset in
+                                Button {
+                                    player.accentPreset = preset
+                                } label: {
+                                    Circle()
+                                        .fill(preset.color)
+                                        .frame(width: 22, height: 22)
+                                        .overlay(
+                                            Circle()
+                                                .stroke(Color.white, lineWidth: player.accentPreset == preset ? 2 : 0)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                 }
 
                 Section {
@@ -107,7 +167,7 @@ struct SettingsView: View {
                             if updater.hasUpdate, let latest = updater.latest {
                                 Text("\(l10n.updateAvailableTitle): v\(latest.version) (build \(latest.buildVersion ?? "?"))")
                                     .font(.caption)
-                                    .foregroundStyle(AppTheme.accent)
+                                    .foregroundStyle(player.accent)
                             } else if updater.latest != nil {
                                 Text(l10n.upToDate)
                                     .font(.caption)
@@ -115,7 +175,7 @@ struct SettingsView: View {
                             } else if let err = updater.errorMessage {
                                 Text(err)
                                     .font(.caption)
-                                    .foregroundStyle(AppTheme.accent)
+                                    .foregroundStyle(player.accent)
                             }
                         }
                         Spacer()
@@ -142,7 +202,7 @@ struct SettingsView: View {
                                 updater.hasUpdate ? l10n.updateViaSideStore : l10n.addSourceToSideStore,
                                 systemImage: "square.and.arrow.down.on.square"
                             )
-                            .foregroundStyle(updater.hasUpdate ? AppTheme.accent : AppTheme.textPrimary)
+                            .foregroundStyle(updater.hasUpdate ? player.accent : AppTheme.textPrimary)
                         }
                     }
 
@@ -170,6 +230,14 @@ struct SettingsView: View {
             .navigationTitle(l10n.tabSettings)
             .sheet(isPresented: $showGoogleSignIn) {
                 GoogleSignInSheet()
+                    .environmentObject(player)
+            }
+            .sheet(isPresented: $showEQSheet) {
+                EqualizerAndToneSheet()
+                    .environmentObject(player)
+            }
+            .sheet(isPresented: $showCountrySheet) {
+                CountryPickerSheet()
                     .environmentObject(player)
             }
             .task {

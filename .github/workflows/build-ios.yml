@@ -12,6 +12,15 @@ on:
       - "cobham-app.json"
     tags:
       - "v*"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "ios/**"
+      - "crates/cobham-core/**"
+      - "crates/cobham-ios-ffi/**"
+      - "Cargo.toml"
+      - "cobham-app.json"
   workflow_dispatch:
 
 permissions:
@@ -114,6 +123,7 @@ jobs:
             CobhamMusic-iOS.ipa.sha256
 
       - name: Publish IPA to GitHub Release (ios-latest or tag)
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.ver.outputs.release_tag }}
@@ -134,6 +144,7 @@ jobs:
           fi
 
       - name: Update docs/ios/altstore-source.json for 1-tap SideStore wireless updates
+        if: github.event_name != 'pull_request'
         env:
           APP_VER: ${{ steps.ver.outputs.app_ver }}
           BUILD_NUM: ${{ steps.ver.outputs.build_num }}

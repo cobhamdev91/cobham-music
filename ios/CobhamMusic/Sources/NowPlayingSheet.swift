@@ -1,8 +1,8 @@
 import AVKit
 import SwiftUI
 
-/// Responsive full-screen Now Playing sheet with Like sync, Sleep Timer, Playback Speed,
-/// AirPlay route picker, synced Lyrics with timing offset controls, and drag-to-reorder Queue.
+/// Responsive full-screen Now Playing sheet with Audio/Video MV PiP mode, SponsorBlock toast,
+/// EQ/Transpose sheet, Add-to-Playlist, synced Lyrics with appearance customization, Queue, and Artist/Related.
 struct NowPlayingSheet: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.dismiss) private var dismiss
@@ -10,6 +10,9 @@ struct NowPlayingSheet: View {
     enum StageTab: Hashable { case cover, lyrics, upNext, artist }
     @State private var tab: StageTab = .cover
     @State private var dragPosition: Double?
+    @State private var showEQ = false
+    @State private var showAddToPlaylist = false
+    @State private var showLyricsLook = false
 
     var body: some View {
         let l10n = player.l10n
@@ -27,6 +30,20 @@ struct NowPlayingSheet: View {
                 }
             }
         }
+        .sheet(isPresented: $showEQ) {
+            EqualizerAndToneSheet()
+                .environmentObject(player)
+        }
+        .sheet(isPresented: $showLyricsLook) {
+            LyricsLookSheet()
+                .environmentObject(player)
+        }
+        .sheet(isPresented: $showAddToPlaylist) {
+            if let cur = player.current {
+                AddToPlaylistSheet(item: cur)
+                    .environmentObject(player)
+            }
+        }
     }
 
     // MARK: - Portrait Layout
@@ -42,13 +59,33 @@ struct NowPlayingSheet: View {
             Group {
                 switch tab {
                 case .cover:
-                    VStack(spacing: compactHeight ? 10 : 16) {
-                        Spacer(minLength: 4)
-                        CoverArtwork(urlString: item.thumbnail, size: artSize, cornerRadius: 16)
-                            .shadow(color: .black.opacity(0.5), radius: 22, y: 12)
+                    VStack(spacing: compactHeight ? 10 : 14) {
+                        if player.canPlayVideo {
+                            audioVideoToggle(l10n: l10n)
+                        }
+                        Spacer(minLength: 2)
+                        if player.videoMode, player.canPlayVideo {
+                            InlineVideoPlayer(player: player.avPlayer)
+                                .frame(width: min(size.width - 36, 360), height: min((size.width - 36) * 9 / 16, artSize))
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .shadow(color: .black.opacity(0.5), radius: 22, y: 12)
+                        } else {
+                            CoverArtwork(urlString: item.thumbnail, size: artSize, cornerRadius: 16)
+                                .shadow(color: .black.opacity(0.5), radius: 22, y: 12)
+                        }
+
+                        if let toast = player.sponsorToast {
+                            Text(toast)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(player.accent.opacity(0.85), in: Capsule())
+                        }
 
                         let offsetMs = player.lyricOffset(for: item.videoId)
-                        if let lyrics = player.details?.lyrics,
+                        if !player.videoMode,
+                           let lyrics = player.details?.lyrics,
                            lyrics.isSynced,
                            let idx = lyrics.activeIndex(at: player.position, offsetMs: offsetMs),
                            !lyrics.lines[idx].text.isEmpty {
@@ -65,7 +102,7 @@ struct NowPlayingSheet: View {
                             .buttonStyle(.plain)
                             .padding(.horizontal, 20)
                         }
-                        Spacer(minLength: 4)
+                        Spacer(minLength: 2)
                     }
                 case .lyrics:
                     lyricsStage(item: item, l10n: l10n)
@@ -82,7 +119,7 @@ struct NowPlayingSheet: View {
                 HStack(spacing: 8) {
                     Text(err)
                         .font(.caption)
-                        .foregroundStyle(AppTheme.accent)
+                        .foregroundStyle(player.accent)
                         .lineLimit(2)
                         .multilineTextAlignment(.center)
                     Button(l10n.retry) { player.retryCurrent() }
@@ -90,7 +127,7 @@ struct NowPlayingSheet: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(AppTheme.accent, in: Capsule())
+                        .background(player.accent, in: Capsule())
                 }
                 .padding(.horizontal, 24)
             }
@@ -109,8 +146,17 @@ struct NowPlayingSheet: View {
             topChrome(item: item, l10n: l10n)
             HStack(spacing: 18) {
                 VStack(spacing: 6) {
-                    CoverArtwork(urlString: item.thumbnail, size: artSize, cornerRadius: 12)
-                        .shadow(color: .black.opacity(0.45), radius: 12, y: 6)
+                    if player.canPlayVideo {
+                        audioVideoToggle(l10n: l10n)
+                    }
+                    if player.videoMode, player.canPlayVideo {
+                        InlineVideoPlayer(player: player.avPlayer)
+                            .frame(width: min(size.width * 0.36, 260), height: artSize)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    } else {
+                        CoverArtwork(urlString: item.thumbnail, size: artSize, cornerRadius: 12)
+                            .shadow(color: .black.opacity(0.45), radius: 12, y: 6)
+                    }
                     trackHeader(item: item)
                     scrubberBlock
                     transportBlock(compact: true)
@@ -144,10 +190,40 @@ struct NowPlayingSheet: View {
         }
     }
 
+    private func audioVideoToggle(l10n: L10n) -> some View {
+        HStack(spacing: 4) {
+            Button {
+                player.setVideoMode(false)
+            } label: {
+                Text(l10n.audioModeLabel)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(!player.videoMode ? .black : .white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(!player.videoMode ? Color.white : Color.clear))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                player.setVideoMode(true)
+            } label: {
+                Text(l10n.videoModeLabel)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(player.videoMode ? .black : .white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(player.videoMode ? Color.white : Color.clear))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(3)
+        .background(Capsule().fill(Color.white.opacity(0.12)))
+    }
+
     // MARK: - Subcomponents
 
     private func topChrome(item: MusicItem, l10n: L10n) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.down")
                     .font(.body.weight(.semibold))
@@ -168,6 +244,18 @@ struct NowPlayingSheet: View {
             .frame(maxWidth: .infinity)
             .layoutPriority(1)
 
+            if player.isSignedIn {
+                Button { showAddToPlaylist = true } label: {
+                    Image(systemName: "text.badge.plus")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+            }
+
             Button { player.toggleDownload(for: item) } label: {
                 Group {
                     if player.downloadingIDs.contains(item.videoId) {
@@ -175,7 +263,7 @@ struct NowPlayingSheet: View {
                     } else {
                         Image(systemName: player.isDownloaded(item.videoId) ? "checkmark.circle.fill" : "arrow.down.circle")
                             .font(.title3)
-                            .foregroundStyle(player.isDownloaded(item.videoId) ? AppTheme.accent : .white)
+                            .foregroundStyle(player.isDownloaded(item.videoId) ? player.accent : .white)
                     }
                 }
                 .frame(width: 36, height: 36)
@@ -227,7 +315,7 @@ struct NowPlayingSheet: View {
             Button { player.toggleLikeCurrent() } label: {
                 Image(systemName: liked ? "heart.fill" : "heart")
                     .font(.title3)
-                    .foregroundStyle(liked ? AppTheme.accent : .white.opacity(0.85))
+                    .foregroundStyle(liked ? player.accent : .white.opacity(0.85))
                     .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
             }
@@ -273,9 +361,9 @@ struct NowPlayingSheet: View {
                 VStack(spacing: 3) {
                     Image(systemName: "shuffle")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(player.shuffle ? AppTheme.accent : .white.opacity(0.65))
+                        .foregroundStyle(player.shuffle ? player.accent : .white.opacity(0.65))
                     Circle()
-                        .fill(player.shuffle ? AppTheme.accent : .clear)
+                        .fill(player.shuffle ? player.accent : .clear)
                         .frame(width: 4, height: 4)
                 }
                 .frame(width: 40, height: 40)
@@ -325,9 +413,9 @@ struct NowPlayingSheet: View {
                 VStack(spacing: 3) {
                     Image(systemName: player.repeatMode.systemImage)
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.65) : AppTheme.accent)
+                        .foregroundStyle(player.repeatMode == .off ? .white.opacity(0.65) : player.accent)
                     Circle()
-                        .fill(player.repeatMode == .off ? .clear : AppTheme.accent)
+                        .fill(player.repeatMode == .off ? .clear : player.accent)
                         .frame(width: 4, height: 4)
                 }
                 .frame(width: 40, height: 40)
@@ -337,11 +425,28 @@ struct NowPlayingSheet: View {
         .padding(.horizontal, 24)
     }
 
-    /// Bottom utility row: AirPlay route picker, Sleep Timer menu, and Playback Speed menu.
     private func utilityStrip(l10n: L10n) -> some View {
-        HStack(spacing: 16) {
+        let dspActive = player.eqConfig.enabled || player.pitchSemitones != 0
+        return HStack(spacing: 12) {
             AirPlayRouteButton()
                 .frame(width: 32, height: 32)
+
+            Button { showEQ = true } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "slider.horizontal.3")
+                    if player.pitchSemitones != 0 {
+                        Text(String(format: "%+d", player.pitchSemitones))
+                    } else if player.eqConfig.enabled {
+                        Text("EQ")
+                    }
+                }
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(dspActive ? player.accent : .white.opacity(0.75))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.white.opacity(0.10), in: Capsule())
+            }
+            .buttonStyle(.plain)
 
             Spacer()
 
@@ -361,7 +466,7 @@ struct NowPlayingSheet: View {
                     }
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(player.isSleepActive ? AppTheme.accent : .white.opacity(0.75))
+                .foregroundStyle(player.isSleepActive ? player.accent : .white.opacity(0.75))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(Color.white.opacity(0.10), in: Capsule())
@@ -374,7 +479,7 @@ struct NowPlayingSheet: View {
             } label: {
                 Text(speedLabel(player.playbackSpeed))
                     .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(abs(player.playbackSpeed - 1.0) > 0.01 ? AppTheme.accent : .white.opacity(0.75))
+                    .foregroundStyle(abs(player.playbackSpeed - 1.0) > 0.01 ? player.accent : .white.opacity(0.75))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(Color.white.opacity(0.10), in: Capsule())
@@ -392,11 +497,13 @@ struct NowPlayingSheet: View {
 
     private func lyricsStage(item: MusicItem, l10n: L10n) -> some View {
         let offsetMs = player.lyricOffset(for: item.videoId)
+        let align: HorizontalAlignment = player.lyricsCentered ? .center : .leading
+        let textAlign: TextAlignment = player.lyricsCentered ? .center : .leading
         return Group {
             if let lyrics = player.details?.lyrics {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 16) {
+                        LazyVStack(alignment: align, spacing: 16) {
                             HStack(spacing: 8) {
                                 Button {
                                     player.showLyricsTranslation.toggle()
@@ -427,7 +534,20 @@ struct NowPlayingSheet: View {
                                         )
                                 }
                                 .buttonStyle(.plain)
+
                                 Spacer()
+
+                                Button {
+                                    showLyricsLook = true
+                                } label: {
+                                    Image(systemName: "textformat.size")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Color.white.opacity(0.14), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
                             }
 
                             if lyrics.isSynced {
@@ -460,12 +580,15 @@ struct NowPlayingSheet: View {
                                     Button {
                                         player.seek(to: line.timeSecs)
                                     } label: {
-                                        VStack(alignment: .leading, spacing: 4) {
+                                        VStack(alignment: align, spacing: 4) {
                                             Text(line.text)
-                                                .font(isActive ? .title3.bold() : .body.weight(.semibold))
+                                                .font(.system(
+                                                    size: isActive ? player.lyricsFontScale.activeFontSize : player.lyricsFontScale.inactiveFontSize,
+                                                    weight: isActive ? .bold : .semibold
+                                                ))
                                                 .foregroundStyle(isActive ? .white : .white.opacity(0.45))
-                                                .multilineTextAlignment(.leading)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .multilineTextAlignment(textAlign)
+                                                .frame(maxWidth: .infinity, alignment: player.lyricsCentered ? .center : .leading)
                                             if player.showLyricsRomanization,
                                                let roman = player.lyricsExtras?.roman[safe: idx] ?? nil,
                                                !roman.isEmpty {
@@ -482,8 +605,8 @@ struct NowPlayingSheet: View {
                                                 Text(trans)
                                                     .font(.subheadline)
                                                     .foregroundStyle(.white.opacity(isActive ? 0.82 : 0.42))
-                                                    .multilineTextAlignment(.leading)
-                                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                                    .multilineTextAlignment(textAlign)
+                                                    .frame(maxWidth: .infinity, alignment: player.lyricsCentered ? .center : .leading)
                                             }
                                         }
                                     }
@@ -492,9 +615,10 @@ struct NowPlayingSheet: View {
                                 }
                             } else {
                                 Text(lyrics.plain)
-                                    .font(.body)
+                                    .font(.system(size: player.lyricsFontScale.inactiveFontSize))
                                     .foregroundStyle(.white.opacity(0.88))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .multilineTextAlignment(textAlign)
+                                    .frame(maxWidth: .infinity, alignment: player.lyricsCentered ? .center : .leading)
                             }
                         }
                         .padding(.horizontal, 24)
@@ -541,7 +665,7 @@ struct NowPlayingSheet: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.title)
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(isActive ? AppTheme.accent : .white)
+                                        .foregroundStyle(isActive ? player.accent : .white)
                                         .lineLimit(1)
                                         .truncationMode(.tail)
                                     Text(item.artists)
@@ -556,7 +680,7 @@ struct NowPlayingSheet: View {
                                 if isActive {
                                     Image(systemName: "waveform")
                                         .font(.caption)
-                                        .foregroundStyle(AppTheme.accent)
+                                        .foregroundStyle(player.accent)
                                         .fixedSize(horizontal: true, vertical: false)
                                 }
                             }
@@ -658,7 +782,6 @@ private extension Array {
     }
 }
 
-/// Native iOS AirPlay / Bluetooth audio output route picker.
 private struct AirPlayRouteButton: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
@@ -668,5 +791,7 @@ private struct AirPlayRouteButton: UIViewRepresentable {
         return picker
     }
 
-    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
+        uiView.activeTintColor = UIColor(AppTheme.accent)
+    }
 }

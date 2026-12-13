@@ -11,7 +11,9 @@ use std::ffi::{CStr, CString, c_char};
 use std::sync::LazyLock;
 
 use cobham_core::api::{Client, Filter, HttpClient, Item};
+use cobham_core::eq;
 use cobham_core::innertube_stream;
+use cobham_core::sponsorblock;
 use cobham_core::stream::{self, AudioQuality};
 use cobham_core::translate;
 use serde::Serialize;
@@ -47,13 +49,29 @@ unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> &'a str {
     unsafe { CStr::from_ptr(ptr) }.to_str().unwrap_or("")
 }
 
-fn api_client(cookie: &str, lang: &str) -> Client {
-    let hl = if lang.eq_ignore_ascii_case("vi") {
+fn normalize_hl(lang: &str) -> &'static str {
+    let lower = lang.trim().to_ascii_lowercase();
+    if lower == "vi" || lower.starts_with("vi-") {
         "vi"
+    } else if lower == "zh-tw" || lower == "zh-hant" {
+        "zh-TW"
+    } else if lower == "zh-cn" || lower == "zh-hans" || lower == "zh" {
+        "zh-CN"
+    } else if lower == "ja" || lower.starts_with("ja-") {
+        "ja"
+    } else if lower == "ko" || lower.starts_with("ko-") {
+        "ko"
     } else {
         "en"
-    };
-    Client::with_http_and_lang(API_HTTP.clone(), cookie, hl)
+    }
+}
+
+fn api_client(cookie: &str, lang: &str) -> Client {
+    Client::with_http_locale(API_HTTP.clone(), cookie, normalize_hl(lang), "")
+}
+
+fn api_client_gl(cookie: &str, lang: &str, gl: &str) -> Client {
+    Client::with_http_locale(API_HTTP.clone(), cookie, normalize_hl(lang), gl)
 }
 
 fn parse_filter(raw: &str) -> Filter {
@@ -398,6 +416,300 @@ pub unsafe extern "C" fn cobham_resolve_stream_v2(
     )
 }
 
+/// Fetches the Home feed with explicit content country (`gl`).
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_home_v2(
+    cookie: *const c_char,
+    lang: *const c_char,
+    gl: *const c_char,
+    mood_params: *const c_char,
+) -> *mut c_char {
+    let cookie = unsafe { cstr_to_str(cookie) };
+    let lang = unsafe { cstr_to_str(lang) };
+    let gl = unsafe { cstr_to_str(gl) };
+    let mood = unsafe { cstr_to_str(mood_params) };
+    let mood_opt = (!mood.is_empty()).then_some(mood);
+    let client = api_client_gl(cookie, lang, gl);
+    to_c_json(client.home(mood_opt).map_err(|e| e.to_string()))
+}
+
+/// Fetches the Explore feed with explicit content country (`gl`).
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_explore_v2(
+    cookie: *const c_char,
+    lang: *const c_char,
+    gl: *const c_char,
+) -> *mut c_char {
+    let cookie = unsafe { cstr_to_str(cookie) };
+    let lang = unsafe { cstr_to_str(lang) };
+    let gl = unsafe { cstr_to_str(gl) };
+    let client = api_client_gl(cookie, lang, gl);
+    to_c_json(client.explore().map_err(|e| e.to_string()))
+}
+
+/// Fetches Moods & Genres tile groups.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_moods(
+    cookie: *const c_char,
+    lang: *const c_char,
+    gl: *const c_char,
+) -> *mut c_char {
+    let cookie = unsafe { cstr_to_str(cookie) };
+    let lang = unsafe { cstr_to_str(lang) };
+    let gl = unsafe { cstr_to_str(gl) };
+    let client = api_client_gl(cookie, lang, gl);
+    to_c_json(client.moods().map_err(|e| e.to_string()))
+}
+
+/// Fetches playlists/shelves for a Mood or Genre category `params`.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_mood_category(
+    cookie: *const c_char,
+    lang: *const c_char,
+    gl: *const c_char,
+    params: *const c_char,
+) -> *mut c_char {
+    let cookie = unsafe { cstr_to_str(cookie) };
+    let lang = unsafe { cstr_to_str(lang) };
+    let gl = unsafe { cstr_to_str(gl) };
+    let params = unsafe { cstr_to_str(params) };
+    let client = api_client_gl(cookie, lang, gl);
+    to_c_json(client.mood_category(params).map_err(|e| e.to_string()))
+}
+
+/// Fetches the signed-in user's subscribed/library artists.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_library_artists(
+    cookie: *const c_char,
+    lang: *const c_char,
+) -> *mut c_char {
+    let client = api_client(unsafe { cstr_to_str(cookie) }, unsafe { cstr_to_str(lang) });
+    to_c_json(client.library_artists().map_err(|e| e.to_string()))
+}
+
+/// Fetches the signed-in user's saved podcasts.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_library_podcasts(
+    cookie: *const c_char,
+    lang: *const c_char,
+) -> *mut c_char {
+    let client = api_client(unsafe { cstr_to_str(cookie) }, unsafe { cstr_to_str(lang) });
+    to_c_json(client.library_podcasts().map_err(|e| e.to_string()))
+}
+
+/// Fetches the signed-in user's privately uploaded tracks.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_uploads(cookie: *const c_char, lang: *const c_char) -> *mut c_char {
+    let client = api_client(unsafe { cstr_to_str(cookie) }, unsafe { cstr_to_str(lang) });
+    to_c_json(client.uploads().map_err(|e| e.to_string()))
+}
+
+/// Creates a private playlist, optionally seeded with `video_id` (empty string for empty playlist).
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_create_playlist(
+    cookie: *const c_char,
+    lang: *const c_char,
+    title: *const c_char,
+    video_id: *const c_char,
+) -> *mut c_char {
+    let client = api_client(unsafe { cstr_to_str(cookie) }, unsafe { cstr_to_str(lang) });
+    let title = unsafe { cstr_to_str(title) };
+    let vid = unsafe { cstr_to_str(video_id) };
+    let seed = (!vid.is_empty()).then_some(vid);
+    to_c_json(
+        client
+            .create_playlist(title, seed)
+            .map_err(|e| e.to_string()),
+    )
+}
+
+/// Updates a playlist's title and description.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_edit_playlist(
+    cookie: *const c_char,
+    lang: *const c_char,
+    playlist_id: *const c_char,
+    title: *const c_char,
+    description: *const c_char,
+) -> *mut c_char {
+    let client = api_client(unsafe { cstr_to_str(cookie) }, unsafe { cstr_to_str(lang) });
+    let pid = unsafe { cstr_to_str(playlist_id) };
+    let title = unsafe { cstr_to_str(title) };
+    let desc = unsafe { cstr_to_str(description) };
+    to_c_json(
+        client
+            .edit_playlist_meta(pid, title, desc)
+            .map(|()| true)
+            .map_err(|e| e.to_string()),
+    )
+}
+
+/// Deletes a user-owned playlist.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_delete_playlist(
+    cookie: *const c_char,
+    lang: *const c_char,
+    playlist_id: *const c_char,
+) -> *mut c_char {
+    let client = api_client(unsafe { cstr_to_str(cookie) }, unsafe { cstr_to_str(lang) });
+    let pid = unsafe { cstr_to_str(playlist_id) };
+    to_c_json(
+        client
+            .delete_playlist(pid)
+            .map(|()| true)
+            .map_err(|e| e.to_string()),
+    )
+}
+
+/// Adds `video_id` to `playlist_id`.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_add_to_playlist(
+    cookie: *const c_char,
+    lang: *const c_char,
+    playlist_id: *const c_char,
+    video_id: *const c_char,
+) -> *mut c_char {
+    let client = api_client(unsafe { cstr_to_str(cookie) }, unsafe { cstr_to_str(lang) });
+    let pid = unsafe { cstr_to_str(playlist_id) };
+    let vid = unsafe { cstr_to_str(video_id) };
+    to_c_json(
+        client
+            .add_to_playlist(pid, vid)
+            .map(|()| true)
+            .map_err(|e| e.to_string()),
+    )
+}
+
+/// Removes `video_id` (optionally identified by `set_video_id`) from `playlist_id`.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_remove_from_playlist(
+    cookie: *const c_char,
+    lang: *const c_char,
+    playlist_id: *const c_char,
+    video_id: *const c_char,
+    set_video_id: *const c_char,
+) -> *mut c_char {
+    let client = api_client(unsafe { cstr_to_str(cookie) }, unsafe { cstr_to_str(lang) });
+    let pid = unsafe { cstr_to_str(playlist_id) };
+    let vid = unsafe { cstr_to_str(video_id) };
+    let set_id = unsafe { cstr_to_str(set_video_id) };
+    to_c_json(
+        client
+            .remove_from_playlist(pid, vid, set_id)
+            .map(|()| true)
+            .map_err(|e| e.to_string()),
+    )
+}
+
+/// Returns IDs of the user's playlists currently containing `video_id`.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_playlists_with_video(
+    cookie: *const c_char,
+    lang: *const c_char,
+    video_id: *const c_char,
+) -> *mut c_char {
+    let client = api_client(unsafe { cstr_to_str(cookie) }, unsafe { cstr_to_str(lang) });
+    let vid = unsafe { cstr_to_str(video_id) };
+    to_c_json(client.playlists_with_video(vid).map_err(|e| e.to_string()))
+}
+
+/// Subscribes (`subscribe != 0`) or unsubscribes (`subscribe == 0`) to an artist channel.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_set_subscribed(
+    cookie: *const c_char,
+    lang: *const c_char,
+    channel_id: *const c_char,
+    subscribe: i32,
+) -> *mut c_char {
+    let client = api_client(unsafe { cstr_to_str(cookie) }, unsafe { cstr_to_str(lang) });
+    let cid = unsafe { cstr_to_str(channel_id) };
+    to_c_json(
+        client
+            .set_subscribed(cid, subscribe != 0)
+            .map(|()| subscribe != 0)
+            .map_err(|e| e.to_string()),
+    )
+}
+
+/// Saves (`save != 0`) or removes (`save == 0`) an album or playlist in the user's library.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_save_collection(
+    cookie: *const c_char,
+    lang: *const c_char,
+    browse_id: *const c_char,
+    save: i32,
+) -> *mut c_char {
+    let client = api_client(unsafe { cstr_to_str(cookie) }, unsafe { cstr_to_str(lang) });
+    let bid = unsafe { cstr_to_str(browse_id) };
+    to_c_json(
+        client
+            .save_collection(bid, save != 0)
+            .map(|()| save != 0)
+            .map_err(|e| e.to_string()),
+    )
+}
+
+/// Fetches SponsorBlock skip segments for `video_id`.
+///
+/// # Safety
+/// `video_id` must be null or a valid NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_sponsorblock(video_id: *const c_char) -> *mut c_char {
+    let vid = unsafe { cstr_to_str(video_id) };
+    to_c_json(sponsorblock::fetch_segments(&API_HTTP, vid).map_err(|e| e.to_string()))
+}
+
+/// Returns shared 6-band Equalizer frequencies and preset definitions.
+#[unsafe(no_mangle)]
+pub extern "C" fn cobham_eq_presets() -> *mut c_char {
+    to_c_json::<eq::EqPresetsPayload>(Ok(eq::presets_payload()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,5 +738,31 @@ mod tests {
             text.contains(r#""error""#),
             "expected sign-in error: {text}"
         );
+    }
+
+    #[test]
+    fn ffi_eq_presets_and_sponsorblock_validation() {
+        let eq_ptr = cobham_eq_presets();
+        let eq_json = unsafe { CStr::from_ptr(eq_ptr) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        unsafe { cobham_free_string(eq_ptr) };
+        assert!(eq_json.contains("bass_boost"));
+        assert!(eq_json.contains("14000"));
+
+        let bad_id = CString::new("../oops").unwrap();
+        let sb_ptr = unsafe { cobham_sponsorblock(bad_id.as_ptr()) };
+        let sb_json = unsafe { CStr::from_ptr(sb_ptr) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        unsafe { cobham_free_string(sb_ptr) };
+        assert!(sb_json.contains(r#""error""#));
+
+        assert_eq!(normalize_hl("vi-VN"), "vi");
+        assert_eq!(normalize_hl("zh-TW"), "zh-TW");
+        assert_eq!(normalize_hl("zh-Hans"), "zh-CN");
+        assert_eq!(normalize_hl("en-US"), "en");
     }
 }

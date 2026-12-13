@@ -1,170 +1,231 @@
 import Foundation
 
-/// App language preference persisted locally on iOS.
+enum ResolvedLocale {
+    case en, vi, zhHans, zhHant
+}
+
+/// App language preference persisted locally on iOS (4 core locales matching Desktop v0.4.1+).
 enum AppLanguage: String, CaseIterable, Identifiable {
-    case auto, en, vi
+    case auto, en, vi, zhHans = "zh-CN", zhHant = "zh-TW"
     var id: String { rawValue }
 
-    var resolvedIsVietnamese: Bool {
+    var resolvedLocale: ResolvedLocale {
         switch self {
-        case .vi: return true
-        case .en: return false
+        case .en: return .en
+        case .vi: return .vi
+        case .zhHans: return .zhHans
+        case .zhHant: return .zhHant
         case .auto:
-            return Locale.preferredLanguages.first?.lowercased().hasPrefix("vi") == true
+            let pref = Locale.preferredLanguages.first?.lowercased() ?? "en"
+            if pref.hasPrefix("vi") { return .vi }
+            if pref.contains("hant") || pref.contains("zh-tw") || pref.contains("zh-hk") { return .zhHant }
+            if pref.hasPrefix("zh") { return .zhHans }
+            return .en
         }
     }
 
     var hlCode: String {
-        resolvedIsVietnamese ? "vi" : "en"
+        switch resolvedLocale {
+        case .en: return "en"
+        case .vi: return "vi"
+        case .zhHans: return "zh-CN"
+        case .zhHant: return "zh-TW"
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .auto: return "Auto"
+        case .en: return "English"
+        case .vi: return "Tiếng Việt"
+        case .zhHans: return "简体中文"
+        case .zhHant: return "繁體中文"
+        }
     }
 }
 
-/// Single source of truth for bilingual EN / VI user-facing mobile copy.
+/// Single source of truth for EN / VI / 简体中文 / 繁體中文 mobile copy.
 struct L10n {
-    let vi: Bool
+    let locale: ResolvedLocale
 
     init(language: AppLanguage) {
-        self.vi = language.resolvedIsVietnamese
+        self.locale = language.resolvedLocale
+    }
+
+    private func t(_ en: String, vi: String, zhHans: String, zhHant: String) -> String {
+        switch locale {
+        case .en: return en
+        case .vi: return vi
+        case .zhHans: return zhHans
+        case .zhHant: return zhHant
+        }
     }
 
     var appTitle: String { "Cobham Music" }
-    var tabHome: String { vi ? "Trang chủ" : "Home" }
-    var tabExplore: String { vi ? "Khám phá" : "Explore" }
-    var tabSearch: String { vi ? "Tìm kiếm" : "Search" }
-    var tabLibrary: String { vi ? "Thư viện" : "Library" }
-    var tabDownloads: String { vi ? "Đã tải" : "Downloads" }
-    var tabSettings: String { vi ? "Cài đặt" : "Settings" }
+    var tabHome: String { t("Home", vi: "Trang chủ", zhHans: "首页", zhHant: "首頁") }
+    var tabExplore: String { t("Explore", vi: "Khám phá", zhHans: "探索", zhHant: "探索") }
+    var tabSearch: String { t("Search", vi: "Tìm kiếm", zhHans: "搜索", zhHant: "搜尋") }
+    var tabLibrary: String { t("Library", vi: "Thư viện", zhHans: "媒体库", zhHant: "媒體庫") }
+    var tabDownloads: String { t("Downloads", vi: "Đã tải", zhHans: "已下载", zhHant: "已下載") }
+    var tabSettings: String { t("Settings", vi: "Cài đặt", zhHans: "设置", zhHant: "設定") }
 
-    var playAll: String { vi ? "Phát tất cả" : "Play all" }
-    var downloadAll: String { vi ? "Tải tất cả" : "Download all" }
-    var playNext: String { vi ? "Phát tiếp theo" : "Play next" }
-    var addToQueue: String { vi ? "Thêm vào hàng đợi" : "Add to queue" }
-    var downloadOffline: String { vi ? "Tải nghe ngoại tuyến" : "Download offline" }
-    var removeDownload: String { vi ? "Xóa bản tải xuống" : "Delete offline file" }
-    var offlineBadge: String { vi ? "Ngoại tuyến" : "Offline" }
-    var retry: String { vi ? "Thử lại" : "Retry" }
-    var cancel: String { vi ? "Hủy" : "Cancel" }
+    var playAll: String { t("Play all", vi: "Phát tất cả", zhHans: "全部播放", zhHant: "全部播放") }
+    var downloadAll: String { t("Download all", vi: "Tải tất cả", zhHans: "全部下载", zhHant: "全部下載") }
+    var playNext: String { t("Play next", vi: "Phát tiếp theo", zhHans: "下一首播放", zhHant: "下一首播放") }
+    var addToQueue: String { t("Add to queue", vi: "Thêm vào hàng đợi", zhHans: "添加到队列", zhHant: "加入佇列") }
+    var downloadOffline: String { t("Download offline", vi: "Tải nghe ngoại tuyến", zhHans: "离线下载", zhHant: "離線下載") }
+    var removeDownload: String { t("Delete offline file", vi: "Xóa bản tải xuống", zhHans: "删除离线文件", zhHant: "刪除離線檔案") }
+    var offlineBadge: String { t("Offline", vi: "Ngoại tuyến", zhHans: "离线", zhHant: "離線") }
+    var retry: String { t("Retry", vi: "Thử lại", zhHans: "重试", zhHant: "重試") }
+    var cancel: String { t("Cancel", vi: "Hủy", zhHans: "取消", zhHant: "取消") }
+    var saveLabel: String { t("Save", vi: "Lưu", zhHans: "保存", zhHant: "儲存") }
+    var doneLabel: String { t("Done", vi: "Xong", zhHans: "完成", zhHant: "完成") }
+    var deleteLabel: String { t("Delete", vi: "Xóa", zhHans: "删除", zhHant: "刪除") }
+    var editLabel: String { t("Edit", vi: "Sửa", zhHans: "编辑", zhHant: "編輯") }
+    var closeLabel: String { t("Close", vi: "Đóng", zhHans: "关闭", zhHant: "關閉") }
 
-    var searchPrompt: String { vi ? "Bài hát, nghệ sĩ, album…" : "Songs, artists, albums…" }
+    var searchPrompt: String { t("Songs, artists, albums…", vi: "Bài hát, nghệ sĩ, album…", zhHans: "歌曲、歌手、专辑…", zhHant: "歌曲、歌手、專輯…") }
     var searchEmpty: String {
-        vi ? "Nhập tên bài hát, nghệ sĩ hoặc album để bắt đầu nghe." : "Search songs, artists, or albums to start listening."
+        t("Search songs, artists, or albums to start listening.", vi: "Nhập tên bài hát, nghệ sĩ hoặc album để bắt đầu nghe.", zhHans: "输入歌曲、歌手或专辑开始收听。", zhHant: "輸入歌曲、歌手或專輯開始聆聽。")
     }
-    var recentSearches: String { vi ? "Tìm kiếm gần đây" : "Recent searches" }
-    var clearHistory: String { vi ? "Xóa" : "Clear" }
-    var noResults: String { vi ? "Không tìm thấy kết quả phù hợp." : "No matching results." }
+    var recentSearches: String { t("Recent searches", vi: "Tìm kiếm gần đây", zhHans: "最近搜索", zhHant: "最近搜尋") }
+    var clearHistory: String { t("Clear", vi: "Xóa", zhHans: "清除", zhHant: "清除") }
+    var noResults: String { t("No matching results.", vi: "Không tìm thấy kết quả phù hợp.", zhHans: "未找到匹配结果。", zhHant: "找不到相符結果。") }
 
-    var filterSongs: String { vi ? "Bài hát" : "Songs" }
-    var filterVideos: String { vi ? "Video" : "Videos" }
-    var filterAlbums: String { vi ? "Album" : "Albums" }
-    var filterArtists: String { vi ? "Nghệ sĩ" : "Artists" }
-    var filterPlaylists: String { vi ? "Playlist" : "Playlists" }
+    var filterSongs: String { t("Songs", vi: "Bài hát", zhHans: "歌曲", zhHant: "歌曲") }
+    var filterVideos: String { t("Videos", vi: "Video", zhHans: "视频", zhHant: "影片") }
+    var filterAlbums: String { t("Albums", vi: "Album", zhHans: "专辑", zhHant: "專輯") }
+    var filterArtists: String { t("Artists", vi: "Nghệ sĩ", zhHans: "歌手", zhHant: "歌手") }
+    var filterPlaylists: String { t("Playlists", vi: "Playlist", zhHans: "歌单", zhHant: "播放清單") }
+    var filterPodcasts: String { t("Podcasts", vi: "Podcast", zhHans: "播客", zhHant: "Podcast") }
+    var filterUploads: String { t("Uploads", vi: "Đã tải lên", zhHans: "已上传", zhHant: "已上傳") }
+    var moodsGenresTitle: String { t("Moods & genres", vi: "Tâm trạng & thể loại", zhHans: "心情与流派", zhHant: "心情與類型") }
 
-    var librarySignedOutTitle: String { vi ? "Thư viện YouTube Music" : "Your YouTube Music Library" }
+    var librarySignedOutTitle: String { t("Your YouTube Music Library", vi: "Thư viện YouTube Music", zhHans: "YouTube Music 媒体库", zhHant: "YouTube Music 媒體庫") }
     var librarySignedOutBody: String {
-        vi
-            ? "Đăng nhập bằng Google ngay trong ứng dụng để đồng bộ Bài đã thích, Playlist, Album và Lịch sử nghe."
-            : "Sign in with Google in-app to access Liked Songs, Playlists, Saved Albums, and Listening History."
+        t(
+            "Sign in with Google in-app to access Liked Songs, Playlists, Saved Albums, Artists, Podcasts, and History.",
+            vi: "Đăng nhập bằng Google để đồng bộ Bài đã thích, Playlist, Album, Nghệ sĩ, Podcast và Lịch sử nghe.",
+            zhHans: "在应用内登录 Google 即可同步喜欢的歌曲、歌单、专辑、歌手、播客和播放历史。",
+            zhHant: "在應用程式內登入 Google 即可同步喜歡的歌曲、播放清單、專輯、歌手、Podcast 與歷史紀錄。"
+        )
     }
-    var signInWithGoogle: String { vi ? "Đăng nhập bằng Google" : "Sign in with Google" }
-    var signInGoogleTitle: String { vi ? "Đăng nhập YouTube Music" : "Sign in to YouTube Music" }
+    var signInWithGoogle: String { t("Sign in with Google", vi: "Đăng nhập bằng Google", zhHans: "使用 Google 登录", zhHant: "使用 Google 登入") }
+    var signInGoogleTitle: String { t("Sign in to YouTube Music", vi: "Đăng nhập YouTube Music", zhHans: "登录 YouTube Music", zhHant: "登入 YouTube Music") }
     var signInWebHint: String {
-        vi
-            ? "Đăng nhập tài khoản Google của bạn. Cookie được lưu an toàn trong iOS Keychain."
-            : "Sign in to your Google account. Session cookies are stored securely in the iOS Keychain."
+        t("Sign in to your Google account. Session cookies are stored securely in the iOS Keychain.", vi: "Đăng nhập tài khoản Google của bạn. Cookie được lưu an toàn trong iOS Keychain.", zhHans: "请登录您的 Google 账号。Cookie 将安全保存在 iOS 钥匙串中。", zhHant: "請登入您的 Google 帳號。Cookie 將安全儲存在 iOS 鑰匙圈中。")
     }
-    var signInDoneBtn: String { vi ? "Hoàn tất" : "Done" }
+    var signInDoneBtn: String { doneLabel }
     var signInNotReadyYet: String {
-        vi
-            ? "Chưa thấy phiên đăng nhập YouTube Music. Hãy đăng nhập xong rồi bấm Hoàn tất."
-            : "No YouTube Music session detected yet. Complete sign-in then tap Done."
+        t("No YouTube Music session detected yet. Complete sign-in then tap Done.", vi: "Chưa thấy phiên đăng nhập YouTube Music. Hãy đăng nhập xong rồi bấm Xong.", zhHans: "尚未检测到登录会话，完成登录后点击“完成”。", zhHant: "尚未偵測到登入工作階段，完成登入後請點選「完成」。")
     }
-    var likedSongsTitle: String { vi ? "Bài hát đã thích" : "Liked Songs" }
-    var likedSongsSubtitle: String { vi ? "Đồng bộ với tài khoản YouTube Music" : "Synced with YouTube Music" }
-    var libraryHistory: String { vi ? "Lịch sử" : "History" }
-    var libraryLoadFailed: String { vi ? "Không tải được thư viện. Kiểm tra kết nối hoặc đăng nhập lại." : "Could not load library. Check connection or sign in again." }
-    var signOut: String { vi ? "Đăng xuất" : "Sign out" }
-    var signedInAs: String { vi ? "Đang đăng nhập" : "Signed in" }
-    var likeRequiresSignIn: String { vi ? "Hãy đăng nhập trong Thư viện hoặc Cài đặt để thích bài hát." : "Sign in from Library or Settings to like songs." }
+    var likedSongsTitle: String { t("Liked Songs", vi: "Bài hát đã thích", zhHans: "喜欢的歌曲", zhHant: "喜歡的歌曲") }
+    var likedSongsSubtitle: String { t("Synced with YouTube Music", vi: "Đồng bộ với tài khoản YouTube Music", zhHans: "与 YouTube Music 同步", zhHant: "與 YouTube Music 同步") }
+    var libraryHistory: String { t("History", vi: "Lịch sử", zhHans: "历史", zhHant: "歷史") }
+    var libraryLoadFailed: String {
+        t("Could not load library. Check connection or sign in again.", vi: "Không tải được thư viện. Kiểm tra kết nối hoặc đăng nhập lại.", zhHans: "无法加载媒体库，请检查网络或重新登录。", zhHant: "無法載入媒體庫，請檢查網路或重新登入。")
+    }
+    var signOut: String { t("Sign out", vi: "Đăng xuất", zhHans: "退出登录", zhHant: "登出") }
+    var signedInAs: String { t("Signed in", vi: "Đang đăng nhập", zhHans: "已登录", zhHant: "已登入") }
+    var likeRequiresSignIn: String { t("Sign in from Library or Settings first.", vi: "Hãy đăng nhập trong Thư viện hoặc Cài đặt trước.", zhHans: "请先在媒体库或设置中登录。", zhHant: "請先在媒體庫或設定中登入。") }
 
-    var downloadsTitle: String { vi ? "Nhạc đã tải xuống" : "Downloads" }
-    var downloadsEmptyTitle: String { vi ? "Chưa có nhạc ngoại tuyến" : "No offline tracks yet" }
+    // Playlist & Collection actions
+    var newPlaylistLabel: String { t("New playlist", vi: "Tạo playlist mới", zhHans: "新建歌单", zhHant: "建立播放清單") }
+    var playlistTitleLabel: String { t("Playlist title", vi: "Tên playlist", zhHans: "歌单标题", zhHant: "播放清單名稱") }
+    var playlistDescLabel: String { t("Description", vi: "Mô tả", zhHans: "简介", zhHant: "簡介") }
+    var editPlaylistLabel: String { t("Edit playlist", vi: "Sửa playlist", zhHans: "编辑歌单", zhHant: "編輯播放清單") }
+    var deletePlaylistLabel: String { t("Delete playlist", vi: "Xóa playlist", zhHans: "删除歌单", zhHant: "刪除播放清單") }
+    var deletePlaylistConfirm: String {
+        t("Delete this playlist from your YouTube Music account?", vi: "Xóa playlist này khỏi tài khoản YouTube Music?", zhHans: "确认从 YouTube Music 账号中删除此歌单？", zhHant: "確定要從 YouTube Music 帳號中刪除此播放清單嗎？")
+    }
+    var addToPlaylistLabel: String { t("Add to playlist", vi: "Thêm vào playlist", zhHans: "添加到歌单", zhHant: "加入播放清單") }
+    var removeFromPlaylistLabel: String { t("Remove from playlist", vi: "Gỡ khỏi playlist", zhHans: "从歌单移除", zhHant: "從播放清單移除") }
+    var subscribeLabel: String { t("Subscribe", vi: "Đăng ký", zhHans: "订阅", zhHant: "訂閱") }
+    var subscribedLabel: String { t("Subscribed", vi: "Đã đăng ký", zhHans: "已订阅", zhHant: "已訂閱") }
+    var saveToLibraryLabel: String { t("Save to library", vi: "Lưu vào thư viện", zhHans: "收藏到媒体库", zhHant: "收藏至媒體庫") }
+    var savedInLibraryLabel: String { t("Saved", vi: "Đã lưu", zhHans: "已收藏", zhHant: "已收藏") }
+    var keepDownloadedLabel: String { t("Keep downloaded", vi: "Luôn tải mới tự động", zhHans: "自动保持离线下载", zhHant: "自動保持離線下載") }
+
+    var downloadsTitle: String { t("Downloads", vi: "Nhạc đã tải xuống", zhHans: "已下载", zhHant: "已下載") }
+    var downloadsEmptyTitle: String { t("No offline tracks yet", vi: "Chưa có nhạc ngoại tuyến", zhHans: "暂无离线歌曲", zhHant: "尚無離線歌曲") }
     var downloadsEmptyBody: String {
-        vi
-            ? "Bấm biểu tượng tải xuống trên màn hình Đang phát để lưu bài hát nghe không cần mạng."
-            : "Tap the download button in Now Playing to save tracks for offline playback."
+        t("Tap the download button in Now Playing to save tracks for offline playback.", vi: "Bấm biểu tượng tải xuống trên màn hình Đang phát để lưu bài hát nghe không cần mạng.", zhHans: "点击播放界面的下载按钮即可保存歌曲离线收听。", zhHant: "點選播放畫面的下載按鈕即可儲存歌曲離線聆聽。")
     }
+    var allDownloadsFolder: String { t("All tracks", vi: "Tất cả bài hát", zhHans: "全部歌曲", zhHant: "所有歌曲") }
+    var searchDownloadsPrompt: String { t("Filter offline tracks…", vi: "Tìm trong nhạc đã tải…", zhHans: "筛选已下载歌曲…", zhHant: "篩選已下載歌曲…") }
 
-    var playingFrom: String { vi ? "Đang phát từ" : "Playing from" }
-    var tabCover: String { vi ? "Đang phát" : "Playing" }
-    var tabLyrics: String { vi ? "Lời bài hát" : "Lyrics" }
-    var tabUpNext: String { vi ? "Tiếp theo" : "Up next" }
-    var tabArtist: String { vi ? "Nghệ sĩ" : "Artist" }
-    var translateLyrics: String { vi ? "Dịch lời" : "Translate" }
-    var romanizeLyrics: String { vi ? "Phiên âm" : "Romanize" }
-    var downloadingTitle: String { vi ? "Đang tải xuống" : "Downloading" }
-    var artistTopSongs: String { vi ? "Bài hát nổi bật" : "Top songs" }
-    var aboutArtist: String { vi ? "Giới thiệu nghệ sĩ" : "About the artist" }
-    var relatedTitle: String { vi ? "Liên quan" : "Related" }
-    var shuffleLabel: String { vi ? "Trộn bài" : "Shuffle" }
+    var playingFrom: String { t("Playing from", vi: "Đang phát từ", zhHans: "正在播放", zhHant: "正在播放") }
+    var tabCover: String { t("Playing", vi: "Đang phát", zhHans: "正在播放", zhHant: "正在播放") }
+    var tabLyrics: String { t("Lyrics", vi: "Lời bài hát", zhHans: "歌词", zhHant: "歌詞") }
+    var tabUpNext: String { t("Up next", vi: "Tiếp theo", zhHans: "接下来", zhHant: "接下來") }
+    var tabArtist: String { t("Artist", vi: "Nghệ sĩ", zhHans: "歌手", zhHant: "歌手") }
+    var audioModeLabel: String { t("Audio", vi: "Âm thanh", zhHans: "音频", zhHant: "音訊") }
+    var videoModeLabel: String { t("Video", vi: "Video", zhHans: "视频", zhHant: "影片") }
+    var translateLyrics: String { t("Translate", vi: "Dịch lời", zhHans: "翻译", zhHant: "翻譯") }
+    var romanizeLyrics: String { t("Romanize", vi: "Phiên âm", zhHans: "注音", zhHant: "注音") }
+    var downloadingTitle: String { t("Downloading", vi: "Đang tải xuống", zhHans: "正在下载", zhHant: "正在下載") }
+    var artistTopSongs: String { t("Top songs", vi: "Bài hát nổi bật", zhHans: "热门歌曲", zhHant: "熱門歌曲") }
+    var aboutArtist: String { t("About the artist", vi: "Giới thiệu nghệ sĩ", zhHans: "歌手简介", zhHant: "歌手簡介") }
+    var relatedTitle: String { t("Related", vi: "Liên quan", zhHans: "相关内容", zhHant: "相關內容") }
+    var shuffleLabel: String { t("Shuffle", vi: "Trộn bài", zhHans: "随机播放", zhHant: "隨機播放") }
     var radioLabel: String { "Radio" }
-    var showAllLabel: String { vi ? "Xem tất cả" : "Show all" }
-    var subscribersLabel: String { vi ? "người đăng ký" : "subscribers" }
-    var syncedBadge: String { vi ? "Đồng bộ" : "Synced" }
-    var noLyrics: String { vi ? "Chưa có lời bài hát cho bài này." : "No lyrics available for this track." }
-    var queueEmpty: String { vi ? "Hàng đợi trống." : "Queue is empty." }
-    var loading: String { vi ? "Đang tải…" : "Loading…" }
-    var sleepTimerTitle: String { vi ? "Hẹn giờ tắt nhạc" : "Sleep Timer" }
-    var sleepOff: String { vi ? "Tắt" : "Off" }
-    var sleepEndOfTrack: String { vi ? "Hết bài hiện tại" : "End of track" }
-    var playbackSpeedTitle: String { vi ? "Tốc độ phát" : "Playback speed" }
-    var normalizeVolumeLabel: String { vi ? "Chuẩn hóa âm lượng" : "Volume normalization" }
+    var showAllLabel: String { t("Show all", vi: "Xem tất cả", zhHans: "查看全部", zhHant: "查看全部") }
+    var subscribersLabel: String { t("subscribers", vi: "người đăng ký", zhHans: "位订阅者", zhHant: "位訂閱者") }
+    var syncedBadge: String { t("Synced", vi: "Đồng bộ", zhHans: "同步", zhHant: "同步") }
+    var noLyrics: String { t("No lyrics available for this track.", vi: "Chưa có lời bài hát cho bài này.", zhHans: "暂无该歌曲歌词。", zhHant: "暫無此歌曲歌詞。") }
+    var queueEmpty: String { t("Queue is empty.", vi: "Hàng đợi trống.", zhHans: "播放队列为空。", zhHant: "播放佇列為空。") }
+    var loading: String { t("Loading…", vi: "Đang tải…", zhHans: "加载中…", zhHant: "載入中…") }
+    var sleepTimerTitle: String { t("Sleep Timer", vi: "Hẹn giờ tắt nhạc", zhHans: "睡眠定时", zhHant: "睡眠定時") }
+    var sleepOff: String { t("Off", vi: "Tắt", zhHans: "关闭", zhHant: "關閉") }
+    var sleepEndOfTrack: String { t("End of track", vi: "Hết bài hiện tại", zhHans: "播完当前歌曲", zhHant: "播完目前歌曲") }
+    var playbackSpeedTitle: String { t("Playback speed", vi: "Tốc độ phát", zhHans: "播放速度", zhHant: "播放速度") }
+    var pitchTransposeLabel: String { t("Transpose (pitch)", vi: "Đổi tông (cao độ)", zhHans: "升降调（音高）", zhHant: "升降調（音高）") }
+    var equalizerLabel: String { "Equalizer" }
+    var eqPresetLabel: String { t("EQ Preset", vi: "Chế độ EQ", zhHans: "均衡器预设", zhHant: "等化器預設") }
+    var resetLabel: String { t("Reset", vi: "Đặt lại", zhHans: "重置", zhHant: "重設") }
+    var normalizeVolumeLabel: String { t("Volume normalization", vi: "Chuẩn hóa âm lượng", zhHans: "音量标准化", zhHant: "音量標準化") }
     var normalizeVolumeHint: String {
-        vi
-            ? "Tự động cân bằng âm lượng giữa bài hát nhỏ và to theo chuẩn YouTube."
-            : "Automatically balances loudness across quiet and loud tracks."
+        t("Automatically balances loudness across quiet and loud tracks.", vi: "Tự động cân bằng âm lượng giữa bài hát nhỏ và to theo chuẩn YouTube.", zhHans: "自动平衡不同歌曲之间的音量差异。", zhHant: "自動平衡不同歌曲之間的音量差異。")
     }
-    var lyricsOffsetLabel: String { vi ? "Độ trễ lời" : "Sync offset" }
+    var sponsorBlockLabel: String { t("Skip non-music (SponsorBlock)", vi: "Bỏ qua đoạn nói chuyện MV (SponsorBlock)", zhHans: "跳过 MV 非音乐片段 (SponsorBlock)", zhHant: "跳過 MV 非音樂片段 (SponsorBlock)") }
+    var skippedSegmentToast: String { t("Skipped non-music section", vi: "Đã bỏ qua đoạn ngoài nhạc", zhHans: "已跳过非音乐片段", zhHant: "已跳過非音樂片段") }
+    var lyricsOffsetLabel: String { t("Sync offset", vi: "Độ trễ lời", zhHans: "歌词同步偏移", zhHant: "歌詞同步偏移") }
+    var lyricsLookLabel: String { t("Lyrics appearance", vi: "Kiểu chữ lời bài hát", zhHans: "歌词外观", zhHant: "歌詞外觀") }
+    var lyricsFontSizeLabel: String { t("Font size", vi: "Cỡ chữ", zhHans: "字体大小", zhHant: "字體大小") }
+    var lyricsCenteredLabel: String { t("Center align lyrics", vi: "Căn giữa lời bài hát", zhHans: "歌词居中对齐", zhHant: "歌詞置中對齊") }
 
-    var settingsAudioSection: String { vi ? "Âm thanh" : "Audio" }
-    var settingsQuality: String { vi ? "Chất lượng phát & tải" : "Streaming & download quality" }
+    var settingsAudioSection: String { t("Audio & DSP", vi: "Âm thanh & Hiệu ứng", zhHans: "音频与音效", zhHant: "音訊與音效") }
+    var settingsQuality: String { t("Streaming & download quality", vi: "Chất lượng phát & tải", zhHans: "播放与下载音质", zhHant: "串流與下載音質") }
     var settingsQualityHint: String {
-        vi
-            ? "Áp dụng cho luồng phát và bản tải mới. Nhạc đã tải luôn phát trực tiếp từ máy."
-            : "Applies to new streams and downloads. Offline tracks always play straight from disk."
+        t("Applies to new streams and downloads. Offline tracks always play straight from disk.", vi: "Áp dụng cho luồng phát và bản tải mới. Nhạc đã tải luôn phát trực tiếp từ máy.", zhHans: "适用于新播放和下载。离线歌曲直接从本地播放。", zhHant: "適用於新播放與下載。離線歌曲直接從本機播放。")
     }
-    var settingsLanguageSection: String { vi ? "Ngôn ngữ" : "Language" }
-    var langAuto: String { vi ? "Theo hệ thống" : "System default" }
-    var langEn: String { "English" }
-    var langVi: String { "Tiếng Việt" }
+    var settingsLanguageSection: String { t("Language, Region & Theme", vi: "Ngôn ngữ, Quốc gia & Giao diện", zhHans: "语言、地区与外观", zhHant: "語言、地區與外觀") }
+    var uiLanguageLabel: String { t("App language", vi: "Ngôn ngữ ứng dụng", zhHans: "应用语言", zhHant: "應用程式語言") }
+    var contentCountryLabel: String { t("Content country", vi: "Quốc gia nội dung", zhHans: "内容地区", zhHant: "內容地區") }
+    var accentColorLabel: String { t("Accent theme", vi: "Màu nhấn giao diện", zhHans: "主题强调色", zhHant: "主題強調色") }
 
-    var settingsAccountSection: String { vi ? "Tài khoản YouTube Music" : "YouTube Music Account" }
+    var settingsAccountSection: String { t("YouTube Music Account", vi: "Tài khoản YouTube Music", zhHans: "YouTube Music 账号", zhHant: "YouTube Music 帳號") }
     var settingsCookiePlaceholder: String { "SAPISID=…; __Secure-3PAPISID=…" }
     var settingsCookieHint: String {
-        vi
-            ? "Lưu an toàn trong iOS Keychain (không sao lưu đám mây). Bạn có thể đăng nhập trực tiếp bằng Google hoặc dán Cookie thủ công."
-            : "Stored securely in the iOS Keychain (device-only). Sign in with Google directly or paste a Cookie manually."
+        t("Stored securely in the iOS Keychain (device-only). Sign in with Google directly or paste a Cookie manually.", vi: "Lưu an toàn trong iOS Keychain (không sao lưu đám mây). Bạn có thể đăng nhập bằng Google hoặc dán Cookie thủ công.", zhHans: "安全保存在设备本地钥匙串中。可直接登录 Google 或手动粘贴 Cookie。", zhHant: "安全儲存在裝置本機鑰匙圈中。可直接登入 Google 或手動貼上 Cookie。")
     }
-    var manualCookieLabel: String { vi ? "Hoặc dán Cookie thủ công" : "Or paste Cookie manually" }
-    var clearCookie: String { vi ? "Xóa Cookie" : "Clear Cookie" }
+    var manualCookieLabel: String { t("Or paste Cookie manually", vi: "Hoặc dán Cookie thủ công", zhHans: "或手动粘贴 Cookie", zhHant: "或手動貼上 Cookie") }
+    var clearCookie: String { t("Clear Cookie", vi: "Xóa Cookie", zhHans: "清除 Cookie", zhHant: "清除 Cookie") }
 
-    var settingsPrivacySection: String { vi ? "Quyền riêng tư & Pháp lý" : "Privacy & Policy" }
-    var settingsUpdatesSection: String { vi ? "Cập nhật không dây (SideStore)" : "Wireless Updates (SideStore)" }
-    var checkForUpdates: String { vi ? "Kiểm tra bản mới" : "Check for updates" }
-    var checkingUpdates: String { vi ? "Đang kiểm tra…" : "Checking…" }
-    var upToDate: String { vi ? "Bạn đang dùng bản mới nhất" : "You're up to date" }
-    var updateAvailableTitle: String { vi ? "Có bản cập nhật mới" : "Update available" }
-    var updateViaSideStore: String { vi ? "Cập nhật qua SideStore" : "Update via SideStore" }
-    var addSourceToSideStore: String { vi ? "Thêm nguồn Cobham Music vào SideStore" : "Add Cobham Music source to SideStore" }
-    var downloadIpaDirectly: String { vi ? "Tải trực tiếp file .ipa" : "Download .ipa directly" }
+    var settingsPrivacySection: String { t("Privacy & Policy", vi: "Quyền riêng tư & Pháp lý", zhHans: "隐私与政策", zhHant: "隱私與政策") }
+    var settingsUpdatesSection: String { t("Wireless Updates (SideStore)", vi: "Cập nhật không dây (SideStore)", zhHans: "无线更新 (SideStore)", zhHant: "無線更新 (SideStore)") }
+    var checkForUpdates: String { t("Check for updates", vi: "Kiểm tra bản mới", zhHans: "检查更新", zhHant: "檢查更新") }
+    var checkingUpdates: String { t("Checking…", vi: "Đang kiểm tra…", zhHans: "正在检查…", zhHant: "正在檢查…") }
+    var upToDate: String { t("You're up to date", vi: "Bạn đang dùng bản mới nhất", zhHans: "已是最新版本", zhHant: "已是最新版本") }
+    var updateAvailableTitle: String { t("Update available", vi: "Có bản cập nhật mới", zhHans: "发现新版本", zhHant: "有可用更新") }
+    var updateViaSideStore: String { t("Update via SideStore", vi: "Cập nhật qua SideStore", zhHans: "通过 SideStore 更新", zhHant: "透過 SideStore 更新") }
+    var addSourceToSideStore: String { t("Add Cobham Music source to SideStore", vi: "Thêm nguồn Cobham Music vào SideStore", zhHans: "将源添加到 SideStore", zhHant: "將來源加入 SideStore") }
+    var downloadIpaDirectly: String { t("Download .ipa directly", vi: "Tải trực tiếp file .ipa", zhHans: "直接下载 .ipa", zhHant: "直接下載 .ipa") }
     var updatesHint: String {
-        vi
-            ? "Mỗi lần GitHub Actions build xong bản mới, SideStore sẽ tự nhận để bạn bấm Update qua Wi-Fi mà không cần cắm cáp USB."
-            : "Whenever GitHub Actions finishes a new build, SideStore automatically picks it up so you can update over Wi-Fi without USB."
+        t("Whenever GitHub Actions finishes a new build, SideStore automatically picks it up so you can update over Wi-Fi without USB.", vi: "Mỗi lần GitHub Actions build xong bản mới, SideStore sẽ tự nhận để bạn bấm Update qua Wi-Fi mà không cần cắm cáp USB.", zhHans: "GitHub Actions 构建完成后，SideStore 将自动发现新版本供您 Wi-Fi 更新。", zhHant: "GitHub Actions 建置完成後，SideStore 將自動偵測新版本供您透過 Wi-Fi 更新。")
     }
     var privacySummary: String {
-        vi
-            ? "Không theo dõi, không quảng cáo, không thu thập dữ liệu. Phiên đăng nhập nằm trong iOS Keychain và nhạc ngoại tuyến chỉ nằm trên iPhone của bạn."
-            : "Zero telemetry, zero tracking, zero analytics. Session credentials stay in the iOS Keychain and offline downloads remain strictly on your iPhone."
+        t("Zero telemetry, zero tracking, zero analytics. Session credentials stay in the iOS Keychain and offline downloads remain strictly on your iPhone.", vi: "Không theo dõi, không quảng cáo, không thu thập dữ liệu. Phiên đăng nhập nằm trong iOS Keychain và nhạc ngoại tuyến chỉ nằm trên iPhone của bạn.", zhHans: "零遥测、零追踪、零统计。登录凭据仅保存在本地钥匙串，离线歌曲仅存储在您的 iPhone 中。", zhHant: "零遙測、零追蹤、零分析。登入憑證僅儲存於本機鑰匙圈，離線歌曲僅保留於您的 iPhone。")
     }
 
     func filterLabel(_ filter: SearchFilterOption) -> String {
@@ -179,25 +240,46 @@ struct L10n {
 
     func qualityLabel(_ q: AudioQualityOption) -> String {
         switch q {
-        case .high: return vi ? "Cao (AAC tốt nhất)" : "High (best AAC)"
-        case .medium: return vi ? "Trung bình (128 kbps)" : "Medium (128 kbps)"
-        case .low: return vi ? "Tiết kiệm (~48 kbps)" : "Data saver (~48 kbps)"
+        case .high: return t("High (best AAC)", vi: "Cao (AAC tốt nhất)", zhHans: "高音质 (最佳 AAC)", zhHant: "高音質 (最佳 AAC)")
+        case .medium: return t("Medium (128 kbps)", vi: "Trung bình (128 kbps)", zhHans: "标准 (128 kbps)", zhHant: "標準 (128 kbps)")
+        case .low: return t("Data saver (~48 kbps)", vi: "Tiết kiệm (~48 kbps)", zhHans: "省流量 (~48 kbps)", zhHant: "省流量 (~48 kbps)")
+        }
+    }
+
+    func eqPresetName(_ id: String) -> String {
+        switch id {
+        case "flat": return t("Flat", vi: "Mặc định", zhHans: "原声", zhHant: "原聲")
+        case "bass_boost": return t("Bass Boost", vi: "Tăng Bass", zhHans: "重低音", zhHant: "重低音")
+        case "vocal": return t("Vocal", vi: "Giọng hát", zhHans: "人声", zhHant: "人聲")
+        case "electronic": return t("Electronic", vi: "Điện tử (EDM)", zhHans: "电子", zhHant: "電子")
+        case "rock": return "Rock"
+        case "pop": return "Pop"
+        case "acoustic": return "Acoustic"
+        case "late_night": return t("Late Night", vi: "Nghe đêm", zhHans: "深夜", zhHant: "深夜")
+        case "custom": return t("Custom", vi: "Tùy chỉnh", zhHans: "自定义", zhHant: "自訂")
+        default: return id
         }
     }
 
     func sleepMinutesLabel(_ mins: Int) -> String {
-        vi ? "\(mins) phút" : "\(mins) min"
+        t("\(mins) min", vi: "\(mins) phút", zhHans: "\(mins) 分钟", zhHant: "\(mins) 分鐘")
     }
 
     func downloadsSummary(count: Int, formattedSize: String) -> String {
-        if vi {
-            return "\(count) bài hát • \(formattedSize) trên máy"
+        switch locale {
+        case .vi: return "\(count) bài hát • \(formattedSize) trên máy"
+        case .zhHans: return "\(count) 首歌曲 • \(formattedSize) 本地空间"
+        case .zhHant: return "\(count) 首歌曲 • \(formattedSize) 本機空間"
+        case .en: return "\(count) \(count == 1 ? "track" : "tracks") • \(formattedSize) on device"
         }
-        return "\(count) \(count == 1 ? "track" : "tracks") • \(formattedSize) on device"
     }
 
     func trackCount(_ count: Int) -> String {
-        if vi { return "\(count) mục" }
-        return "\(count) \(count == 1 ? "item" : "items")"
+        switch locale {
+        case .vi: return "\(count) mục"
+        case .zhHans: return "\(count) 项"
+        case .zhHant: return "\(count) 項"
+        case .en: return "\(count) \(count == 1 ? "item" : "items")"
+        }
     }
 }

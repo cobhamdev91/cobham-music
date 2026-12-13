@@ -9,5 +9,6 @@ pub mod innertube_stream;
 pub mod lyrics;
 pub mod queue;
 pub mod session;
+pub mod sponsorblock;
 pub mod stream;
 pub mod translate;

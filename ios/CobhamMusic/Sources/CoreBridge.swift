@@ -37,15 +37,27 @@ enum CoreBridge {
         return env.ok
     }
 
-    static func home(cookie: String = "", lang: String = "en", moodParams: String = "") async throws -> MusicFeed {
+    static func home(cookie: String = "", lang: String = "en", gl: String = "", moodParams: String = "") async throws -> MusicFeed {
         try await Task.detached(priority: .userInitiated) {
-            try decode(cobham_home(cookie, lang, moodParams))
+            try decode(cobham_home_v2(cookie, lang, gl, moodParams))
         }.value
     }
 
-    static func explore(cookie: String = "", lang: String = "en") async throws -> MusicFeed {
+    static func explore(cookie: String = "", lang: String = "en", gl: String = "") async throws -> MusicFeed {
         try await Task.detached(priority: .userInitiated) {
-            try decode(cobham_explore(cookie, lang))
+            try decode(cobham_explore_v2(cookie, lang, gl))
+        }.value
+    }
+
+    static func moods(cookie: String = "", lang: String = "en", gl: String = "") async throws -> [MoodGroup] {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_moods(cookie, lang, gl))
+        }.value
+    }
+
+    static func moodCategory(params: String, cookie: String = "", lang: String = "en", gl: String = "") async throws -> MusicFeed {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_mood_category(cookie, lang, gl, params))
         }.value
     }
 
@@ -91,6 +103,24 @@ enum CoreBridge {
         }.value
     }
 
+    static func libraryArtists(cookie: String, lang: String = "en") async throws -> [MusicItem] {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_library_artists(cookie, lang))
+        }.value
+    }
+
+    static func libraryPodcasts(cookie: String, lang: String = "en") async throws -> [MusicItem] {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_library_podcasts(cookie, lang))
+        }.value
+    }
+
+    static func uploads(cookie: String, lang: String = "en") async throws -> [MusicItem] {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_uploads(cookie, lang))
+        }.value
+    }
+
     static func history(cookie: String, lang: String = "en") async throws -> [MusicItem] {
         try await Task.detached(priority: .userInitiated) {
             try decode(cobham_history(cookie, lang))
@@ -107,6 +137,60 @@ enum CoreBridge {
     static func setLike(videoId: String, like: Bool, cookie: String, lang: String = "en") async throws -> Bool {
         try await Task.detached(priority: .userInitiated) {
             try decode(cobham_set_like(cookie, lang, videoId, like ? 1 : 0))
+        }.value
+    }
+
+    static func createPlaylist(title: String, seedVideoId: String = "", cookie: String, lang: String = "en") async throws -> String {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_create_playlist(cookie, lang, title, seedVideoId))
+        }.value
+    }
+
+    @discardableResult
+    static func editPlaylist(playlistId: String, title: String, description: String, cookie: String, lang: String = "en") async throws -> Bool {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_edit_playlist(cookie, lang, playlistId, title, description))
+        }.value
+    }
+
+    @discardableResult
+    static func deletePlaylist(playlistId: String, cookie: String, lang: String = "en") async throws -> Bool {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_delete_playlist(cookie, lang, playlistId))
+        }.value
+    }
+
+    @discardableResult
+    static func addToPlaylist(playlistId: String, videoId: String, cookie: String, lang: String = "en") async throws -> Bool {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_add_to_playlist(cookie, lang, playlistId, videoId))
+        }.value
+    }
+
+    @discardableResult
+    static func removeFromPlaylist(playlistId: String, videoId: String, setVideoId: String, cookie: String, lang: String = "en") async throws -> Bool {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_remove_from_playlist(cookie, lang, playlistId, videoId, setVideoId))
+        }.value
+    }
+
+    static func playlistsWithVideo(videoId: String, cookie: String, lang: String = "en") async throws -> [String] {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_playlists_with_video(cookie, lang, videoId))
+        }.value
+    }
+
+    @discardableResult
+    static func setSubscribed(channelId: String, subscribe: Bool, cookie: String, lang: String = "en") async throws -> Bool {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_set_subscribed(cookie, lang, channelId, subscribe ? 1 : 0))
+        }.value
+    }
+
+    @discardableResult
+    static func saveCollection(browseId: String, save: Bool, cookie: String, lang: String = "en") async throws -> Bool {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_save_collection(cookie, lang, browseId, save ? 1 : 0))
         }.value
     }
 
@@ -150,5 +234,15 @@ enum CoreBridge {
         return try await Task.detached(priority: .utility) {
             try decode(cobham_translate_lyrics(videoId, json, targetLang))
         }.value
+    }
+
+    static func sponsorBlock(videoId: String) async -> [SponsorSegment] {
+        (try? await Task.detached(priority: .utility) {
+            try decode(cobham_sponsorblock(videoId)) as [SponsorSegment]
+        }.value) ?? []
+    }
+
+    static func eqPresets() -> EqPresetsPayload? {
+        try? decode(cobham_eq_presets())
     }
 }

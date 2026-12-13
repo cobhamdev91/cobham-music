@@ -41,7 +41,7 @@ struct ContentView: View {
             }
 
             // Custom translucent bottom tab bar honoring device bottom safe area
-            MobileTabBar(selected: $selectedTab, downloadsCount: player.downloads.count, l10n: l10n)
+            MobileTabBar(selected: $selectedTab, downloadsCount: player.downloads.count, accent: player.accent, l10n: l10n)
         }
         .background(AppTheme.obsidian.ignoresSafeArea())
         .sheet(isPresented: $showNowPlaying) {
@@ -54,6 +54,7 @@ struct ContentView: View {
 private struct MobileTabBar: View {
     @Binding var selected: ContentView.AppTab
     let downloadsCount: Int
+    let accent: Color
     let l10n: L10n
 
     var body: some View {
@@ -101,7 +102,7 @@ private struct MobileTabBar: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
-                            .background(AppTheme.accent, in: Capsule())
+                            .background(accent, in: Capsule())
                             .offset(x: 9, y: -4)
                     }
                 }
@@ -110,7 +111,7 @@ private struct MobileTabBar: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
-            .foregroundStyle(active ? AppTheme.accent : AppTheme.textSecondary)
+            .foregroundStyle(active ? accent : AppTheme.textSecondary)
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }

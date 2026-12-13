@@ -30,6 +30,7 @@ pub struct Item {
     pub thumbnail: String,
     pub video_id: String,
     pub browse_id: String,
+    pub set_video_id: String,
 }
 
 impl Item {
@@ -59,9 +60,26 @@ pub struct ArtistPage {
     pub monthly_audience: String,
     pub subscribers: String,
     pub description: String,
+    #[serde(default)]
+    pub subscribed: bool,
     pub top_songs: Vec<Item>,
     pub top_songs_browse_id: String,
     pub shelves: Vec<Shelf>,
+}
+
+/// One tile in Moods & Genres (`FEmusic_moods_and_genres`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Mood {
+    pub title: String,
+    pub params: String,
+    pub color: u32,
+}
+
+/// A titled section of Mood or Genre tiles.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MoodGroup {
+    pub title: String,
+    pub moods: Vec<Mood>,
 }
 
 /// Song lyrics fetched from YouTube Music's lyrics tab.
@@ -413,6 +431,7 @@ fn list_item(r: &Value) -> Option<Item> {
         .join(" • ");
 
     it.video_id = s(r, "/playlistItemData/videoId");
+    it.set_video_id = s(r, "/playlistItemData/playlistSetVideoId");
     let play = "/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint";
     if it.video_id.is_empty() {
         it.video_id = s(r, &format!("{play}/videoId"));
@@ -426,7 +445,9 @@ fn list_item(r: &Value) -> Option<Item> {
     it.kind = match (it.browse_id.is_empty(), page_type.as_str()) {
         (false, "MUSIC_PAGE_TYPE_ARTIST") => Kind::Artist,
         (false, "MUSIC_PAGE_TYPE_ALBUM") => Kind::Album,
-        (false, "MUSIC_PAGE_TYPE_PLAYLIST") => Kind::Playlist,
+        (false, "MUSIC_PAGE_TYPE_PLAYLIST" | "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE") => {
+            Kind::Playlist
+        }
         _ if !it.video_id.is_empty() => {
             let mvt = s(
                 r,
@@ -542,6 +563,31 @@ pub struct Header {
     pub artist: String,
     pub artist_id: String,
     pub thumbnail: String,
+    pub save_id: String,
+}
+
+fn find_save_playlist_id(v: &Value) -> String {
+    let mut found = String::new();
+    walk(v, &mut |m| {
+        if !found.is_empty() {
+            return false;
+        }
+        if let Some(pid) = m.get("playlistId").and_then(Value::as_str)
+            && pid.starts_with("OLAK")
+        {
+            found = pid.to_owned();
+            return false;
+        }
+        if let Some(target) = m.get("likeTarget")
+            && let Some(pid) = target.get("playlistId").and_then(Value::as_str)
+            && !pid.is_empty()
+        {
+            found = pid.to_owned();
+            return false;
+        }
+        true
+    });
+    found
 }
 
 /// Title, artist and artwork from the header of a browse page.
@@ -577,6 +623,7 @@ pub fn page_header(root: &Value) -> Header {
             artist,
             artist_id,
             thumbnail: thumbnail(h.get("thumbnail")),
+            save_id: find_save_playlist_id(h),
         };
     }
     Header::default()
@@ -617,6 +664,10 @@ pub fn artist_info(root: &Value) -> ArtistInfo {
 /// Parses an artist browse response (`UC...`) into a structured [`ArtistPage`].
 pub fn artist_page(artist_id: &str, root: &Value) -> ArtistPage {
     let info = artist_info(root);
+    let subscribed = find(root, "subscribeButtonRenderer")
+        .and_then(|b| b.get("subscribed"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mut page = ArtistPage {
         artist_id: artist_id.to_owned(),
         name: info.name,
@@ -624,6 +675,7 @@ pub fn artist_page(artist_id: &str, root: &Value) -> ArtistPage {
         monthly_audience: info.monthly_audience,
         subscribers: info.subscribers,
         description: info.description,
+        subscribed,
         top_songs: Vec::new(),
         top_songs_browse_id: String::new(),
         shelves: Vec::new(),
@@ -805,6 +857,7 @@ fn two_row_item(r: &Value) -> Option<Item> {
         thumbnail: thumb,
         video_id: final_video,
         browse_id: final_browse,
+        set_video_id: String::new(),
     })
 }
 
@@ -953,6 +1006,64 @@ pub fn search_suggestions(root: &Value) -> Vec<String> {
         true
     });
     out
+}
+
+/// Parses `FEmusic_moods_and_genres` into titled mood & genre groups.
+pub fn moods(root: &Value) -> Vec<MoodGroup> {
+    let mut groups = Vec::new();
+    walk(root, &mut |m| match m.get("gridRenderer") {
+        Some(g) => {
+            let title = text(g.pointer("/header/gridHeaderRenderer/title"));
+            let mut list = Vec::new();
+            if let Some(items) = g.get("items").and_then(Value::as_array) {
+                for entry in items {
+                    let Some(btn) = entry.get("musicNavigationButtonRenderer") else {
+                        continue;
+                    };
+                    let name = text(btn.get("buttonText"));
+                    let params = s(btn, "/clickCommand/browseEndpoint/params");
+                    if name.is_empty() || params.is_empty() {
+                        continue;
+                    }
+                    let color = btn
+                        .pointer("/solid/leftStripeColor")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as u32;
+                    list.push(Mood {
+                        title: name,
+                        params,
+                        color,
+                    });
+                }
+            }
+            if !list.is_empty() {
+                groups.push(MoodGroup { title, moods: list });
+            }
+            false
+        }
+        None => true,
+    });
+    groups
+}
+
+/// Parses `playlist/get_add_to_playlist` into IDs of user playlists already holding the song.
+pub fn playlists_holding(root: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    walk(root, &mut |m| match m.get("playlistAddToOptionRenderer") {
+        Some(opt) => {
+            if opt.get("containsSelectedVideos").and_then(Value::as_str) == Some("ALL")
+                && let Some(pid) = opt.get("playlistId").and_then(Value::as_str)
+            {
+                let bare = pid.strip_prefix("VL").unwrap_or(pid).to_owned();
+                if !bare.is_empty() && !ids.contains(&bare) {
+                    ids.push(bare);
+                }
+            }
+            false
+        }
+        None => true,
+    });
+    ids
 }
 
 /// Parses `account/account_menu` into the signed-in user's name, handle and avatar.
@@ -1285,5 +1396,43 @@ mod tests {
         assert_eq!(rel_shelves.len(), 2);
         assert_eq!(rel_shelves[0].title, "Top songs");
         assert_eq!(rel_shelves[1].title, "Albums");
+    }
+
+    #[test]
+    fn parses_moods_holding_playlists_and_set_video_id() {
+        let moods_json = json!({
+            "contents": [{
+                "gridRenderer": {
+                    "header": { "gridHeaderRenderer": { "title": { "runs": [{ "text": "Moods" }] } } },
+                    "items": [{
+                        "musicNavigationButtonRenderer": {
+                            "buttonText": { "runs": [{ "text": "Chill" }] },
+                            "solid": { "leftStripeColor": 4280391411u64 },
+                            "clickCommand": { "browseEndpoint": { "params": "ggMPOg1uX1" } }
+                        }
+                    }]
+                }
+            }]
+        });
+        let groups = moods(&moods_json);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].title, "Moods");
+        assert_eq!(groups[0].moods[0].title, "Chill");
+        assert_eq!(groups[0].moods[0].params, "ggMPOg1uX1");
+
+        let hold = json!({
+            "contents": [
+                { "playlistAddToOptionRenderer": { "playlistId": "VLPL1", "containsSelectedVideos": "ALL" } },
+                { "playlistAddToOptionRenderer": { "playlistId": "PL2", "containsSelectedVideos": "NONE" } }
+            ]
+        });
+        assert_eq!(playlists_holding(&hold), vec!["PL1"]);
+
+        let track_row = json!({ "musicResponsiveListItemRenderer": {
+            "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Song" }] } } }],
+            "playlistItemData": { "videoId": "vid1", "playlistSetVideoId": "set99" }
+        }});
+        let parsed = list_items(&track_row);
+        assert_eq!(parsed[0].set_video_id, "set99");
     }
 }

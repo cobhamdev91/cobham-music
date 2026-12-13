@@ -1,6 +1,6 @@
 [package]
 name = "cobham-core"
-version = "0.4.2"
+version = "0.5.0"
 edition = "2024"
 description = "Shared pure-Rust YouTube Music core library for Cobham Music iOS FFI"
 publish = false
@@ -12,3 +12,4 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
+sha2 = "0.10.9"

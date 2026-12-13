@@ -66,6 +66,9 @@ pub struct ResolvedStream {
     pub url: String,
     /// Native audio-only Apple HLS `.m3u8` playlist URL (preferred by iOS `AVPlayer`).
     pub hls_url: Option<String>,
+    /// Master video+audio Apple HLS `.m3u8` playlist URL when a music video stream exists.
+    #[serde(default)]
+    pub video_hls_url: Option<String>,
     pub mime_type: String,
     pub bitrate: u64,
     pub duration_secs: f64,
@@ -271,17 +274,21 @@ fn resolve_once(
         .map_err(|e| StreamError::UnexpectedOutput(e.to_string()))?;
 
     let mut resolved = select_audio_stream_with_ua(&json, quality, profile.ua)?;
-    if let Some(master_url) = resolved.hls_url.as_deref()
+    if let Some(master_url) = resolved.hls_url.clone()
         && let Ok(master_resp) = http
-            .get(master_url)
+            .get(&master_url)
             .timeout(Duration::from_secs(10))
             .header("User-Agent", profile.ua)
             .send()
         && master_resp.status().is_success()
         && let Ok(master_text) = master_resp.text()
-        && let Some(audio_m3u8) = extract_audio_hls_url(&master_text, quality)
     {
-        resolved.hls_url = Some(audio_m3u8);
+        if master_text.contains("#EXT-X-STREAM-INF:") {
+            resolved.video_hls_url = Some(master_url);
+        }
+        if let Some(audio_m3u8) = extract_audio_hls_url(&master_text, quality) {
+            resolved.hls_url = Some(audio_m3u8);
+        }
     }
     Ok(resolved)
 }
@@ -407,6 +414,7 @@ fn select_audio_stream_with_ua(
                 ResolvedStream {
                     url: url.to_owned(),
                     hls_url: hls_manifest.clone(),
+                    video_hls_url: None,
                     mime_type: mime.to_owned(),
                     bitrate,
                     duration_secs: approx_dur,
@@ -428,7 +436,8 @@ fn select_audio_stream_with_ua(
         if let Some(hls) = hls_manifest {
             return Ok(ResolvedStream {
                 url: hls.clone(),
-                hls_url: Some(hls),
+                hls_url: Some(hls.clone()),
+                video_hls_url: Some(hls),
                 mime_type: "application/vnd.apple.mpegurl".to_owned(),
                 bitrate: 128_000,
                 duration_secs,

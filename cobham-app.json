@@ -6,7 +6,7 @@
     "vi": "Ứng dụng nghe nhạc YouTube Music thuần Rust hiệu năng cao với karaoke, dịch lời, giao diện tùy biến, AirPlay/Cast và tải nghe ngoại tuyến",
     "en": "Full-featured native Rust YouTube Music desktop client with karaoke & translated lyrics, custom themes, AirPlay/Cast, and offline downloads"
   },
-  "version": "0.4.2",
+  "version": "0.5.0",
   "category": "media",
   "tags": [
     "music",
