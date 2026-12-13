@@ -18,6 +18,16 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "0.5.2",
+          "buildVersion": "25",
+          "date": "2026-12-13T16:49:50Z",
+          "localizedDescription": "Build 25 (6c7f3ff) — full-screen mobile UI, audio-only HLS playback, synced lyrics, offline downloads, and SideStore auto-updates.",
+          "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/ios-latest/CobhamMusic-iOS.ipa",
+          "size": 3434668,
+          "sha256": "2be50bc5dd3ffcb3c78a3a2a5cd08a6f6193656842676708e40da0b92e7f8d32",
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.5.1",
           "buildVersion": "23",
           "date": "2026-12-13T16:32:21Z",
@@ -25,16 +35,6 @@
           "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/v0.5.1/CobhamMusic-iOS.ipa",
           "size": 3331258,
           "sha256": "849b64ca4da2abe563240b8448e99db057cb85409ef80dec867a029a8f117752",
-          "minOSVersion": "16.0"
-        },
-        {
-          "version": "0.5.1",
-          "buildVersion": "22",
-          "date": "2026-12-13T16:31:07Z",
-          "localizedDescription": "Build 22 (222642e) — full-screen mobile UI, audio-only HLS playback, synced lyrics, offline downloads, and SideStore auto-updates.",
-          "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/ios-latest/CobhamMusic-iOS.ipa",
-          "size": 3331258,
-          "sha256": "7f6432a2c92745809ad6ec6a18f56b2182b99426b0c6db6bd5d12e50becf6d7f",
           "minOSVersion": "16.0"
         },
         {
