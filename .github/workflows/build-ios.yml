@@ -154,6 +154,8 @@ jobs:
         run: |
           set -euo pipefail
           git checkout -- ios/project.yml
+          git fetch origin main
+          git checkout -B main origin/main
           python3 - <<'PY'
           import datetime, hashlib, json, os
           from pathlib import Path
@@ -194,9 +196,7 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin main
           if git status --porcelain docs/ios/altstore-source.json | grep -q .; then
-            git checkout main || git checkout -B main origin/main
             git add docs/ios/altstore-source.json
             git commit -m "chore(ios): update SideStore feed to v${APP_VER} build ${BUILD_NUM} [skip ci]"
             git push origin HEAD:main
