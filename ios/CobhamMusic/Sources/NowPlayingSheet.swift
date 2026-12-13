@@ -19,7 +19,7 @@ struct NowPlayingSheet: View {
         GeometryReader { geo in
             let isLandscape = geo.size.width > geo.size.height
             ZStack {
-                AmbientBackdrop(palette: player.ambientPalette, immersive: true)
+                AmbientBackdrop(palette: player.ambientPalette, immersive: true, showGlow: player.ambientGlowEnabled)
 
                 if let item = player.current {
                     if isLandscape {

@@ -148,6 +148,61 @@ final class AudioPlayerManager: ObservableObject {
 
     var accent: Color { accentPreset.color }
 
+    @Published var backgroundStyle: BackgroundStyle = BackgroundStyle.saved {
+        didSet { UserDefaults.standard.set(backgroundStyle.rawValue, forKey: "background_style") }
+    }
+
+    @Published var autoplayEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: "autoplay_enabled") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "autoplay_enabled")
+    }() {
+        didSet { UserDefaults.standard.set(autoplayEnabled, forKey: "autoplay_enabled") }
+    }
+
+    @Published var restoreSessionEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: "restore_session_enabled") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "restore_session_enabled")
+    }() {
+        didSet { UserDefaults.standard.set(restoreSessionEnabled, forKey: "restore_session_enabled") }
+    }
+
+    @Published var preferVideoMode: Bool = {
+        UserDefaults.standard.bool(forKey: "prefer_video_mode")
+    }() {
+        didSet { UserDefaults.standard.set(preferVideoMode, forKey: "prefer_video_mode") }
+    }
+
+    @Published var hideExplicit: Bool = {
+        UserDefaults.standard.bool(forKey: "hide_explicit")
+    }() {
+        didSet { UserDefaults.standard.set(hideExplicit, forKey: "hide_explicit") }
+    }
+
+    @Published var miniPlayerLyrics: Bool = {
+        if UserDefaults.standard.object(forKey: "mini_player_lyrics") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "mini_player_lyrics")
+    }() {
+        didSet { UserDefaults.standard.set(miniPlayerLyrics, forKey: "mini_player_lyrics") }
+    }
+
+    @Published var ambientGlowEnabled: Bool = {
+        if UserDefaults.standard.object(forKey: "ambient_glow_enabled") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "ambient_glow_enabled")
+    }() {
+        didSet { UserDefaults.standard.set(ambientGlowEnabled, forKey: "ambient_glow_enabled") }
+    }
+
+    @Published var listenBrainzToken: String = KeychainStore.loadListenBrainzToken() {
+        didSet { KeychainStore.saveListenBrainzToken(listenBrainzToken) }
+    }
+
+    @Published var listenBrainzUser: String = UserDefaults.standard.string(forKey: "listenbrainz_user") ?? "" {
+        didSet { UserDefaults.standard.set(listenBrainzUser, forKey: "listenbrainz_user") }
+    }
+
+    private var trackStartedTimestamp: Int = 0
+    private var scrobbledCurrentTrack = false
+
     @Published var contentCountry: ContentCountry = {
         let raw = UserDefaults.standard.string(forKey: "content_country") ?? ""
         return ContentCountry(rawValue: raw) ?? .auto
@@ -349,7 +404,9 @@ final class AudioPlayerManager: ObservableObject {
         }
         reloadDownloads()
         reloadKeptCollections()
-        restoreSession()
+        if restoreSessionEnabled {
+            restoreSession()
+        }
         if isSignedIn {
             Task { await refreshAccount() }
         }
@@ -702,6 +759,11 @@ final class AudioPlayerManager: ObservableObject {
                 }
             }
         }
+        if isPlaying, !scrobbledCurrentTrack, !listenBrainzToken.isEmpty, duration >= 30,
+           sec >= min(duration * 0.5, 240.0), let item = current {
+            scrobbledCurrentTrack = true
+            submitListenBrainz(type: "single", item: item, startedAt: trackStartedTimestamp)
+        }
         if let deadline = sleepDeadline, Date() >= deadline {
             sleepDeadline = nil
             pause()
@@ -802,7 +864,9 @@ final class AudioPlayerManager: ObservableObject {
     // MARK: - Queue, Shuffle Deck & Transport
 
     func playList(_ items: [MusicItem], startAt index: Int, context: String = "") {
-        let playable = items.filter(\.playable)
+        let rawPlayable = items.filter(\.playable)
+        let filtered = hideExplicit ? rawPlayable.filter { !$0.explicit } : rawPlayable
+        let playable = (!filtered.isEmpty || rawPlayable.count <= 1) ? (filtered.isEmpty ? rawPlayable : filtered) : filtered
         guard !playable.isEmpty else { return }
         let targetId = items.indices.contains(index) ? items[index].videoId : playable[0].videoId
         contextTitle = context
@@ -1019,6 +1083,10 @@ final class AudioPlayerManager: ObservableObject {
             return
         }
 
+        if automatic && !autoplayEnabled {
+            pause()
+            return
+        }
         if let seed = current?.videoId {
             let activeCookie = cookie
             let activeLang = language.hlCode
@@ -1235,6 +1303,11 @@ final class AudioPlayerManager: ObservableObject {
             currentVideoHlsUrl = nil
             videoMode = false
             activePlayRetriedFresh = false
+            scrobbledCurrentTrack = false
+            trackStartedTimestamp = Int(Date().timeIntervalSince1970)
+            if !listenBrainzToken.isEmpty {
+                submitListenBrainz(type: "playing_now", item: item, startedAt: trackStartedTimestamp)
+            }
         }
         activePlayFallbackURL = nil
         position = 0
@@ -1350,8 +1423,10 @@ final class AudioPlayerManager: ObservableObject {
                     }
                 }
 
-                let playURLString = stream.hlsUrl ?? stream.url
-                if stream.hlsUrl != nil && stream.url != playURLString {
+                let wantVideo = preferVideoMode && stream.videoHlsUrl != nil && !needsProAudioDSP
+                videoMode = wantVideo
+                let playURLString = wantVideo ? (stream.videoHlsUrl ?? stream.hlsUrl ?? stream.url) : (stream.hlsUrl ?? stream.url)
+                if !wantVideo, stream.hlsUrl != nil && stream.url != playURLString {
                     activePlayFallbackURL = stream.url
                 }
                 guard let url = URL(string: playURLString) else {
@@ -1630,6 +1705,87 @@ final class AudioPlayerManager: ObservableObject {
         }
         downloads.removeAll(where: { $0.folderName == folderName })
         saveDownloadsIndex()
+    }
+
+    func streamCacheSizeBytes() -> UInt64 {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: streamCacheDir,
+            includingPropertiesForKeys: [.fileSizeKey],
+            options: .skipsHiddenFiles
+        ) else { return 0 }
+        return urls.reduce(0) { sum, url in
+            let sz = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            return sum + UInt64(max(0, sz))
+        }
+    }
+
+    func clearStreamCache() {
+        try? FileManager.default.removeItem(at: streamCacheDir)
+    }
+
+    func clearAllDownloads() {
+        for entry in downloads {
+            if let url = localAudioURL(for: entry.item.videoId) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        downloads.removeAll()
+        saveDownloadsIndex()
+    }
+
+    func validateListenBrainz(token: String) async throws -> String {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let url = URL(string: "https://api.listenbrainz.org/1/validate-token") else {
+            throw NSError(domain: "ListenBrainz", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid token"])
+        }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue("Token \(trimmed)", forHTTPHeaderField: "Authorization")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw NSError(domain: "ListenBrainz", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP \(http.statusCode)"])
+        }
+        struct ValidateResp: Decodable {
+            let valid: Bool?
+            let user_name: String?
+        }
+        let parsed = try JSONDecoder().decode(ValidateResp.self, from: data)
+        guard parsed.valid == true, let user = parsed.user_name, !user.isEmpty else {
+            throw NSError(domain: "ListenBrainz", code: 401, userInfo: [NSLocalizedDescriptionKey: "Token rejected by ListenBrainz"])
+        }
+        listenBrainzToken = trimmed
+        listenBrainzUser = user
+        return user
+    }
+
+    func disconnectListenBrainz() {
+        listenBrainzToken = ""
+        listenBrainzUser = ""
+    }
+
+    private func submitListenBrainz(type: String, item: MusicItem, startedAt: Int) {
+        let token = listenBrainzToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty, let url = URL(string: "https://api.listenbrainz.org/1/submit-listens") else { return }
+        var metadata: [String: Any] = [
+            "artist_name": item.artists.isEmpty ? "Unknown Artist" : item.artists,
+            "track_name": item.title,
+        ]
+        if !item.album.isEmpty {
+            metadata["release_name"] = item.album
+        }
+        var entry: [String: Any] = ["track_metadata": metadata]
+        if type == "single" {
+            entry["listened_at"] = startedAt
+        }
+        let body: [String: Any] = ["listen_type": type, "payload": [entry]]
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else { return }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.httpMethod = "POST"
+        req.setValue("Token \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = jsonData
+        Task.detached(priority: .utility) {
+            _ = try? await URLSession.shared.data(for: req)
+        }
     }
 
     private func isValidId(_ videoId: String) -> Bool {

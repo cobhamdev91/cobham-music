@@ -21,11 +21,37 @@ enum AccentPreset: String, CaseIterable, Identifiable {
     }
 }
 
+enum BackgroundStyle: String, CaseIterable, Identifiable {
+    case obsidian, midnight, oled
+    var id: String { rawValue }
+
+    var bgColor: Color {
+        switch self {
+        case .obsidian: return Color(red: 0.055, green: 0.055, blue: 0.068)
+        case .midnight: return Color(red: 0.04, green: 0.06, blue: 0.11)
+        case .oled: return .black
+        }
+    }
+
+    var surfaceColor: Color {
+        switch self {
+        case .obsidian: return Color(red: 0.11, green: 0.11, blue: 0.13)
+        case .midnight: return Color(red: 0.08, green: 0.11, blue: 0.18)
+        case .oled: return Color(red: 0.07, green: 0.07, blue: 0.08)
+        }
+    }
+
+    static var saved: BackgroundStyle {
+        let raw = UserDefaults.standard.string(forKey: "background_style") ?? "obsidian"
+        return BackgroundStyle(rawValue: raw) ?? .obsidian
+    }
+}
+
 /// Single source of truth for Cobham Music iOS colors, layout tokens, and reusable visual helpers.
 enum AppTheme {
     static var accent: Color { AccentPreset.saved.color }
-    static let obsidian = Color(red: 0.055, green: 0.055, blue: 0.068)
-    static let surface = Color(red: 0.11, green: 0.11, blue: 0.13)
+    static var obsidian: Color { BackgroundStyle.saved.bgColor }
+    static var surface: Color { BackgroundStyle.saved.surfaceColor }
     static let card = Color.white.opacity(0.06)
     static let subtleBorder = Color.white.opacity(0.09)
     static let textPrimary = Color.white
@@ -199,23 +225,26 @@ struct CoverArtwork: View {
 struct AmbientBackdrop: View {
     let palette: AmbientPalette
     var immersive: Bool = true
+    var showGlow: Bool = true
 
     var body: some View {
         ZStack {
             AppTheme.obsidian
-            if immersive {
-                LinearGradient(
-                    colors: [palette.primary, palette.secondary, AppTheme.obsidian],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                .opacity(0.95)
-            } else {
-                LinearGradient(
-                    colors: [palette.primary.opacity(0.55), AppTheme.obsidian.opacity(0.0)],
-                    startPoint: .top,
-                    endPoint: UnitPoint(x: 0.5, y: 0.42)
-                )
+            if showGlow {
+                if immersive {
+                    LinearGradient(
+                        colors: [palette.primary, palette.secondary, AppTheme.obsidian],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .opacity(0.95)
+                } else {
+                    LinearGradient(
+                        colors: [palette.primary.opacity(0.55), AppTheme.obsidian.opacity(0.0)],
+                        startPoint: .top,
+                        endPoint: UnitPoint(x: 0.5, y: 0.42)
+                    )
+                }
             }
         }
         .ignoresSafeArea()

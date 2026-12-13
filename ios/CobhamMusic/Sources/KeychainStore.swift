@@ -1,18 +1,18 @@
 import Foundation
 import Security
 
-/// Stores sensitive session credentials (YouTube Music Cookie) securely in the iOS Keychain,
+/// Stores sensitive session credentials (YouTube Music Cookie, ListenBrainz Token) securely in the iOS Keychain,
 /// excluded from unencrypted backups, and transparently migrates any legacy `UserDefaults` cookie.
 enum KeychainStore {
     private static let service = "com.cobham.music.session"
     private static let cookieAccount = "ytm_cookie"
+    private static let listenBrainzAccount = "listenbrainz_token"
     private static let legacyDefaultsKey = "ytm_cookie"
 
     static func loadCookie() -> String {
         if let stored = readItem(account: cookieAccount), !stored.isEmpty {
             return stored
         }
-        // One-time migration from v0.1.0 plaintext UserDefaults storage into Keychain.
         if let legacy = UserDefaults.standard.string(forKey: legacyDefaultsKey), !legacy.isEmpty {
             saveCookie(legacy)
             UserDefaults.standard.removeObject(forKey: legacyDefaultsKey)
@@ -22,24 +22,16 @@ enum KeychainStore {
     }
 
     static func saveCookie(_ value: String) {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         UserDefaults.standard.removeObject(forKey: legacyDefaultsKey)
-        if trimmed.isEmpty {
-            deleteItem(account: cookieAccount)
-            return
-        }
-        let data = Data(trimmed.utf8)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: cookieAccount,
-        ]
-        SecItemDelete(query as CFDictionary)
+        saveItem(value, account: cookieAccount)
+    }
 
-        var attrs = query
-        attrs[kSecValueData as String] = data
-        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(attrs as CFDictionary, nil)
+    static func loadListenBrainzToken() -> String {
+        readItem(account: listenBrainzAccount) ?? ""
+    }
+
+    static func saveListenBrainzToken(_ value: String) {
+        saveItem(value, account: listenBrainzAccount)
     }
 
     static func hasValidYoutubeSession(_ cookie: String) -> Bool {
@@ -53,6 +45,26 @@ enum KeychainStore {
             }
         }
         return false
+    }
+
+    private static func saveItem(_ value: String, account: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            deleteItem(account: account)
+            return
+        }
+        let data = Data(trimmed.utf8)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+
+        var attrs = query
+        attrs[kSecValueData as String] = data
+        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(attrs as CFDictionary, nil)
     }
 
     private static func readItem(account: String) -> String? {

@@ -33,7 +33,7 @@ struct LibraryView: View {
                     signedInBody(l10n: l10n)
                 }
             }
-            .background(AmbientBackdrop(palette: player.ambientPalette, immersive: false))
+            .background(AmbientBackdrop(palette: player.ambientPalette, immersive: false, showGlow: player.ambientGlowEnabled))
             .navigationTitle(l10n.tabLibrary)
             .navigationBarTitleDisplayMode(.large)
             .toolbar {

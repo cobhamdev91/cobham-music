@@ -25,6 +25,7 @@ struct MusicItem: Codable, Identifiable, Hashable {
     let videoId: String
     let browseId: String
     let setVideoId: String
+    let explicit: Bool
 
     var playable: Bool { !videoId.isEmpty }
 
@@ -39,7 +40,8 @@ struct MusicItem: Codable, Identifiable, Hashable {
         thumbnail: String,
         videoId: String,
         browseId: String,
-        setVideoId: String = ""
+        setVideoId: String = "",
+        explicit: Bool = false
     ) {
         self.kind = kind
         self.title = title
@@ -52,6 +54,7 @@ struct MusicItem: Codable, Identifiable, Hashable {
         self.videoId = videoId
         self.browseId = browseId
         self.setVideoId = setVideoId
+        self.explicit = explicit
     }
 
     init(from decoder: Decoder) throws {
@@ -67,10 +70,11 @@ struct MusicItem: Codable, Identifiable, Hashable {
         videoId = try c.decodeIfPresent(String.self, forKey: .videoId) ?? ""
         browseId = try c.decodeIfPresent(String.self, forKey: .browseId) ?? ""
         setVideoId = try c.decodeIfPresent(String.self, forKey: .setVideoId) ?? ""
+        explicit = try c.decodeIfPresent(Bool.self, forKey: .explicit) ?? false
     }
 
     enum CodingKeys: String, CodingKey {
-        case kind, title, artists, album, duration, subtitle, thumbnail
+        case kind, title, artists, album, duration, subtitle, thumbnail, explicit
         case artistId = "artist_id"
         case videoId = "video_id"
         case browseId = "browse_id"

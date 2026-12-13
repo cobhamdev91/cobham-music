@@ -10,7 +10,8 @@ struct MiniPlayerBar: View {
         if let err = player.errorMessage, !err.isEmpty {
             return err
         }
-        if let lyrics = player.details?.lyrics,
+        if player.miniPlayerLyrics,
+           let lyrics = player.details?.lyrics,
            lyrics.isSynced,
            let idx = lyrics.activeIndex(at: player.position, offsetMs: player.lyricOffset(for: item.videoId)),
            !lyrics.lines[idx].text.isEmpty {
