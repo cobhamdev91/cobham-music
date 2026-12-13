@@ -158,6 +158,13 @@ struct L10n {
     var tabCover: String { t("Playing", vi: "Đang phát", zhHans: "正在播放", zhHant: "正在播放") }
     var tabLyrics: String { t("Lyrics", vi: "Lời bài hát", zhHans: "歌词", zhHant: "歌詞") }
     var tabUpNext: String { t("Up next", vi: "Tiếp theo", zhHans: "接下来", zhHant: "接下來") }
+    var queueTitle: String { t("Queue", vi: "Danh sách phát", zhHans: "播放队列", zhHant: "播放佇列") }
+    var actionsTitle: String { t("Actions", vi: "Thao tác", zhHans: "操作", zhHant: "操作") }
+    var airplayLabel: String { "AirPlay" }
+    var downloadTrackLabel: String { t("Download", vi: "Tải về", zhHans: "下载", zhHant: "下載") }
+    var downloadedRemoveLabel: String { t("Remove download", vi: "Đã tải về (Xóa)", zhHans: "移除下载", zhHant: "移除下載") }
+    var sleepModeLabel: String { t("Sleep mode", vi: "Chế độ ngủ", zhHans: "睡眠定时", zhHant: "睡眠定時") }
+    var signInRequiredShort: String { t("Sign in to add to playlists", vi: "Đăng nhập để thêm vào playlist", zhHans: "登录后可添加到歌单", zhHant: "登入後可加入播放清單") }
     var tabArtist: String { t("Artist", vi: "Nghệ sĩ", zhHans: "歌手", zhHant: "歌手") }
     var audioModeLabel: String { t("Audio", vi: "Âm thanh", zhHans: "音频", zhHant: "音訊") }
     var videoModeLabel: String { t("Video", vi: "Video", zhHans: "视频", zhHant: "影片") }
