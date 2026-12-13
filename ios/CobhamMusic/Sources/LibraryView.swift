@@ -3,12 +3,14 @@ import SwiftUI
 /// Personal YouTube Music Library tab: Liked Songs, Playlists (+ creation), Albums, Artists, Podcasts, Uploads & History.
 struct LibraryView: View {
     @EnvironmentObject private var player: AudioPlayerManager
+    var isSelected: Bool = true
 
     enum SectionTab: Hashable, CaseIterable {
         case playlists, albums, artists, podcasts, uploads, history
     }
 
     @State private var section: SectionTab = .playlists
+    @State private var needsRefresh = false
     @State private var showSignIn = false
     @State private var showCreatePlaylist = false
     @State private var newPlaylistTitle = ""
@@ -69,10 +71,22 @@ struct LibraryView: View {
                 await loadLibrary(force: false)
             }
         }
+        .onChange(of: player.libraryRevision) { _ in
+            guard player.isSignedIn else { return }
+            needsRefresh = true
+            Task { await loadLibrary(force: true, quiet: !currentItemsEmpty) }
+        }
+        .onChange(of: isSelected) { selected in
+            guard selected, player.isSignedIn else { return }
+            if needsRefresh || playlists.isEmpty {
+                Task { await loadLibrary(force: true, quiet: !currentItemsEmpty) }
+            }
+        }
         .onChange(of: player.cookie) { _ in
             if player.isSignedIn {
                 Task { await loadLibrary(force: true) }
             } else {
+                needsRefresh = false
                 playlists = []
                 albums = []
                 artists = []
@@ -319,15 +333,37 @@ struct LibraryView: View {
         guard !title.isEmpty, !creatingPlaylist else { return }
         creatingPlaylist = true
         defer { creatingPlaylist = false }
-        if (try? await CoreBridge.createPlaylist(title: title, cookie: player.cookie, lang: player.language.hlCode)) != nil {
-            await loadLibrary(force: true)
+        if let newId = try? await CoreBridge.createPlaylist(title: title, cookie: player.cookie, lang: player.language.hlCode) {
+            player.notifyLibraryChanged()
+            await loadLibrary(force: true, quiet: true)
+            let bareNew = newId.hasPrefix("VL") ? String(newId.dropFirst(2)) : newId
+            if !bareNew.isEmpty && !playlists.contains(where: {
+                let b = $0.browseId.hasPrefix("VL") ? String($0.browseId.dropFirst(2)) : $0.browseId
+                return b == bareNew
+            }) {
+                let browse = newId.hasPrefix("VL") ? newId : "VL" + newId
+                playlists.insert(MusicItem(
+                    kind: "Playlist",
+                    title: title,
+                    artists: "",
+                    artistId: "",
+                    album: "",
+                    duration: "",
+                    subtitle: "",
+                    thumbnail: "",
+                    videoId: "",
+                    browseId: browse
+                ), at: 0)
+            }
         }
     }
 
-    private func loadLibrary(force: Bool) async {
+    private func loadLibrary(force: Bool, quiet: Bool = false) async {
         guard player.isSignedIn else { return }
         if !force && (!playlists.isEmpty || !albums.isEmpty || !artists.isEmpty || !podcasts.isEmpty || !uploads.isEmpty || !history.isEmpty) { return }
-        loading = true
+        if !quiet {
+            loading = true
+        }
         error = nil
         let c = player.cookie
         let l = player.language.hlCode
@@ -344,7 +380,9 @@ struct LibraryView: View {
         if let po { podcasts = po }
         if let up { uploads = up }
         if let h { history = h }
-        if p == nil && a == nil && ar == nil && po == nil && up == nil && h == nil {
+        if p != nil || a != nil || ar != nil || po != nil || up != nil || h != nil {
+            needsRefresh = false
+        } else {
             error = player.l10n.libraryLoadFailed
         }
         loading = false

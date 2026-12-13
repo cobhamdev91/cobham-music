@@ -289,6 +289,7 @@ final class AudioPlayerManager: ObservableObject {
 
     @Published var account: AccountInfo?
     @Published var likedIDs: Set<String> = []
+    @Published var libraryRevision: Int = 0
     @Published var sleepDeadline: Date?
     @Published var sleepEndOfTrack: Bool = false
     @Published var lyricOffsets: [String: Int] = {
@@ -936,6 +937,10 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     // MARK: - Account & Likes
+
+    func notifyLibraryChanged() {
+        libraryRevision += 1
+    }
 
     func applySignedInCookie(_ newCookie: String) {
         cookie = newCookie.trimmingCharacters(in: .whitespacesAndNewlines)

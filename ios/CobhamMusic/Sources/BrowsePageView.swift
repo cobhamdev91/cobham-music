@@ -420,6 +420,7 @@ struct BrowsePageView: View {
         subscribed = next
         do {
             _ = try await CoreBridge.setSubscribed(channelId: channelId, subscribe: next, cookie: player.cookie, lang: player.language.hlCode)
+            player.notifyLibraryChanged()
         } catch {
             subscribed = !next
         }
@@ -431,6 +432,7 @@ struct BrowsePageView: View {
         collectionSaved = next
         do {
             _ = try await CoreBridge.saveCollection(browseId: targetId, save: next, cookie: player.cookie, lang: player.language.hlCode)
+            player.notifyLibraryChanged()
         } catch {
             collectionSaved = !next
         }
@@ -440,18 +442,21 @@ struct BrowsePageView: View {
         let trimmed = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if (try? await CoreBridge.editPlaylist(playlistId: seed.browseId, title: trimmed, description: editDesc, cookie: player.cookie, lang: player.language.hlCode)) != nil {
+            player.notifyLibraryChanged()
             await load()
         }
     }
 
     private func deleteThisPlaylist() async {
         if (try? await CoreBridge.deletePlaylist(playlistId: seed.browseId, cookie: player.cookie, lang: player.language.hlCode)) != nil {
+            player.notifyLibraryChanged()
             dismiss()
         }
     }
 
     private func removeTrack(_ item: MusicItem) async {
         if (try? await CoreBridge.removeFromPlaylist(playlistId: seed.browseId, videoId: item.videoId, setVideoId: item.setVideoId, cookie: player.cookie, lang: player.language.hlCode)) != nil {
+            player.notifyLibraryChanged()
             await load()
         }
     }
