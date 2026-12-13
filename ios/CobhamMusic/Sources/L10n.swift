@@ -228,6 +228,57 @@ struct L10n {
         t("Zero telemetry, zero tracking, zero analytics. Session credentials stay in the iOS Keychain and offline downloads remain strictly on your iPhone.", vi: "Không theo dõi, không quảng cáo, không thu thập dữ liệu. Phiên đăng nhập nằm trong iOS Keychain và nhạc ngoại tuyến chỉ nằm trên iPhone của bạn.", zhHans: "零遥测、零追踪、零统计。登录凭据仅保存在本地钥匙串，离线歌曲仅存储在您的 iPhone 中。", zhHant: "零遙測、零追蹤、零分析。登入憑證僅儲存於本機鑰匙圈，離線歌曲僅保留於您的 iPhone。")
     }
 
+    // Structured PC-style Settings Groups & Pages
+    var settingsSearchPrompt: String { t("Search settings…", vi: "Tìm kiếm cài đặt…", zhHans: "搜索设置…", zhHant: "搜尋設定…") }
+    var groupListening: String { t("Listening", vi: "Nghe nhạc", zhHans: "收听", zhHant: "聆聽") }
+    var groupLook: String { t("Look", vi: "Giao diện", zhHans: "外观", zhHant: "外觀") }
+    var groupAccounts: String { t("Accounts", vi: "Tài khoản", zhHans: "账号", zhHant: "帳號") }
+    var groupApp: String { t("App", vi: "Ứng dụng", zhHans: "应用", zhHant: "應用程式") }
+
+    var catPlayback: String { t("Playback", vi: "Phát nhạc", zhHans: "播放", zhHant: "播放") }
+    var catSound: String { t("Sound", vi: "Âm thanh", zhHans: "声音", zhHant: "音效") }
+    var catEqualizer: String { "Equalizer & Pitch" }
+    var catLyrics: String { t("Lyrics", vi: "Lời bài hát", zhHans: "歌词", zhHant: "歌詞") }
+    var catVideos: String { t("Music Videos", vi: "Music Video", zhHans: "音乐视频", zhHant: "音樂影片") }
+    var catContent: String { t("Content & Ratings", vi: "Nội dung & Phân loại", zhHans: "内容与分级", zhHant: "內容與分級") }
+    var catThemes: String { t("Themes & Appearance", vi: "Chủ đề & Hiển thị", zhHans: "主题与外观", zhHant: "主題與外觀") }
+    var catAccount: String { t("YouTube Music", vi: "Tài khoản YouTube Music", zhHans: "YouTube Music 账号", zhHant: "YouTube Music 帳號") }
+    var catConnections: String { t("Connections (ListenBrainz)", vi: "Kết nối (ListenBrainz)", zhHans: "连接 (ListenBrainz)", zhHant: "連線 (ListenBrainz)") }
+    var catGeneral: String { t("General", vi: "Cài đặt chung", zhHans: "通用", zhHant: "一般") }
+    var catDownloads: String { t("Downloads & Storage", vi: "Tải xuống & Bộ nhớ", zhHans: "下载与存储", zhHant: "下載與儲存空間") }
+    var catUpdates: String { t("Wireless Updates", vi: "Cập nhật không dây", zhHans: "无线更新", zhHant: "無線更新") }
+    var catAbout: String { t("About & Privacy", vi: "Giới thiệu & Pháp lý", zhHans: "关于与隐私", zhHant: "關於與隱私") }
+
+    var autoplayLabel: String { t("Autoplay radio at end of queue", vi: "Tự động phát tiếp (Autoplay)", zhHans: "队列结束自动播放电台", zhHant: "佇列結束自動播放電台") }
+    var restoreSessionLabel: String { t("Restore previous queue on launch", vi: "Khôi phục hàng đợi khi mở app", zhHans: "启动时恢复上次队列", zhHant: "啟動時恢復上次佇列") }
+    var preferVideoLabel: String { t("Prefer Video MV mode when available", vi: "Tự bật Video MV khi bài có hình", zhHans: "可用时优先播放 MV 视频", zhHant: "可用時優先播放 MV 影片") }
+    var hideExplicitLabel: String { t("Hide explicit songs from lists", vi: "Ẩn bài hát gắn nhãn Explicit (18+)", zhHans: "隐藏含露骨内容歌曲", zhHant: "隱藏含成人內容歌曲") }
+    var backgroundStyleLabel: String { t("Background theme", vi: "Nền giao diện", zhHans: "背景风格", zhHant: "背景風格") }
+    var miniPlayerLyricsLabel: String { t("Show live lyrics in Mini Player", vi: "Hiện lời đang hát trên thanh phát nhỏ", zhHans: "在迷你播放器显示实时歌词", zhHant: "於迷你播放器顯示即時歌詞") }
+    var ambientGlowLabel: String { t("Ambient artwork color glow", vi: "Hiệu ứng màu nền theo ảnh bìa", zhHans: "专辑封面环境光晕", zhHant: "專輯封面環境光暈") }
+
+    var listenBrainzTokenLabel: String { t("ListenBrainz user token", vi: "Mã token ListenBrainz", zhHans: "ListenBrainz 用户令牌", zhHant: "ListenBrainz 使用者權杖") }
+    var listenBrainzHint: String {
+        t("Submit listens to ListenBrainz when a track plays past half its length. Stored locally in iOS Keychain.", vi: "Tự động ghi nhận lượt nghe lên ListenBrainz khi phát qua 50% bài. Token lưu an toàn trong Keychain.", zhHans: "播放超过一半时自动上报到 ListenBrainz，令牌保存在钥匙串中。", zhHant: "播放超過一半時自動回傳至 ListenBrainz，權杖安全儲存於鑰匙圈。")
+    }
+    var verifyAndSaveLabel: String { t("Verify & Save", vi: "Kiểm tra & Lưu", zhHans: "验证并保存", zhHant: "驗證並儲存") }
+    var connectedAsLabel: String { t("Connected as", vi: "Đã kết nối:", zhHans: "已连接：", zhHant: "已連線：") }
+    var disconnectLabel: String { t("Disconnect", vi: "Ngắt kết nối", zhHans: "断开连接", zhHant: "中斷連線") }
+
+    var offlineFilesLabel: String { t("Offline downloads", vi: "Nhạc đã tải xuống", zhHans: "离线歌曲", zhHant: "離線歌曲") }
+    var streamCacheLabel: String { t("Stream audio cache (EQ/DSP)", vi: "Bộ nhớ đệm audio (EQ/Pitch)", zhHans: "串流音频缓存 (EQ/DSP)", zhHant: "串流音訊快取 (EQ/DSP)") }
+    var clearStreamCacheLabel: String { t("Clear stream cache", vi: "Xóa bộ nhớ đệm audio", zhHans: "清除音频缓存", zhHant: "清除音訊快取") }
+    var clearAllDownloadsLabel: String { t("Delete all offline downloads", vi: "Xóa toàn bộ nhạc ngoại tuyến", zhHans: "删除全部离线下载", zhHant: "刪除全部離線下載") }
+    var keptPlaylistsSection: String { t("Pinned playlists & albums", vi: "Danh sách đang tự động tải mới", zhHans: "保持离线同步列表", zhHant: "保持離線同步清單") }
+
+    func backgroundStyleName(_ style: BackgroundStyle) -> String {
+        switch style {
+        case .obsidian: return "Obsidian"
+        case .midnight: return "Midnight"
+        case .oled: return "OLED Black"
+        }
+    }
+
     func filterLabel(_ filter: SearchFilterOption) -> String {
         switch filter {
         case .songs: return filterSongs

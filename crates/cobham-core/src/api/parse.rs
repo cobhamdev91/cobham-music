@@ -31,6 +31,7 @@ pub struct Item {
     pub video_id: String,
     pub browse_id: String,
     pub set_video_id: String,
+    pub explicit: bool,
 }
 
 impl Item {
@@ -397,6 +398,19 @@ pub fn list_items(root: &Value) -> Vec<Item> {
     out
 }
 
+fn has_explicit_badge(r: &Value) -> bool {
+    for key in ["badges", "subtitleBadges"] {
+        if let Some(arr) = r.get(key).and_then(Value::as_array) {
+            for b in arr {
+                if s(b, "/musicInlineBadgeRenderer/icon/iconType") == "MUSIC_EXPLICIT_BADGE" {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 fn list_item(r: &Value) -> Option<Item> {
     let cols = r.get("flexColumns").and_then(Value::as_array)?;
     let col = |i: usize| {
@@ -432,6 +446,7 @@ fn list_item(r: &Value) -> Option<Item> {
 
     it.video_id = s(r, "/playlistItemData/videoId");
     it.set_video_id = s(r, "/playlistItemData/playlistSetVideoId");
+    it.explicit = has_explicit_badge(r);
     let play = "/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint";
     if it.video_id.is_empty() {
         it.video_id = s(r, &format!("{play}/videoId"));
@@ -858,6 +873,7 @@ fn two_row_item(r: &Value) -> Option<Item> {
         video_id: final_video,
         browse_id: final_browse,
         set_video_id: String::new(),
+        explicit: has_explicit_badge(r),
     })
 }
 
@@ -1430,9 +1446,11 @@ mod tests {
 
         let track_row = json!({ "musicResponsiveListItemRenderer": {
             "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Song" }] } } }],
-            "playlistItemData": { "videoId": "vid1", "playlistSetVideoId": "set99" }
+            "playlistItemData": { "videoId": "vid1", "playlistSetVideoId": "set99" },
+            "badges": [{ "musicInlineBadgeRenderer": { "icon": { "iconType": "MUSIC_EXPLICIT_BADGE" } } }]
         }});
         let parsed = list_items(&track_row);
         assert_eq!(parsed[0].set_video_id, "set99");
+        assert!(parsed[0].explicit);
     }
 }

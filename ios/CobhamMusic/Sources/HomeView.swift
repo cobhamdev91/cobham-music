@@ -125,7 +125,7 @@ struct HomeView: View {
                 }
                 .refreshable { await loadActive(force: true) }
             }
-            .background(AmbientBackdrop(palette: player.ambientPalette, immersive: false))
+            .background(AmbientBackdrop(palette: player.ambientPalette, immersive: false, showGlow: player.ambientGlowEnabled))
             .navigationBarHidden(true)
             .navigationDestination(for: MusicItem.self) { item in
                 BrowsePageView(seed: item)

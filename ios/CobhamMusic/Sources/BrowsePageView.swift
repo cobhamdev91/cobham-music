@@ -34,7 +34,7 @@ struct BrowsePageView: View {
                 collectionBody(l10n: l10n)
             }
         }
-        .background(AmbientBackdrop(palette: player.ambientPalette, immersive: false))
+        .background(AmbientBackdrop(palette: player.ambientPalette, immersive: false, showGlow: player.ambientGlowEnabled))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if isUserPlaylist {
