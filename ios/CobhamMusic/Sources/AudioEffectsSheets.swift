@@ -1,25 +1,156 @@
 import SwiftUI
 
-/// Equalizer (6 bands + presets), Pitch Transpose (-12..+12 semitones), and Speed control sheet.
+/// Studio DSP control sheet: Live Engine status, Acoustic Spaces (Studio, Hall, Cathedral,
+/// Stadium, Karaoke + Reverb & Echo sliders), 10-band Equalizer with live curve preview &
+/// categorized presets, Pitch Transpose (-12..+12 st), and Playback Speed.
 struct EqualizerAndToneSheet: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.dismiss) private var dismiss
 
-    private var presets: [EqPresetInfo] {
+    var body: some View {
+        let l10n = player.l10n
+        NavigationStack {
+            EqualizerAndToneContent()
+                .navigationTitle(l10n.equalizerLabel)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(l10n.doneLabel) { dismiss() }
+                    }
+                }
+        }
+    }
+}
+
+/// Reusable Studio DSP console shared by both Now Playing's modal sheet and Settings.
+struct EqualizerAndToneContent: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+    @State private var selectedEqCategory: String = "all"
+
+    private var allPresets: [EqPresetInfo] {
         player.eqPayload?.presets ?? EqConfig.fallbackPresets
     }
 
+    private var filteredPresets: [EqPresetInfo] {
+        if selectedEqCategory == "all" { return allPresets }
+        return allPresets.filter { $0.category == selectedEqCategory || $0.id == "flat" }
+    }
+
+    private var spaces: [SpacePresetInfo] {
+        player.eqPayload?.spaces ?? AcousticSpaceConfig.fallbackSpaces
+    }
+
     private var bandLabels: [String] {
-        player.eqPayload?.bandLabels ?? EqConfig.fallbackLabels
+        let labels = player.eqPayload?.bandLabels ?? EqConfig.fallbackLabels
+        return labels.count == 10 ? labels : EqConfig.fallbackLabels
+    }
+
+    private var normalizedBands: [Float] {
+        EqConfig.normalizedBands(player.eqConfig.bands)
     }
 
     var body: some View {
         let l10n = player.l10n
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    // Equalizer section
-                    VStack(alignment: .leading, spacing: 14) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                    dspStatusBanner(l10n: l10n)
+
+                    // 1. Acoustic Spaces (Studio, Concert Hall, Cathedral, Stadium, Karaoke, etc.)
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Label(l10n.acousticSpaceTitle, systemImage: "waveform.circle.fill")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                            Spacer()
+                            if player.spaceConfig.isActive {
+                                Button(l10n.resetLabel) {
+                                    player.resetSpace()
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(player.accent)
+                            }
+                        }
+
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                            ForEach(spaces) { sp in
+                                let active = player.spaceConfig.spaceId == sp.id
+                                Button {
+                                    player.selectSpace(sp.id)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: l10n.spacePresetIcon(sp.id))
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(active ? .black : player.accent)
+                                            .frame(width: 22)
+                                        Text(l10n.spacePresetName(sp.id))
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(active ? .black : .white)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.85)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 10)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(active ? Color.white : AppTheme.surface)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(active ? Color.white : Color.white.opacity(0.08), lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        VStack(spacing: 12) {
+                            HStack(spacing: 10) {
+                                Text(l10n.reverbDepthLabel)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                    .frame(width: 112, alignment: .leading)
+                                Slider(
+                                    value: Binding(
+                                        get: { Double(player.spaceConfig.reverbMix) },
+                                        set: { player.setReverbMix(Float($0)) }
+                                    ),
+                                    in: 0...100,
+                                    step: 2
+                                )
+                                .tint(player.accent)
+                                Text("\(Int(player.spaceConfig.reverbMix.rounded()))%")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .frame(width: 38, alignment: .trailing)
+                            }
+
+                            HStack(spacing: 10) {
+                                Text(l10n.echoDelayLabel)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(AppTheme.textSecondary)
+                                    .frame(width: 112, alignment: .leading)
+                                Slider(
+                                    value: Binding(
+                                        get: { Double(player.spaceConfig.echoMix) },
+                                        set: { player.setEchoMix(Float($0)) }
+                                    ),
+                                    in: 0...60,
+                                    step: 2
+                                )
+                                .tint(player.accent)
+                                Text("\(Int(player.spaceConfig.echoMix.rounded()))%")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .frame(width: 38, alignment: .trailing)
+                            }
+                        }
+                        .padding(14)
+                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+
+                    // 2. 10-Band Equalizer
+                    VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Toggle(isOn: Binding(
                                 get: { player.eqConfig.enabled },
@@ -29,7 +160,7 @@ struct EqualizerAndToneSheet: View {
                                     player.eqConfig = cfg
                                 }
                             )) {
-                                Text(l10n.equalizerLabel)
+                                Text(l10n.eqSectionTitle)
                                     .font(.headline)
                             }
                             .tint(player.accent)
@@ -42,10 +173,32 @@ struct EqualizerAndToneSheet: View {
                             .padding(.leading, 8)
                         }
 
+                        // Live 10-band EQ curve visualization
+                        EqResponseCurveView(
+                            bands: normalizedBands,
+                            enabled: player.eqConfig.enabled,
+                            accent: player.accent
+                        )
+                        .frame(height: 82)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                        // Category tabs (All / Genres / Studio & Singing / Headphones)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                categoryPill("all", title: l10n.eqCategoryAll)
+                                categoryPill("genre", title: l10n.eqCategoryGenre)
+                                categoryPill("studio", title: l10n.eqCategoryStudio)
+                                categoryPill("headphone", title: l10n.eqCategoryHeadphone)
+                            }
+                        }
+
+                        // Curated EQ Presets
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                ForEach(presets) { preset in
-                                    let active = player.eqConfig.presetId == preset.id
+                                ForEach(filteredPresets) { preset in
+                                    let active = player.eqConfig.presetId == preset.id && (preset.id == "flat" ? !player.eqConfig.enabled : player.eqConfig.enabled)
                                     Button {
                                         player.selectEqPreset(preset.id)
                                     } label: {
@@ -63,14 +216,32 @@ struct EqualizerAndToneSheet: View {
                             }
                         }
 
-                        VStack(spacing: 12) {
-                            ForEach(0..<min(6, bandLabels.count), id: \.self) { idx in
-                                let val = idx < player.eqConfig.bands.count ? player.eqConfig.bands[idx] : 0
-                                HStack(spacing: 12) {
+                        Toggle(isOn: Binding(
+                            get: { player.eqConfig.preventClipping },
+                            set: { on in
+                                var cfg = player.eqConfig
+                                cfg.preventClipping = on
+                                player.eqConfig = cfg
+                            }
+                        )) {
+                            Text(l10n.preventClippingLabel)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(AppTheme.textSecondary)
+                        }
+                        .tint(player.accent)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                        // 10-band sliders
+                        VStack(spacing: 10) {
+                            ForEach(0..<10, id: \.self) { idx in
+                                let val = normalizedBands[idx]
+                                HStack(spacing: 10) {
                                     Text("\(bandLabels[idx]) Hz")
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(AppTheme.textSecondary)
-                                        .frame(width: 58, alignment: .leading)
+                                        .frame(width: 54, alignment: .leading)
 
                                     Slider(
                                         value: Binding(
@@ -85,7 +256,7 @@ struct EqualizerAndToneSheet: View {
                                     Text(String(format: "%+.1f dB", val))
                                         .font(.caption2.monospacedDigit())
                                         .foregroundStyle(AppTheme.textPrimary)
-                                        .frame(width: 54, alignment: .trailing)
+                                        .frame(width: 52, alignment: .trailing)
                                 }
                             }
                         }
@@ -93,7 +264,7 @@ struct EqualizerAndToneSheet: View {
                         .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
 
-                    // Pitch & Speed section
+                    // 3. Pitch & Speed section
                     VStack(alignment: .leading, spacing: 14) {
                         HStack {
                             Text(l10n.pitchTransposeLabel)
@@ -163,12 +334,107 @@ struct EqualizerAndToneSheet: View {
                 .padding(16)
             }
             .background(AppTheme.obsidian.ignoresSafeArea())
-            .navigationTitle(l10n.equalizerLabel)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(l10n.doneLabel) { dismiss() }
-                }
+        }
+
+    private func categoryPill(_ id: String, title: String) -> some View {
+        let active = selectedEqCategory == id
+        return Button {
+            selectedEqCategory = id
+        } label: {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(active ? player.accent : AppTheme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule().fill(active ? player.accent.opacity(0.18) : Color.white.opacity(0.06))
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func dspStatusBanner(l10n: L10n) -> some View {
+        let (text, icon, tint): (String, String, Color) = {
+            switch player.dspEngineMode {
+            case .streaming:
+                return (l10n.dspStatusStreaming, "bolt.horizontal.circle.fill", .green)
+            case .offline:
+                return (l10n.dspStatusOffline, "checkmark.seal.fill", .green)
+            case .videoBypass:
+                return (l10n.dspStatusVideoBypass, "video.fill", .orange)
+            case .inactive:
+                return (l10n.dspStatusInactive, "waveform", AppTheme.textSecondary)
+            }
+        }()
+        return HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(tint)
+            Text(text)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.9))
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(tint.opacity(0.32), lineWidth: 1)
+        )
+    }
+}
+
+private struct EqResponseCurveView: View {
+    let bands: [Float]
+    let enabled: Bool
+    let accent: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let w = size.width
+            let h = size.height
+            let midY = h * 0.5
+
+            // Center 0 dB guide line
+            var zeroLine = Path()
+            zeroLine.move(to: CGPoint(x: 0, y: midY))
+            zeroLine.addLine(to: CGPoint(x: w, y: midY))
+            ctx.stroke(zeroLine, with: .color(.white.opacity(0.14)), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+
+            guard bands.count >= 2 else { return }
+            let pts: [CGPoint] = bands.enumerated().map { idx, db in
+                let x = w * CGFloat(idx) / CGFloat(bands.count - 1)
+                let clamped = enabled ? min(max(db, -12), 12) : 0
+                let y = midY - CGFloat(clamped / 12.0) * (h * 0.42)
+                return CGPoint(x: x, y: y)
+            }
+
+            var curve = Path()
+            curve.move(to: pts[0])
+            for i in 1..<pts.count {
+                let prev = pts[i - 1]
+                let cur = pts[i]
+                let midX = (prev.x + cur.x) * 0.5
+                curve.addCurve(
+                    to: cur,
+                    control1: CGPoint(x: midX, y: prev.y),
+                    control2: CGPoint(x: midX, y: cur.y)
+                )
+            }
+
+            var fill = curve
+            fill.addLine(to: CGPoint(x: w, y: midY))
+            fill.addLine(to: CGPoint(x: 0, y: midY))
+            fill.closeSubpath()
+
+            let strokeColor = enabled ? accent : Color.white.opacity(0.35)
+            ctx.fill(fill, with: .color(strokeColor.opacity(enabled ? 0.22 : 0.08)))
+            ctx.stroke(curve, with: .color(strokeColor), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
+
+            for pt in pts {
+                let dot = CGRect(x: pt.x - 3, y: pt.y - 3, width: 6, height: 6)
+                ctx.fill(Path(ellipseIn: dot), with: .color(enabled ? .white : .white.opacity(0.4)))
             }
         }
     }

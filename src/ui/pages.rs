@@ -4765,6 +4765,7 @@ fn eq_preset_message(name: &str) -> Option<&'static str> {
     Some(match name {
         "Flat" => tr!("settings-eq-flat"),
         "Bass boost" => tr!("settings-eq-bass-boost"),
+        "Deep bass" => tr!("settings-eq-deep-bass"),
         "Treble boost" => tr!("settings-eq-treble-boost"),
         "Vocal" => tr!("settings-eq-vocal"),
         "Rock" => tr!("settings-eq-rock"),
@@ -4772,7 +4773,14 @@ fn eq_preset_message(name: &str) -> Option<&'static str> {
         "Electronic" => tr!("settings-eq-electronic"),
         "Acoustic" => tr!("settings-eq-acoustic"),
         "Classical" => tr!("settings-eq-classical"),
+        "Jazz" => tr!("settings-eq-jazz"),
+        "Hip-Hop" => tr!("settings-eq-hip-hop"),
+        "R&B" => tr!("settings-eq-rnb"),
         "Late night" => tr!("settings-eq-late-night"),
+        "Studio" => tr!("settings-eq-studio"),
+        "Karaoke" => tr!("settings-eq-karaoke"),
+        "AirPods Pro" => tr!("settings-eq-airpods-pro"),
+        "Harman" => tr!("settings-eq-harman"),
         _ => return None,
     })
 }
@@ -4859,9 +4867,9 @@ fn settings_tempo(app: &mut App, ui: &mut Ui) {
             });
             divider(ui);
             setting_row(ui, tr!("settings-reverb-room-size"), None, |ui| {
-                let btn = dropdown_button(ui, app.reverb_room.label(), 120.0, tr!("settings-reverb-room-size"));
+                let btn = dropdown_button(ui, app.reverb_room.label(), 160.0, tr!("settings-reverb-room-size"));
                 widgets::menu_popup(&btn).show(|ui| {
-                    widgets::menu_body(ui, 120.0);
+                    widgets::menu_body(ui, 160.0);
                     for room in crate::audio::reverb::RoomSize::ALL {
                         if option_row(ui, room.label(), room == app.reverb_room).clicked() {
                             app.reverb_room = room;

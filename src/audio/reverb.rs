@@ -11,32 +11,56 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// How long it rings: about a second, two and three.
+/// Acoustic space presets ranging from a tight studio to a cavernous cathedral.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RoomSize {
+    Studio,
     #[default]
     Room,
+    Lounge,
+    Plate,
     Hall,
     BigHall,
+    Cathedral,
+    Arena,
 }
 
 impl RoomSize {
-    pub const ALL: [Self; 3] = [Self::Room, Self::Hall, Self::BigHall];
+    pub const ALL: [Self; 8] = [
+        Self::Studio,
+        Self::Room,
+        Self::Lounge,
+        Self::Plate,
+        Self::Hall,
+        Self::BigHall,
+        Self::Cathedral,
+        Self::Arena,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Studio => crate::tr!("settings-reverb-studio"),
             Self::Room => crate::tr!("settings-reverb-room"),
+            Self::Lounge => crate::tr!("settings-reverb-lounge"),
+            Self::Plate => crate::tr!("settings-reverb-plate"),
             Self::Hall => crate::tr!("settings-reverb-hall"),
             Self::BigHall => crate::tr!("settings-reverb-big-hall"),
+            Self::Cathedral => crate::tr!("settings-reverb-cathedral"),
+            Self::Arena => crate::tr!("settings-reverb-arena"),
         }
     }
 
     /// As saved.
     pub fn key(self) -> &'static str {
         match self {
+            Self::Studio => "studio",
             Self::Room => "room",
+            Self::Lounge => "lounge",
+            Self::Plate => "plate",
             Self::Hall => "hall",
             Self::BigHall => "big_hall",
+            Self::Cathedral => "cathedral",
+            Self::Arena => "arena",
         }
     }
 
@@ -48,9 +72,14 @@ impl RoomSize {
     /// sooner in a small room).
     fn feedback_damp(self) -> (f32, f32) {
         match self {
+            Self::Studio => (0.72, 0.48),
             Self::Room => (0.80, 0.35),
+            Self::Lounge => (0.84, 0.30),
+            Self::Plate => (0.86, 0.15),
             Self::Hall => (0.88, 0.25),
-            Self::BigHall => (0.93, 0.2),
+            Self::BigHall => (0.93, 0.20),
+            Self::Cathedral => (0.955, 0.16),
+            Self::Arena => (0.91, 0.28),
         }
     }
 }
@@ -253,8 +282,17 @@ mod tests {
             }
             energy
         };
-        let (room, hall, big) = (tail(RoomSize::Room), tail(RoomSize::Hall), tail(RoomSize::BigHall));
-        assert!(room > 0.0 && room < hall && hall < big, "{room} {hall} {big}");
+        let (studio, room, hall, big, cathedral) = (
+            tail(RoomSize::Studio),
+            tail(RoomSize::Room),
+            tail(RoomSize::Hall),
+            tail(RoomSize::BigHall),
+            tail(RoomSize::Cathedral),
+        );
+        assert!(
+            studio > 0.0 && studio < room && room < hall && hall < big && big < cathedral,
+            "{studio} {room} {hall} {big} {cathedral}"
+        );
     }
 
     /// Turned off, it glides out over `RAMP_MS`, then lets its delay lines go and
@@ -295,6 +333,7 @@ mod tests {
         for room in RoomSize::ALL {
             assert_eq!(RoomSize::from_key(room.key()), room);
         }
-        assert_eq!(RoomSize::from_key("cathedral"), RoomSize::Room);
+        assert_eq!(RoomSize::from_key("cathedral"), RoomSize::Cathedral);
+        assert_eq!(RoomSize::from_key("unknown_space"), RoomSize::Room);
     }
 }

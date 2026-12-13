@@ -187,7 +187,20 @@ struct L10n {
     var sleepEndOfTrack: String { t("End of track", vi: "Hết bài hiện tại", zhHans: "播完当前歌曲", zhHant: "播完目前歌曲") }
     var playbackSpeedTitle: String { t("Playback speed", vi: "Tốc độ phát", zhHans: "播放速度", zhHant: "播放速度") }
     var pitchTransposeLabel: String { t("Transpose (pitch)", vi: "Đổi tông (cao độ)", zhHans: "升降调（音高）", zhHant: "升降調（音高）") }
-    var equalizerLabel: String { "Equalizer" }
+    var equalizerLabel: String { t("Sound & Equalizer", vi: "Âm thanh & Equalizer", zhHans: "音效与均衡器", zhHant: "音效與等化器") }
+    var eqSectionTitle: String { t("10-Band Equalizer", vi: "Equalizer 10 băng tần", zhHans: "10 段均衡器", zhHant: "10 段等化器") }
+    var acousticSpaceTitle: String { t("Acoustic Space", vi: "Không gian âm thanh", zhHans: "声场空间", zhHant: "音場空間") }
+    var reverbDepthLabel: String { t("Reverb depth", vi: "Độ vang (Reverb)", zhHans: "混响深度", zhHant: "殘響深度") }
+    var echoDelayLabel: String { t("Stage echo", vi: "Tiếng vọng (Echo)", zhHans: "舞台回声", zhHant: "舞台回音") }
+    var preventClippingLabel: String { t("Prevent clipping (auto preamp)", vi: "Chống rè âm (tự động cân bằng)", zhHans: "防削波失真（自动前级）", zhHant: "防削波失真（自動前級）") }
+    var dspStatusStreaming: String { t("Pro DSP Active · Live Stream", vi: "Pro DSP đang hoạt động · Trực tuyến", zhHans: "Pro DSP 已启用 · 实时串流", zhHant: "Pro DSP 已啟用 · 即時串流") }
+    var dspStatusOffline: String { t("Pro DSP Active · Offline", vi: "Pro DSP đang hoạt động · Ngoại tuyến", zhHans: "Pro DSP 已启用 · 离线文件", zhHant: "Pro DSP 已啟用 · 離線檔案") }
+    var dspStatusVideoBypass: String { t("Switch to Audio mode to hear DSP", vi: "Chuyển sang chế độ Âm thanh để nghe hiệu ứng", zhHans: "切换到音频模式以启用音效", zhHant: "切換至音訊模式以啟用音效") }
+    var dspStatusInactive: String { t("Direct Playback (Effects Off)", vi: "Phát trực tiếp (Hiệu ứng đang tắt)", zhHans: "直通播放（音效已关闭）", zhHant: "直通播放（音效已關閉）") }
+    var eqCategoryAll: String { t("All", vi: "Tất cả", zhHans: "全部", zhHant: "全部") }
+    var eqCategoryGenre: String { t("Genres", vi: "Thể loại", zhHans: "曲风", zhHant: "曲風") }
+    var eqCategoryStudio: String { t("Studio & Singing", vi: "Phòng thu & Hát", zhHans: "录音棚与演唱", zhHant: "錄音室與演唱") }
+    var eqCategoryHeadphone: String { t("Headphones", vi: "Tai nghe", zhHans: "耳机调音", zhHant: "耳機調音") }
     var eqPresetLabel: String { t("EQ Preset", vi: "Chế độ EQ", zhHans: "均衡器预设", zhHant: "等化器預設") }
     var resetLabel: String { t("Reset", vi: "Đặt lại", zhHans: "重置", zhHant: "重設") }
     var normalizeVolumeLabel: String { t("Volume normalization", vi: "Chuẩn hóa âm lượng", zhHans: "音量标准化", zhHant: "音量標準化") }
@@ -308,14 +321,56 @@ struct L10n {
         switch id {
         case "flat": return t("Flat", vi: "Mặc định", zhHans: "原声", zhHant: "原聲")
         case "bass_boost": return t("Bass Boost", vi: "Tăng Bass", zhHans: "重低音", zhHant: "重低音")
+        case "deep_bass": return t("Deep Bass", vi: "Siêu trầm", zhHans: "超重低音", zhHant: "超重低音")
+        case "treble_boost": return t("Treble Boost", vi: "Tăng Treble", zhHans: "高音增强", zhHant: "高音加強")
         case "vocal": return t("Vocal", vi: "Giọng hát", zhHans: "人声", zhHant: "人聲")
         case "electronic": return t("Electronic", vi: "Điện tử (EDM)", zhHans: "电子", zhHant: "電子")
         case "rock": return "Rock"
         case "pop": return "Pop"
         case "acoustic": return "Acoustic"
+        case "classical": return t("Classical", vi: "Cổ điển", zhHans: "古典", zhHant: "古典")
+        case "jazz": return "Jazz"
+        case "hip_hop": return "Hip-Hop"
+        case "rnb": return "R&B"
         case "late_night": return t("Late Night", vi: "Nghe đêm", zhHans: "深夜", zhHant: "深夜")
+        case "studio_reference": return t("Studio", vi: "Phòng thu", zhHans: "录音棚", zhHant: "錄音室")
+        case "karaoke_vocal": return t("Karaoke", vi: "Hát Karaoke", zhHans: "KTV 人声", zhHant: "KTV 人聲")
+        case "airpods_pro": return "AirPods Pro"
+        case "harman_target": return t("Harman", vi: "Chuẩn Harman", zhHans: "哈曼曲线", zhHant: "哈曼曲線")
         case "custom": return t("Custom", vi: "Tùy chỉnh", zhHans: "自定义", zhHant: "自訂")
         default: return id
+        }
+    }
+
+    func spacePresetName(_ id: String) -> String {
+        switch id {
+        case "off": return t("Dry (Off)", vi: "Nguyên bản", zhHans: "原声（关）", zhHant: "原聲（關）")
+        case "studio": return t("Studio", vi: "Phòng thu", zhHans: "录音棚", zhHant: "錄音室")
+        case "room": return t("Cozy Room", vi: "Phòng kín", zhHans: "小房间", zhHant: "小房間")
+        case "lounge": return t("Lounge", vi: "Phòng trà", zhHans: "音乐吧", zhHant: "音樂吧")
+        case "plate": return t("Studio Plate", vi: "Vang đĩa", zhHans: "板式混响", zhHant: "板式殘響")
+        case "hall": return t("Concert Hall", vi: "Hội trường", zhHans: "音乐厅", zhHant: "音樂廳")
+        case "grand_hall": return t("Grand Hall", vi: "Đại sảnh", zhHans: "大礼堂", zhHant: "大禮堂")
+        case "cathedral": return t("Cathedral", vi: "Nhà thờ", zhHans: "大教堂", zhHant: "大教堂")
+        case "arena": return t("Live Stadium", vi: "Sân vận động", zhHans: "演唱会场", zhHant: "演唱會場")
+        case "karaoke": return t("Karaoke Stage", vi: "Sân khấu Karaoke", zhHans: "KTV 舞台", zhHant: "KTV 舞台")
+        default: return id
+        }
+    }
+
+    func spacePresetIcon(_ id: String) -> String {
+        switch id {
+        case "off": return "speaker.wave.2"
+        case "studio": return "mic.fill"
+        case "room": return "house.fill"
+        case "lounge": return "cup.and.saucer.fill"
+        case "plate": return "record.circle.fill"
+        case "hall": return "theatermasks.fill"
+        case "grand_hall": return "building.columns.fill"
+        case "cathedral": return "sparkles"
+        case "arena": return "music.mic"
+        case "karaoke": return "music.quarternote.3"
+        default: return "waveform"
         }
     }
 

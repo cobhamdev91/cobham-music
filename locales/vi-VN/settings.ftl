@@ -148,6 +148,7 @@ settings-equalizer-preset = Cài đặt sẵn bộ chỉnh âm
 # The equalizer's presets.
 settings-eq-flat = Phẳng
 settings-eq-bass-boost = Tăng âm trầm
+settings-eq-deep-bass = Siêu trầm
 settings-eq-treble-boost = Tăng âm bổng
 settings-eq-vocal = Giọng hát
 settings-eq-rock = Rock
@@ -155,7 +156,14 @@ settings-eq-pop = Pop
 settings-eq-electronic = Điện tử
 settings-eq-acoustic = Acoustic
 settings-eq-classical = Cổ điển
+settings-eq-jazz = Jazz
+settings-eq-hip-hop = Hip-Hop
+settings-eq-rnb = R&B
 settings-eq-late-night = Đêm khuya
+settings-eq-studio = Phòng thu
+settings-eq-karaoke = Hát Karaoke
+settings-eq-airpods-pro = AirPods Pro
+settings-eq-harman = Chuẩn Harman
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = Bộ chỉnh âm dải âm trầm tần số âm bổng
 settings-prevent-clipping = Ngăn chặn việc cắt
@@ -174,9 +182,14 @@ settings-transpose-desc = Cao hơn hoặc thấp hơn theo nửa cung với cùn
 settings-reverb = Tiếng vang
 settings-reverb-desc = Bài hát nghe như đang phát trong phòng hoặc hội trường. Chỉ bạn nghe được: bản tải xuống không có hiệu ứng này.
 settings-reverb-room-size = Kích thước phòng
-settings-reverb-room = Phòng
+settings-reverb-studio = Phòng thu
+settings-reverb-room = Phòng kín
+settings-reverb-lounge = Phòng trà
+settings-reverb-plate = Vang đĩa (Plate)
 settings-reverb-hall = Hội trường
-settings-reverb-big-hall = Hội trường lớn
+settings-reverb-big-hall = Đại sảnh
+settings-reverb-cathedral = Nhà thờ
+settings-reverb-arena = Sân vận động
 settings-playback-speed-jam-note = Trở lại bình thường khi bạn đang gặp khó khăn, nên mọi người đều nghe cùng một bài hát.
 
 ## Music videos

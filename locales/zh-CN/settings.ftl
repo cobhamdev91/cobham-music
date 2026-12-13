@@ -148,6 +148,7 @@ settings-equalizer-preset = 均衡器预设
 # The equalizer's presets.
 settings-eq-flat = 平直
 settings-eq-bass-boost = 低音增强
+settings-eq-deep-bass = 超重低音
 settings-eq-treble-boost = 高音增强
 settings-eq-vocal = 人声
 settings-eq-rock = 摇滚
@@ -155,7 +156,14 @@ settings-eq-pop = 流行
 settings-eq-electronic = 电子
 settings-eq-acoustic = 原声
 settings-eq-classical = 古典
+settings-eq-jazz = 爵士
+settings-eq-hip-hop = 嘻哈
+settings-eq-rnb = R&B
 settings-eq-late-night = 深夜
+settings-eq-studio = 录音棚
+settings-eq-karaoke = KTV 人声
+settings-eq-airpods-pro = AirPods Pro
+settings-eq-harman = 哈曼曲线
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = 均衡器频段低音中高音频率
 settings-prevent-clipping = 防止削波
@@ -174,9 +182,14 @@ settings-transpose-desc = 在保持相同速度的情况下按半音升高或降
 settings-reverb = 混响
 settings-reverb-desc = 歌曲听起来像在房间或大厅中演奏。只有您能听到：下载文件不会包含该效果。
 settings-reverb-room-size = 空间大小
+settings-reverb-studio = 录音棚
 settings-reverb-room = 房间
+settings-reverb-lounge = 音乐吧
+settings-reverb-plate = 板式混响
 settings-reverb-hall = 大厅
 settings-reverb-big-hall = 大礼堂
+settings-reverb-cathedral = 大教堂
+settings-reverb-arena = 演唱会场
 settings-playback-speed-jam-note = 当你陷入困境时恢复正常，这样每个人都会听到同一首歌。
 
 ## Music videos

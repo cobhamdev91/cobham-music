@@ -164,6 +164,7 @@ settings-equalizer-preset = Equalizer preset
 # The equalizer's presets.
 settings-eq-flat = Flat
 settings-eq-bass-boost = Bass boost
+settings-eq-deep-bass = Deep bass
 settings-eq-treble-boost = Treble boost
 settings-eq-vocal = Vocal
 settings-eq-rock = Rock
@@ -171,7 +172,14 @@ settings-eq-pop = Pop
 settings-eq-electronic = Electronic
 settings-eq-acoustic = Acoustic
 settings-eq-classical = Classical
+settings-eq-jazz = Jazz
+settings-eq-hip-hop = Hip-Hop
+settings-eq-rnb = R&B
 settings-eq-late-night = Late night
+settings-eq-studio = Studio
+settings-eq-karaoke = Karaoke
+settings-eq-airpods-pro = AirPods Pro
+settings-eq-harman = Harman
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = Equalizer bands bass mids treble frequency
 settings-prevent-clipping = Prevent clipping
@@ -190,9 +198,14 @@ settings-transpose-desc = Higher or lower by semitones, at the same speed. 12 is
 settings-reverb = Reverb
 settings-reverb-desc = Songs sound as if played in a room or a hall. Only you hear it: downloads don't get it.
 settings-reverb-room-size = Room size
+settings-reverb-studio = Studio
 settings-reverb-room = Room
+settings-reverb-lounge = Lounge
+settings-reverb-plate = Studio plate
 settings-reverb-hall = Hall
 settings-reverb-big-hall = Big hall
+settings-reverb-cathedral = Cathedral
+settings-reverb-arena = Stadium arena
 settings-playback-speed-jam-note = Back to normal while you're in a jam, so everyone hears the same song.
 
 ## Music videos

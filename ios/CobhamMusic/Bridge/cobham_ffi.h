@@ -1,6 +1,8 @@
 #ifndef COBHAM_FFI_H
 #define COBHAM_FFI_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -118,8 +120,22 @@ char *cobham_save_collection(const char *cookie, const char *lang, const char *b
 /// Fetches SponsorBlock skip segments for video_id.
 char *cobham_sponsorblock(const char *video_id);
 
-/// Returns shared 6-band Equalizer frequencies and preset definitions.
+/// Returns shared 10-band Equalizer frequencies, preset curves, and acoustic space presets.
 char *cobham_eq_presets(void);
+
+/// Opens a gapless HLS AAC streaming PCM decoder positioned at `start_secs`.
+/// Returns JSON `{"ok": {"handle", "sample_rate", "channels", "duration_secs", "actual_start_secs"}}`.
+char *cobham_audio_stream_open(const char *hls_url, const char *user_agent, double start_secs);
+
+/// Reads interleaved f32 PCM samples into `out_pcm` (capacity `max_samples` floats).
+/// Returns frames written (> 0), 0 at EOF, or -1 on error/cancellation.
+int32_t cobham_audio_stream_read(uint64_t handle, float *out_pcm, uint32_t max_samples);
+
+/// Seeks an open HLS audio stream to `target_secs`. Returns landed seconds (>= 0) or -1 on error.
+double cobham_audio_stream_seek(uint64_t handle, double target_secs);
+
+/// Cancels and closes an open HLS audio stream handle.
+void cobham_audio_stream_close(uint64_t handle);
 
 #ifdef __cplusplus
 }
