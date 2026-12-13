@@ -97,8 +97,13 @@ struct SettingsView: View {
         case .sound:
             return (l10n.catSound, "speaker.wave.2.fill", player.quality.rawValue.uppercased(), "sound quality normalize volume audio")
         case .equalizer:
-            let b = player.eqConfig.enabled ? l10n.eqPresetName(player.eqConfig.presetId) : (player.pitchSemitones != 0 ? String(format: "%+d st", player.pitchSemitones) : nil)
-            return (l10n.catEqualizer, "slider.horizontal.3", b, "equalizer eq bass boost preset pitch transpose")
+            let badge: String? = {
+                if player.spaceConfig.isActive { return l10n.spacePresetName(player.spaceConfig.spaceId) }
+                if player.eqConfig.enabled { return l10n.eqPresetName(player.eqConfig.presetId) }
+                if player.pitchSemitones != 0 { return String(format: "%+d st", player.pitchSemitones) }
+                return nil
+            }()
+            return (l10n.catEqualizer, "slider.horizontal.3", badge, "equalizer eq bass boost preset pitch transpose reverb studio hall cathedral karaoke echo space")
         case .lyrics:
             return (l10n.catLyrics, "quote.bubble.fill", nil, "lyrics translation romanization font center offset")
         case .videos:
@@ -268,110 +273,10 @@ private struct SoundSettingsPage: View {
 private struct EqualizerSettingsPage: View {
     @EnvironmentObject private var player: AudioPlayerManager
 
-    private var presets: [EqPresetInfo] {
-        player.eqPayload?.presets ?? EqConfig.fallbackPresets
-    }
-
-    private var bandLabels: [String] {
-        player.eqPayload?.bandLabels ?? EqConfig.fallbackLabels
-    }
-
     var body: some View {
-        let l10n = player.l10n
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    Toggle(isOn: Binding(
-                        get: { player.eqConfig.enabled },
-                        set: { enabled in
-                            var cfg = player.eqConfig
-                            cfg.enabled = enabled
-                            player.eqConfig = cfg
-                        }
-                    )) {
-                        Text(l10n.equalizerLabel).font(.headline)
-                    }
-                    .tint(player.accent)
-
-                    Button(l10n.resetLabel) { player.resetEq() }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(player.accent)
-                        .padding(.leading, 8)
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(presets) { preset in
-                            let active = player.eqConfig.presetId == preset.id
-                            Button { player.selectEqPreset(preset.id) } label: {
-                                Text(l10n.eqPresetName(preset.id))
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(active ? .black : .white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(Capsule().fill(active ? Color.white : Color.white.opacity(0.12)))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                VStack(spacing: 12) {
-                    ForEach(0..<min(6, bandLabels.count), id: \.self) { idx in
-                        let val = idx < player.eqConfig.bands.count ? player.eqConfig.bands[idx] : 0
-                        HStack(spacing: 12) {
-                            Text("\(bandLabels[idx]) Hz")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(AppTheme.textSecondary)
-                                .frame(width: 58, alignment: .leading)
-                            Slider(
-                                value: Binding(get: { Double(val) }, set: { player.setEqBand(index: idx, db: Float($0)) }),
-                                in: -12...12,
-                                step: 0.5
-                            )
-                            .tint(player.accent)
-                            Text(String(format: "%+.1f dB", val))
-                                .font(.caption2.monospacedDigit())
-                                .frame(width: 54, alignment: .trailing)
-                        }
-                    }
-                }
-                .padding(14)
-                .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-                HStack {
-                    Text(l10n.pitchTransposeLabel).font(.headline)
-                    Spacer()
-                    if player.pitchSemitones != 0 {
-                        Button(l10n.resetLabel) { player.pitchSemitones = 0 }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(player.accent)
-                    }
-                }
-
-                HStack {
-                    Button { player.pitchSemitones = max(-12, player.pitchSemitones - 1) } label: {
-                        Image(systemName: "minus.circle.fill").font(.title2).foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
-                    Spacer()
-                    Text(player.pitchSemitones == 0 ? "0 st" : String(format: "%+d st", player.pitchSemitones))
-                        .font(.title3.bold().monospacedDigit())
-                        .foregroundStyle(player.pitchSemitones == 0 ? AppTheme.textSecondary : player.accent)
-                    Spacer()
-                    Button { player.pitchSemitones = min(12, player.pitchSemitones + 1) } label: {
-                        Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(14)
-                .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            .padding(16)
-        }
-        .background(AppTheme.obsidian.ignoresSafeArea())
-        .navigationTitle(l10n.catEqualizer)
-        .navigationBarTitleDisplayMode(.inline)
+        EqualizerAndToneContent()
+            .navigationTitle(player.l10n.catEqualizer)
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
 

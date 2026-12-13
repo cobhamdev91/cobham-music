@@ -356,6 +356,7 @@ struct NowPlayingSheet: View {
 
     private func topChrome(item: MusicItem, l10n: L10n) -> some View {
         let hasActiveUtility = player.eqConfig.enabled
+            || player.spaceConfig.isActive
             || player.pitchSemitones != 0
             || player.isSleepActive
             || abs(player.playbackSpeed - 1.0) > 0.01

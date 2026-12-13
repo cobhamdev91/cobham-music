@@ -1,6 +1,6 @@
 [package]
 name = "cobham-core"
-version = "0.5.3"
+version = "0.6.0"
 edition = "2024"
 description = "Shared pure-Rust YouTube Music core library for Cobham Music iOS FFI"
 publish = false
@@ -8,8 +8,10 @@ publish = false
 [dependencies]
 directories = "6"
 log = "0.4"
+mpeg2ts-reader = "0.18.2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "gzip", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
 sha2 = "0.10.9"
+symphonia = { version = "0.5.5", default-features = false, features = ["aac"] }

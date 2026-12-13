@@ -216,7 +216,39 @@ struct SponsorSegment: Codable, Identifiable, Equatable {
 
 struct EqPresetInfo: Codable, Identifiable, Equatable {
     let id: String
+    let category: String
     let gains: [Float]
+
+    init(id: String, category: String = "genre", gains: [Float]) {
+        self.id = id
+        self.category = category
+        self.gains = gains
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        category = try c.decodeIfPresent(String.self, forKey: .category) ?? "genre"
+        gains = try c.decode([Float].self, forKey: .gains)
+    }
+}
+
+struct SpacePresetInfo: Codable, Identifiable, Equatable {
+    let id: String
+    let applePreset: String
+    let defaultReverbMix: Float
+    let defaultEchoMix: Float
+    let echoDelaySecs: Float
+    let echoFeedback: Float
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case applePreset = "apple_preset"
+        case defaultReverbMix = "default_reverb_mix"
+        case defaultEchoMix = "default_echo_mix"
+        case echoDelaySecs = "echo_delay_secs"
+        case echoFeedback = "echo_feedback"
+    }
 }
 
 struct EqPresetsPayload: Codable {
@@ -225,33 +257,146 @@ struct EqPresetsPayload: Codable {
     let minDb: Float
     let maxDb: Float
     let presets: [EqPresetInfo]
+    let spaces: [SpacePresetInfo]
 
     enum CodingKeys: String, CodingKey {
-        case presets
+        case presets, spaces
         case bandFreqs = "band_freqs"
         case bandLabels = "band_labels"
         case minDb = "min_db"
         case maxDb = "max_db"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bandFreqs = try c.decode([Float].self, forKey: .bandFreqs)
+        bandLabels = try c.decode([String].self, forKey: .bandLabels)
+        minDb = try c.decode(Float.self, forKey: .minDb)
+        maxDb = try c.decode(Float.self, forKey: .maxDb)
+        presets = try c.decode([EqPresetInfo].self, forKey: .presets)
+        spaces = try c.decodeIfPresent([SpacePresetInfo].self, forKey: .spaces) ?? AcousticSpaceConfig.fallbackSpaces
     }
 }
 
 struct EqConfig: Codable, Equatable {
     var enabled: Bool = false
     var presetId: String = "flat"
-    var bands: [Float] = [0, 0, 0, 0, 0, 0]
+    var bands: [Float] = Array(repeating: 0, count: 10)
+    var preventClipping: Bool = true
 
-    static let fallbackFreqs: [Float] = [60, 230, 910, 3600, 7500, 14000]
-    static let fallbackLabels: [String] = ["60", "230", "910", "3.6k", "7.5k", "14k"]
+    init(
+        enabled: Bool = false,
+        presetId: String = "flat",
+        bands: [Float] = Array(repeating: 0, count: 10),
+        preventClipping: Bool = true
+    ) {
+        self.enabled = enabled
+        self.presetId = presetId
+        self.bands = Self.normalizedBands(bands)
+        self.preventClipping = preventClipping
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        presetId = try c.decodeIfPresent(String.self, forKey: .presetId) ?? "flat"
+        let raw = try c.decodeIfPresent([Float].self, forKey: .bands) ?? []
+        bands = Self.normalizedBands(raw)
+        preventClipping = try c.decodeIfPresent(Bool.self, forKey: .preventClipping) ?? true
+    }
+
+    static func normalizedBands(_ raw: [Float]) -> [Float] {
+        if raw.count == 10 { return raw }
+        if raw.count == 6 {
+            return [
+                raw[0],
+                raw[0],
+                (raw[0] + raw[1]) * 0.5,
+                raw[1],
+                (raw[1] + raw[2]) * 0.5,
+                raw[2],
+                (raw[2] + raw[3]) * 0.5,
+                raw[3],
+                raw[4],
+                raw[5],
+            ]
+        }
+        var out = Array(repeating: Float(0), count: 10)
+        for i in 0..<min(raw.count, 10) {
+            out[i] = raw[i]
+        }
+        return out
+    }
+
+    static let fallbackFreqs: [Float] = [31.25, 62.5, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
+    static let fallbackLabels: [String] = ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
     static let fallbackPresets: [EqPresetInfo] = [
-        EqPresetInfo(id: "flat", gains: [0, 0, 0, 0, 0, 0]),
-        EqPresetInfo(id: "bass_boost", gains: [6.5, 4.0, 0.0, -0.5, 1.0, 1.5]),
-        EqPresetInfo(id: "vocal", gains: [-2.0, -1.0, 2.5, 4.5, 2.5, 0.5]),
-        EqPresetInfo(id: "electronic", gains: [5.5, 3.0, -1.0, 2.0, 4.0, 4.5]),
-        EqPresetInfo(id: "rock", gains: [4.5, 2.0, -1.5, 2.5, 4.0, 3.0]),
-        EqPresetInfo(id: "pop", gains: [-1.0, 2.0, 3.5, 2.5, 0.5, -1.0]),
-        EqPresetInfo(id: "acoustic", gains: [2.5, 1.5, 1.0, 2.0, 3.0, 2.0]),
-        EqPresetInfo(id: "late_night", gains: [3.5, 2.0, 0.5, -1.5, -3.5, -5.0]),
+        EqPresetInfo(id: "flat", category: "genre", gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        EqPresetInfo(id: "bass_boost", category: "genre", gains: [6.5, 5.5, 4.0, 2.0, 0.5, 0.0, 0.0, 0.5, 1.0, 1.5]),
+        EqPresetInfo(id: "deep_bass", category: "genre", gains: [9.0, 7.5, 4.5, 1.5, -1.0, -0.5, 0.5, 1.5, 2.5, 3.0]),
+        EqPresetInfo(id: "treble_boost", category: "genre", gains: [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 2.0, 4.0, 5.5, 6.5]),
+        EqPresetInfo(id: "vocal", category: "genre", gains: [-2.5, -2.0, -1.0, 0.5, 2.5, 4.0, 4.0, 2.5, 0.5, -1.0]),
+        EqPresetInfo(id: "pop", category: "genre", gains: [-1.0, 1.5, 2.5, 3.0, 1.5, 0.0, -0.5, 0.5, 1.5, 1.5]),
+        EqPresetInfo(id: "rock", category: "genre", gains: [4.5, 3.5, 2.0, 0.0, -1.5, -1.0, 1.5, 3.0, 4.0, 4.5]),
+        EqPresetInfo(id: "electronic", category: "genre", gains: [6.0, 4.5, 1.5, 0.0, -2.0, 0.0, 1.5, 3.0, 4.5, 5.5]),
+        EqPresetInfo(id: "acoustic", category: "genre", gains: [3.0, 3.0, 2.0, 1.0, 1.0, 1.5, 2.5, 3.0, 2.5, 2.0]),
+        EqPresetInfo(id: "classical", category: "genre", gains: [3.0, 2.0, 1.0, 0.0, 0.0, 0.0, -1.0, 1.5, 2.5, 3.5]),
+        EqPresetInfo(id: "jazz", category: "genre", gains: [3.0, 2.0, 1.5, 2.0, -1.0, -1.0, 0.5, 1.5, 3.0, 3.5]),
+        EqPresetInfo(id: "hip_hop", category: "genre", gains: [6.5, 5.5, 3.0, 1.0, -1.5, -1.0, 1.0, 1.5, 2.5, 3.5]),
+        EqPresetInfo(id: "rnb", category: "genre", gains: [5.0, 6.0, 3.5, 0.5, -1.5, 0.0, 1.5, 2.0, 3.0, 3.5]),
+        EqPresetInfo(id: "late_night", category: "genre", gains: [5.0, 4.0, 2.0, 0.0, 0.0, 0.0, -0.5, 0.5, 2.5, 3.5]),
+        EqPresetInfo(id: "studio_reference", category: "studio", gains: [1.0, 0.5, 0.0, -0.5, 0.0, 0.5, 1.0, 1.5, 1.0, 0.5]),
+        EqPresetInfo(id: "karaoke_vocal", category: "studio", gains: [-2.0, -1.5, -0.5, 1.5, 3.5, 4.5, 4.0, 3.0, 1.5, 0.0]),
+        EqPresetInfo(id: "airpods_pro", category: "headphone", gains: [2.5, 1.5, -1.0, -1.5, 0.5, 1.0, 2.0, 1.5, 2.5, 3.5]),
+        EqPresetInfo(id: "harman_target", category: "headphone", gains: [4.0, 3.0, 1.0, -1.0, 0.0, 0.5, 2.0, 3.0, 2.0, 1.0]),
     ]
+}
+
+struct AcousticSpaceConfig: Codable, Equatable {
+    var spaceId: String = "off"
+    var reverbMix: Float = 0
+    var echoMix: Float = 0
+    var echoDelaySecs: Float = 0.12
+    var echoFeedback: Float = 18
+
+    var isActive: Bool {
+        (spaceId != "off" && reverbMix > 0.5) || echoMix > 0.5
+    }
+
+    static let fallbackSpaces: [SpacePresetInfo] = [
+        SpacePresetInfo(id: "off", applePreset: "none", defaultReverbMix: 0, defaultEchoMix: 0, echoDelaySecs: 0.12, echoFeedback: 18),
+        SpacePresetInfo(id: "studio", applePreset: "smallRoom", defaultReverbMix: 22, defaultEchoMix: 0, echoDelaySecs: 0.08, echoFeedback: 12),
+        SpacePresetInfo(id: "room", applePreset: "mediumRoom", defaultReverbMix: 30, defaultEchoMix: 0, echoDelaySecs: 0.09, echoFeedback: 14),
+        SpacePresetInfo(id: "lounge", applePreset: "mediumChamber", defaultReverbMix: 38, defaultEchoMix: 0, echoDelaySecs: 0.11, echoFeedback: 16),
+        SpacePresetInfo(id: "plate", applePreset: "plate", defaultReverbMix: 34, defaultEchoMix: 0, echoDelaySecs: 0.10, echoFeedback: 15),
+        SpacePresetInfo(id: "hall", applePreset: "mediumHall", defaultReverbMix: 46, defaultEchoMix: 0, echoDelaySecs: 0.13, echoFeedback: 18),
+        SpacePresetInfo(id: "grand_hall", applePreset: "largeHall2", defaultReverbMix: 58, defaultEchoMix: 8, echoDelaySecs: 0.15, echoFeedback: 20),
+        SpacePresetInfo(id: "cathedral", applePreset: "cathedral", defaultReverbMix: 66, defaultEchoMix: 10, echoDelaySecs: 0.18, echoFeedback: 24),
+        SpacePresetInfo(id: "arena", applePreset: "largeRoom2", defaultReverbMix: 54, defaultEchoMix: 20, echoDelaySecs: 0.11, echoFeedback: 22),
+        SpacePresetInfo(id: "karaoke", applePreset: "mediumHall2", defaultReverbMix: 44, defaultEchoMix: 26, echoDelaySecs: 0.145, echoFeedback: 28),
+    ]
+}
+
+struct OpenAudioStreamInfo: Codable {
+    let handle: UInt64
+    let sampleRate: UInt32
+    let channels: UInt16
+    let durationSecs: Double
+    let actualStartSecs: Double
+
+    enum CodingKeys: String, CodingKey {
+        case handle, channels
+        case sampleRate = "sample_rate"
+        case durationSecs = "duration_secs"
+        case actualStartSecs = "actual_start_secs"
+    }
+}
+
+enum DspEngineMode: Equatable {
+    case inactive
+    case streaming
+    case offline
+    case videoBypass
 }
 
 struct ActiveDownload: Identifiable {

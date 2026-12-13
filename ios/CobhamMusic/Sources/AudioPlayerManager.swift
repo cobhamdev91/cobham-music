@@ -147,6 +147,7 @@ final class AudioPlayerManager: ObservableObject {
     private var skippedSegments: Set<String> = []
 
     @Published var eqPayload: EqPresetsPayload?
+    @Published var dspEngineMode: DspEngineMode = .inactive
     @Published var eqConfig: EqConfig = {
         if let data = UserDefaults.standard.data(forKey: "eq_config"),
            let decoded = try? JSONDecoder().decode(EqConfig.self, from: data) {
@@ -157,6 +158,21 @@ final class AudioPlayerManager: ObservableObject {
         didSet {
             if let data = try? JSONEncoder().encode(eqConfig) {
                 UserDefaults.standard.set(data, forKey: "eq_config")
+            }
+            applyDspOrPromoteEngine()
+        }
+    }
+
+    @Published var spaceConfig: AcousticSpaceConfig = {
+        if let data = UserDefaults.standard.data(forKey: "space_config"),
+           let decoded = try? JSONDecoder().decode(AcousticSpaceConfig.self, from: data) {
+            return decoded
+        }
+        return AcousticSpaceConfig()
+    }() {
+        didSet {
+            if let data = try? JSONEncoder().encode(spaceConfig) {
+                UserDefaults.standard.set(data, forKey: "space_config")
             }
             applyDspOrPromoteEngine()
         }
@@ -331,7 +347,7 @@ final class AudioPlayerManager: ObservableObject {
             let clamped = min(max(playbackSpeed, 0.5), 2.0)
             UserDefaults.standard.set(clamped, forKey: "playback_speed")
             if usingProAudio {
-                proAudio.applyDSP(rate: clamped, pitchSemitones: pitchSemitones, eq: eqConfig, volume: computedGain())
+                proAudio.applyDSP(rate: clamped, pitchSemitones: pitchSemitones, eq: eqConfig, space: spaceConfig, volume: computedGain())
             } else if isPlaying && player.currentItem != nil {
                 player.rate = clamped
             }
@@ -463,34 +479,85 @@ final class AudioPlayerManager: ObservableObject {
         Task { await syncKeptCollections() }
     }
 
-    // MARK: - DSP & EQ Presets
+    // MARK: - DSP, 10-Band EQ & Acoustic Spaces
 
-    private var hasActiveDsp: Bool {
-        eqConfig.enabled || pitchSemitones != 0
+    var hasActiveDsp: Bool {
+        eqConfig.enabled || spaceConfig.isActive || pitchSemitones != 0
     }
 
     private var needsProAudioDSP: Bool {
         !videoMode && pendingVideoMode != true && hasActiveDsp
     }
 
+    private func refreshDspEngineMode() {
+        if videoMode {
+            dspEngineMode = hasActiveDsp ? .videoBypass : .inactive
+        } else if usingProAudio {
+            dspEngineMode = proAudio.isStreaming ? .streaming : .offline
+        } else {
+            dspEngineMode = .inactive
+        }
+    }
+
     func selectEqPreset(_ presetId: String) {
         let presets = eqPayload?.presets ?? EqConfig.fallbackPresets
         if let match = presets.first(where: { $0.id == presetId }) {
-            eqConfig = EqConfig(enabled: presetId != "flat", presetId: presetId, bands: match.gains)
+            eqConfig = EqConfig(
+                enabled: presetId != "flat",
+                presetId: presetId,
+                bands: match.gains,
+                preventClipping: eqConfig.preventClipping
+            )
         }
     }
 
     func setEqBand(index: Int, db: Float) {
-        guard eqConfig.bands.indices.contains(index) else { return }
+        var bands = EqConfig.normalizedBands(eqConfig.bands)
+        guard bands.indices.contains(index) else { return }
+        bands[index] = min(max(db, -12), 12)
         var next = eqConfig
-        next.bands[index] = min(max(db, -12), 12)
+        next.bands = bands
         next.presetId = "custom"
         next.enabled = true
         eqConfig = next
     }
 
     func resetEq() {
-        eqConfig = EqConfig()
+        eqConfig = EqConfig(preventClipping: eqConfig.preventClipping)
+    }
+
+    func selectSpace(_ spaceId: String) {
+        let spaces = eqPayload?.spaces ?? AcousticSpaceConfig.fallbackSpaces
+        if let match = spaces.first(where: { $0.id == spaceId }) {
+            spaceConfig = AcousticSpaceConfig(
+                spaceId: match.id,
+                reverbMix: match.defaultReverbMix,
+                echoMix: match.defaultEchoMix,
+                echoDelaySecs: match.echoDelaySecs,
+                echoFeedback: match.echoFeedback
+            )
+        } else if spaceId == "off" {
+            spaceConfig = AcousticSpaceConfig()
+        }
+    }
+
+    func setReverbMix(_ mix: Float) {
+        var next = spaceConfig
+        next.reverbMix = min(max(mix, 0), 100)
+        if next.reverbMix >= 0.5 && next.spaceId == "off" {
+            next.spaceId = "hall"
+        }
+        spaceConfig = next
+    }
+
+    func setEchoMix(_ mix: Float) {
+        var next = spaceConfig
+        next.echoMix = min(max(mix, 0), 100)
+        spaceConfig = next
+    }
+
+    func resetSpace() {
+        spaceConfig = AcousticSpaceConfig()
     }
 
     private func computedGain() -> Float {
@@ -505,7 +572,7 @@ final class AudioPlayerManager: ObservableObject {
     private func applyLoudnessVolume() {
         let vol = computedGain()
         if usingProAudio {
-            proAudio.applyDSP(rate: playbackSpeed, pitchSemitones: pitchSemitones, eq: eqConfig, volume: vol)
+            proAudio.applyDSP(rate: playbackSpeed, pitchSemitones: pitchSemitones, eq: eqConfig, space: spaceConfig, volume: vol)
         } else {
             player.volume = vol
         }
@@ -514,15 +581,17 @@ final class AudioPlayerManager: ObservableObject {
     private func applyDspOrPromoteEngine() {
         let vol = computedGain()
         if usingProAudio {
-            proAudio.applyDSP(rate: playbackSpeed, pitchSemitones: pitchSemitones, eq: eqConfig, volume: vol)
+            proAudio.applyDSP(rate: playbackSpeed, pitchSemitones: pitchSemitones, eq: eqConfig, space: spaceConfig, volume: vol)
+            refreshDspEngineMode()
             return
         }
+        refreshDspEngineMode()
         guard needsProAudioDSP, player.currentItem != nil, let cur = current else { return }
         let generation = loadGeneration
         if let local = resolvedLocalPlayableURL(for: cur.videoId) {
             promoteToProAudio(fileURL: local, trackId: cur.videoId, generation: generation, startAt: livePlaybackPosition())
         } else if let cached = cachedStream(for: cur.videoId) {
-            cacheStreamForProAudio(stream: cached, videoId: cur.videoId, generation: generation)
+            promoteStreamToProAudio(stream: cached, videoId: cur.videoId, generation: generation)
         }
     }
 
@@ -549,6 +618,7 @@ final class AudioPlayerManager: ObservableObject {
                 rate: playbackSpeed,
                 pitchSemitones: pitchSemitones,
                 eq: eqConfig,
+                space: spaceConfig,
                 volume: computedGain()
             )
             pendingResumeSeek = nil
@@ -558,6 +628,7 @@ final class AudioPlayerManager: ObservableObject {
             player.cancelPendingPrerolls()
             player.replaceCurrentItem(with: nil)
             usingProAudio = true
+            refreshDspEngineMode()
             isLoading = false
             if dur.isFinite && dur > 0 {
                 duration = dur
@@ -575,11 +646,85 @@ final class AudioPlayerManager: ObservableObject {
         } catch {
             proAudio.stop()
             usingProAudio = false
+            refreshDspEngineMode()
+        }
+    }
+
+    /// Promotes a live online stream from `AVPlayer` into the real-time Rust HLS PCM + `AVAudioEngine`
+    /// DSP pipeline at the exact live playback timestamp (~150-250ms, zero full-file download wait).
+    private func promoteStreamToProAudio(stream: ResolvedStream, videoId: String, generation: UInt64) {
+        dspCacheTask?.cancel()
+        if let hls = stream.hlsUrl, !hls.isEmpty {
+            let ua = stream.userAgent
+            dspCacheTask = Task {
+                guard !Task.isCancelled, loadGeneration == generation else { return }
+                let targetStart = self.livePlaybackPosition() + (self.isPlaying ? 0.18 : 0.0)
+                do {
+                    let prepared = try await ProAudioController.prepareStream(
+                        hlsURL: hls,
+                        userAgent: ua,
+                        startAt: targetStart
+                    )
+                    guard !Task.isCancelled,
+                          self.loadGeneration == generation,
+                          self.current?.videoId == videoId,
+                          self.needsProAudioDSP,
+                          !self.usingProAudio else {
+                        CoreBridge.closeAudioStream(handle: prepared.handle)
+                        return
+                    }
+                    let wasPlaying = self.isPlaying
+                    let dur = try self.proAudio.attachPreparedStream(
+                        prepared,
+                        autoPlay: false,
+                        rate: self.playbackSpeed,
+                        pitchSemitones: self.pitchSemitones,
+                        eq: self.eqConfig,
+                        space: self.spaceConfig,
+                        volume: self.computedGain()
+                    )
+                    self.statusObserver?.invalidate()
+                    self.statusObserver = nil
+                    self.player.pause()
+                    self.player.cancelPendingPrerolls()
+                    self.player.replaceCurrentItem(with: nil)
+                    self.pendingResumeSeek = nil
+                    self.usingProAudio = true
+                    self.refreshDspEngineMode()
+                    self.isLoading = false
+                    if dur.isFinite && dur > 0 {
+                        self.duration = dur
+                    }
+                    self.position = prepared.actualStartSecs
+                    if wasPlaying {
+                        try? AVAudioSession.sharedInstance().setActive(true)
+                        self.proAudio.play()
+                        self.isPlaying = true
+                    } else {
+                        self.isPlaying = false
+                    }
+                    self.startDspTimerIfNeeded()
+                    self.updateNowPlayingInfo()
+                } catch {
+                    self.proAudio.stop()
+                    self.usingProAudio = false
+                    self.refreshDspEngineMode()
+                    // Fall back to direct MP4 caching if HLS streaming decode failed.
+                    if !Task.isCancelled, self.loadGeneration == generation,
+                       !stream.url.contains(".m3u8") {
+                        self.cacheStreamForProAudio(stream: stream, videoId: videoId, generation: generation)
+                    }
+                }
+            }
+            return
+        }
+        if !stream.url.contains(".m3u8") {
+            cacheStreamForProAudio(stream: stream, videoId: videoId, generation: generation)
         }
     }
 
     private func cacheStreamForProAudio(stream: ResolvedStream, videoId: String, generation: UInt64) {
-        guard let url = URL(string: stream.url) else { return }
+        guard !stream.url.contains(".m3u8"), let url = URL(string: stream.url) else { return }
         dspCacheTask?.cancel()
         let dest = streamCacheURL(for: videoId)
         dspCacheTask = Task {
@@ -695,6 +840,7 @@ final class AudioPlayerManager: ObservableObject {
         usingProAudio = false
         dspTimer?.invalidate()
         dspTimer = nil
+        refreshDspEngineMode()
     }
 
     private func cancelPendingVideoSwitch() {
@@ -928,10 +1074,11 @@ final class AudioPlayerManager: ObservableObject {
             }
 
             self.position = self.livePlaybackPosition()
+            self.refreshDspEngineMode()
             self.updateNowPlayingInfo()
 
             if !enabled && self.needsProAudioDSP {
-                self.cacheStreamForProAudio(stream: stream, videoId: trackId, generation: generation)
+                self.promoteStreamToProAudio(stream: stream, videoId: trackId, generation: generation)
             }
         }
     }
@@ -1739,9 +1886,11 @@ final class AudioPlayerManager: ObservableObject {
                             rate: playbackSpeed,
                             pitchSemitones: pitchSemitones,
                             eq: eqConfig,
+                            space: spaceConfig,
                             volume: computedGain()
                         )
                         usingProAudio = true
+                        refreshDspEngineMode()
                         duration = dur > 0 ? dur : (downloads.first(where: { $0.item.videoId == item.videoId })?.durationSecs ?? 0)
                         position = start
                         isLoading = false
@@ -1753,10 +1902,12 @@ final class AudioPlayerManager: ObservableObject {
                     } catch {
                         proAudio.stop()
                         usingProAudio = false
+                        refreshDspEngineMode()
                     }
                 }
                 proAudio.stop()
                 usingProAudio = false
+                refreshDspEngineMode()
                 let playerItem = AVPlayerItem(url: localURL)
                 observeItem(playerItem, trackId: item.videoId, generation: generation)
                 player.replaceCurrentItem(with: playerItem)
@@ -1800,9 +1951,11 @@ final class AudioPlayerManager: ObservableObject {
                         rate: playbackSpeed,
                         pitchSemitones: pitchSemitones,
                         eq: eqConfig,
+                        space: spaceConfig,
                         volume: computedGain()
                     ) {
                         usingProAudio = true
+                        refreshDspEngineMode()
                         duration = dur > 0 ? dur : stream.durationSecs
                         position = start
                         isLoading = false
@@ -1814,6 +1967,50 @@ final class AudioPlayerManager: ObservableObject {
                     }
                     proAudio.stop()
                     usingProAudio = false
+                    refreshDspEngineMode()
+                }
+
+                // Direct live-streaming ProAudio path when DSP (EQ, Acoustic Space, Echo, Pitch) is ON:
+                // decodes HLS AAC segments straight into AVAudioEngine with zero full-file download wait.
+                if needsProAudioDSP, let hls = stream.hlsUrl, !hls.isEmpty {
+                    let start = pendingResumeSeek ?? 0
+                    if let prepared = try? await ProAudioController.prepareStream(
+                        hlsURL: hls,
+                        userAgent: stream.userAgent,
+                        startAt: start
+                    ) {
+                        guard !Task.isCancelled, loadGeneration == generation, current?.videoId == item.videoId else {
+                            CoreBridge.closeAudioStream(handle: prepared.handle)
+                            return
+                        }
+                        pendingResumeSeek = nil
+                        player.pause()
+                        player.cancelPendingPrerolls()
+                        player.replaceCurrentItem(with: nil)
+                        if let dur = try? proAudio.attachPreparedStream(
+                            prepared,
+                            autoPlay: true,
+                            rate: playbackSpeed,
+                            pitchSemitones: pitchSemitones,
+                            eq: eqConfig,
+                            space: spaceConfig,
+                            volume: computedGain()
+                        ) {
+                            usingProAudio = true
+                            refreshDspEngineMode()
+                            duration = dur > 0 ? dur : stream.durationSecs
+                            position = prepared.actualStartSecs
+                            isLoading = false
+                            isPlaying = true
+                            startDspTimerIfNeeded()
+                            updateNowPlayingInfo()
+                            prefetchNext()
+                            return
+                        }
+                        proAudio.stop()
+                        usingProAudio = false
+                        refreshDspEngineMode()
+                    }
                 }
 
                 let wantVideo = preferVideoMode && stream.videoHlsUrl != nil && !needsProAudioDSP
@@ -1830,6 +2027,7 @@ final class AudioPlayerManager: ObservableObject {
                 }
                 proAudio.stop()
                 usingProAudio = false
+                refreshDspEngineMode()
                 let playerItem = makePlayerItem(url: url, userAgent: stream.userAgent)
                 observeItem(playerItem, trackId: item.videoId, generation: generation)
                 player.replaceCurrentItem(with: playerItem)
@@ -1839,7 +2037,7 @@ final class AudioPlayerManager: ObservableObject {
                 prefetchNext()
 
                 if needsProAudioDSP {
-                    cacheStreamForProAudio(stream: stream, videoId: item.videoId, generation: generation)
+                    promoteStreamToProAudio(stream: stream, videoId: item.videoId, generation: generation)
                 }
             } catch {
                 guard !Task.isCancelled, loadGeneration == generation else { return }

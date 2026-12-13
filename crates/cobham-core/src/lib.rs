@@ -4,6 +4,7 @@ pub mod api;
 pub mod downloads;
 pub mod eq;
 pub mod error;
+pub mod hls_audio;
 pub mod i18n;
 pub mod innertube_stream;
 pub mod lyrics;

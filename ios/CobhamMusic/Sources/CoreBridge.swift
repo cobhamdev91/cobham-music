@@ -245,4 +245,26 @@ enum CoreBridge {
     static func eqPresets() -> EqPresetsPayload? {
         try? decode(cobham_eq_presets())
     }
+
+    static func openAudioStream(hlsURL: String, userAgent: String, startSecs: Double) async throws -> OpenAudioStreamInfo {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_audio_stream_open(hlsURL, userAgent, startSecs))
+        }.value
+    }
+
+    static func readAudioStream(handle: UInt64, buffer: inout [Float]) -> Int32 {
+        let count = UInt32(buffer.count)
+        return buffer.withUnsafeMutableBufferPointer { ptr in
+            guard let base = ptr.baseAddress else { return -1 }
+            return cobham_audio_stream_read(handle, base, count)
+        }
+    }
+
+    static func seekAudioStream(handle: UInt64, targetSecs: Double) -> Double {
+        cobham_audio_stream_seek(handle, targetSecs)
+    }
+
+    static func closeAudioStream(handle: UInt64) {
+        cobham_audio_stream_close(handle)
+    }
 }

@@ -1840,19 +1840,24 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accen
             let mut reverb = app.reverb as f32;
             tempo_slider(ui, crate::tr!("settings-reverb"), &p::reverb_amount(app.reverb), &mut reverb, (0.0, 100.0, 5.0), 0.0);
             app.reverb = reverb.round() as u8;
-            // The room sizes share the sliders' width.
-            ui.horizontal(|ui| {
-                ui.add_space(pad);
-                let rooms = crate::audio::reverb::RoomSize::ALL;
-                let gap = 6.0;
-                ui.spacing_mut().item_spacing.x = gap;
-                let each = (ui.available_width() - pad - gap * (rooms.len() - 1) as f32) / rooms.len() as f32;
-                for room in rooms {
-                    if widgets::chip_at_least(ui, room.label(), room == app.reverb_room, each).clicked() {
-                        app.reverb_room = room;
-                    }
+            // The acoustic spaces sit in tidy 2-column rows matching the sliders' width.
+            let rooms = crate::audio::reverb::RoomSize::ALL;
+            let gap = 6.0;
+            for (row_idx, pair) in rooms.chunks(2).enumerate() {
+                if row_idx > 0 {
+                    ui.add_space(4.0);
                 }
-            });
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.spacing_mut().item_spacing.x = gap;
+                    let each = (ui.available_width() - pad - gap * (pair.len().saturating_sub(1)) as f32) / pair.len() as f32;
+                    for &room in pair {
+                        if widgets::chip_at_least(ui, room.label(), room == app.reverb_room, each).clicked() {
+                            app.reverb_room = room;
+                        }
+                    }
+                });
+            }
             ui.add_space(4.0);
             // Always there, so the card keeps its size while the sliders move.
             widgets::menu_divider(ui);
