@@ -20,7 +20,7 @@ struct ContentView: View {
                 SearchView()
                     .opacity(selectedTab == .search ? 1 : 0)
                     .allowsHitTesting(selectedTab == .search)
-                LibraryView()
+                LibraryView(isSelected: selectedTab == .library)
                     .opacity(selectedTab == .library ? 1 : 0)
                     .allowsHitTesting(selectedTab == .library)
                 DownloadsView()

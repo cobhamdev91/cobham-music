@@ -294,7 +294,7 @@ struct AddToPlaylistSheet: View {
         busyId = "new"
         defer { busyId = nil }
         do {
-            _ = try await CoreBridge.createPlaylist(
+            let newId = try await CoreBridge.createPlaylist(
                 title: title,
                 seedVideoId: item.videoId,
                 cookie: player.cookie,
@@ -302,6 +302,27 @@ struct AddToPlaylistSheet: View {
             )
             newTitle = ""
             await loadPlaylists()
+            let bareNew = newId.hasPrefix("VL") ? String(newId.dropFirst(2)) : newId
+            if !bareNew.isEmpty && !playlists.contains(where: {
+                let b = $0.browseId.hasPrefix("VL") ? String($0.browseId.dropFirst(2)) : $0.browseId
+                return b == bareNew
+            }) {
+                let browse = newId.hasPrefix("VL") ? newId : "VL" + newId
+                playlists.insert(MusicItem(
+                    kind: "Playlist",
+                    title: title,
+                    artists: "",
+                    artistId: "",
+                    album: "",
+                    duration: "",
+                    subtitle: "",
+                    thumbnail: item.thumbnail,
+                    videoId: "",
+                    browseId: browse
+                ), at: 0)
+                holding.insert(bareNew)
+            }
+            player.notifyLibraryChanged()
         } catch {
             self.error = error.localizedDescription
         }
@@ -320,6 +341,7 @@ struct AddToPlaylistSheet: View {
                     lang: player.language.hlCode
                 )
                 holding.remove(bareId)
+                player.notifyLibraryChanged()
             } else {
                 _ = try await CoreBridge.addToPlaylist(
                     playlistId: browseId,
@@ -328,6 +350,7 @@ struct AddToPlaylistSheet: View {
                     lang: player.language.hlCode
                 )
                 holding.insert(bareId)
+                player.notifyLibraryChanged()
             }
         } catch {
             self.error = error.localizedDescription
