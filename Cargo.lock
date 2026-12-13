@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "cobham-core"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "directories",
  "log",
@@ -900,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "cobham-ios-ffi"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "cobham-core",
  "serde",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "cobham-music"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
