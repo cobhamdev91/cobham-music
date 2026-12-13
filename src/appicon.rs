@@ -565,13 +565,20 @@ mod desktop {
         let Some(data_home) = data_home else { return Ok(0) };
         let dirs = std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
         let system: Vec<PathBuf> = dirs.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join("applications")).collect();
-        let icon = if v.id == super::CLASSIC { None } else { Some(icon_png(v, data_dir)?) };
         let apps = data_home.join("applications");
+        let own = std::fs::read_to_string(apps.join(FILE)).ok();
+        let hub_owned = own.as_deref().is_some_and(is_hub_launcher);
+        let icon = if v.id == super::CLASSIC && !hub_owned {
+            None
+        } else {
+            Some(icon_png(v, data_dir)?)
+        };
         let changed = sync_at(icon.as_deref(), &apps, &system, &std::env::current_exe()?)?;
         if changed {
             // GLib finds the `cobham-music://` handler in the MIME cache of the entry's own
             // folder, and a copy here hides the system's entry along with its cache line.
             let _ = std::process::Command::new("update-desktop-database").arg("-q").arg(&apps).status();
+            let _ = std::process::Command::new("kbuildsycoca6").spawn();
         }
         Ok(changed as usize)
     }
@@ -635,14 +642,29 @@ mod desktop {
         line.split_once('=').is_some_and(|(k, _)| k.trim() == key)
     }
 
-    /// Whether the entry's Exec runs `exe` (found on PATH when it's a bare name).
-    fn launches(desktop: &str, exe: &Path) -> bool {
-        let Some(exec) = main_group(desktop).find(|l| key_is(l, "Exec")).and_then(|l| l.split_once('=')).map(|(_, v)| v.trim()) else {
-            return false;
+    fn exec_parts(desktop: &str) -> Option<(&str, &str)> {
+        let exec = main_group(desktop).find(|l| key_is(l, "Exec")).and_then(|l| l.split_once('=')).map(|(_, v)| v.trim())?;
+        let (program, rest) = match exec.strip_prefix('"') {
+            Some(after_quote) => after_quote.split_once('"')?,
+            None => exec.split_once(char::is_whitespace).unwrap_or((exec, "")),
         };
-        let program = match exec.strip_prefix('"') {
-            Some(rest) => rest.split('"').next().unwrap_or(""),
-            None => exec.split_whitespace().next().unwrap_or(""),
+        Some((program, rest))
+    }
+
+    /// True when the `.desktop` entry launches via Cobham Hub's `cobham-run cobham-music`.
+    fn is_hub_launcher(desktop: &str) -> bool {
+        let Some((program, rest)) = exec_parts(desktop) else { return false };
+        let base = Path::new(program).file_name().and_then(|s| s.to_str());
+        base == Some("cobham-run") && rest.split_whitespace().any(|arg| arg == "cobham-music")
+    }
+
+    /// Whether the entry's Exec runs `exe` (found on PATH when it's a bare name) or via `cobham-run cobham-music`.
+    fn launches(desktop: &str, exe: &Path) -> bool {
+        if is_hub_launcher(desktop) {
+            return true;
+        }
+        let Some((program, _)) = exec_parts(desktop) else {
+            return false;
         };
         let path = Path::new(program);
         let found = if path.is_absolute() || program.contains('/') {
@@ -771,6 +793,25 @@ mod desktop {
             std::fs::write(user.join(FILE), with_icon(&entry(&other), "/x.png", true)).unwrap();
             assert!(!sync_at(None, &user, std::slice::from_ref(&system), &exe).unwrap());
             assert!(user.join(FILE).exists());
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[test]
+        fn cobham_hub_entry_changes_in_place() {
+            let dir = scratch("hub");
+            let (user, exe) = (dir.join("user"), std::env::current_exe().unwrap());
+            std::fs::create_dir_all(&user).unwrap();
+            let hub_desktop = "[Desktop Entry]\nType=Application\nName=Cobham Music\nExec=\"/home/u/.local/share/cobham-hub/bin/cobham-run\" cobham-music -- %U\nIcon=/home/u/.local/share/Cobham/icons/cobham-music.png\nStartupWMClass=cobham-music\n";
+            std::fs::write(user.join(FILE), hub_desktop).unwrap();
+            let vinyl = dir.join("vinyl.png");
+            let classic = dir.join("classic.png");
+            assert!(sync_at(Some(&vinyl), &user, &[], &exe).unwrap());
+            let f = std::fs::read_to_string(user.join(FILE)).unwrap();
+            assert_eq!(icon_line(&f), format!("Icon={}", vinyl.display()));
+            assert!(!is_copy(&f));
+            assert!(sync_at(Some(&classic), &user, &[], &exe).unwrap());
+            let f2 = std::fs::read_to_string(user.join(FILE)).unwrap();
+            assert_eq!(icon_line(&f2), format!("Icon={}", classic.display()));
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }

@@ -92,3 +92,4 @@ ui-custom-order = 自訂排序
 ui-newest-first = 最新在前
 ui-oldest-first = 最舊在前
 ui-recent = 最近
+ui-search-filter = 搜尋…

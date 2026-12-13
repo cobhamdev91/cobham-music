@@ -43,6 +43,15 @@ pub fn ui_base() -> Option<bool> {
     crate::i18n::rtl().then_some(true)
 }
 
+/// Paints an [`crate::appicon::Variant`] at `rect`, picking the ICO entry closest to physical pixels.
+pub fn paint_app_icon(ui: &Ui, v: &crate::appicon::Variant, rect: Rect) {
+    let px = (rect.width() * ui.ctx().pixels_per_point()).ceil() as u32;
+    let png = v.png(px);
+    egui::Image::from_bytes(format!("bytes://app-icon/{}-{}.png", v.id, png.len()), png)
+        .corner_radius(theme::corner((rect.width() * 0.22).min(8.0)))
+        .paint_at(ui, rect);
+}
+
 /// [`galley`], read right to left or not as `base` says (`None`: by its first letter
 /// with a direction; see [`crate::bidi::job_based`]).
 pub fn galley_based(ui: &Ui, text: &str, font: egui::FontId, color: Color32, width: f32, base: Option<bool>) -> std::sync::Arc<egui::Galley> {

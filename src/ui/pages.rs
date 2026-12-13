@@ -3121,15 +3121,20 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
             let theme_default = tr!("settings-theme-default");
             let now = app.lyric_prefs.look.as_deref().map_or(theme_default, |id| crate::preset::get(id).name.as_str());
             let btn = dropdown_button(ui, now, 210.0, tr!("settings-lyrics-look"));
+            let just_opened = btn.clicked();
             widgets::menu_popup(&btn).show(|ui| {
                 widgets::menu_body(ui, 260.0);
-                dropdown_list(ui, 320.0, |ui| {
+                searchable_dropdown_list(ui, btn.id, just_opened, 320.0, |ui, query| {
                     let looks = std::iter::once(None).chain(crate::preset::all().iter().map(Some));
                     for p in looks {
+                        let label = p.map_or(theme_default, |p| p.name.as_str());
+                        if !super::find::has_words(label, query) {
+                            continue;
+                        }
                         let id = p.map(|p| p.id.clone());
                         let checked = id == app.lyric_prefs.look;
-                        let row = option_row(ui, p.map_or(theme_default, |p| p.name.as_str()), checked);
-                        if checked && btn.clicked() {
+                        let row = option_row(ui, label, checked);
+                        if checked && just_opened {
                             row.scroll_to_me(Some(egui::Align::Center));
                         }
                         if row.clicked() {
@@ -3587,11 +3592,21 @@ fn settings_song_info(app: &mut App, ui: &mut Ui) {
         setting_row(ui, tr!("settings-song-info-language"), Some(tr!("settings-song-info-language-desc")), |ui| {
             let current = locale::language(pick.hl).map_or_else(|| pick.hl.to_owned(), locale::language_label);
             let btn = dropdown_button(ui, &current, 210.0, tr!("settings-song-info-language"));
+            let just_opened = btn.clicked();
             widgets::menu_popup(&btn).show(|ui| {
                 widgets::menu_body(ui, 260.0);
-                dropdown_list(ui, 320.0, |ui| {
+                searchable_dropdown_list(ui, btn.id, just_opened, 320.0, |ui, query| {
                     for l in LANGUAGES {
-                        if option_row(ui, &locale::language_label(l), l.0 == pick.hl).clicked() {
+                        let label = locale::language_label(l);
+                        if !super::find::has_words(&format!("{label} {}", l.0), query) {
+                            continue;
+                        }
+                        let selected = l.0 == pick.hl;
+                        let row = option_row(ui, &label, selected);
+                        if selected && just_opened {
+                            row.scroll_to_me(Some(egui::Align::Center));
+                        }
+                        if row.clicked() {
                             pick.hl = l.0;
                             ui.close();
                         }
@@ -3603,11 +3618,21 @@ fn settings_song_info(app: &mut App, ui: &mut Ui) {
         setting_row(ui, tr!("settings-song-info-country"), Some(tr!("settings-song-info-country-desc")), |ui| {
             let current = crate::i18n::country_name(pick.gl);
             let btn = dropdown_button(ui, &current, 210.0, tr!("settings-song-info-country"));
+            let just_opened = btn.clicked();
             widgets::menu_popup(&btn).show(|ui| {
                 widgets::menu_body(ui, 260.0);
-                dropdown_list(ui, 320.0, |ui| {
+                searchable_dropdown_list(ui, btn.id, just_opened, 320.0, |ui, query| {
                     for c in COUNTRIES {
-                        if option_row(ui, &crate::i18n::country_name(c.0), c.0 == pick.gl).clicked() {
+                        let label = crate::i18n::country_name(c.0);
+                        if !super::find::has_words(&format!("{label} {}", c.0), query) {
+                            continue;
+                        }
+                        let selected = c.0 == pick.gl;
+                        let row = option_row(ui, &label, selected);
+                        if selected && just_opened {
+                            row.scroll_to_me(Some(egui::Align::Center));
+                        }
+                        if row.clicked() {
                             pick.gl = c.0;
                             ui.close();
                         }
@@ -4465,9 +4490,7 @@ fn icon_preview(ui: &mut Ui, v: &crate::appicon::Variant) {
 
 /// Paint `v` into `rect`, from the ICO entry that fits its size in physical pixels.
 fn icon_at(ui: &Ui, v: &crate::appicon::Variant, rect: Rect) {
-    let px = (rect.width() * ui.ctx().pixels_per_point()).ceil() as u32;
-    let png = v.png(px);
-    egui::Image::from_bytes(format!("bytes://app-icon/{}-{}.png", v.id, png.len()), png).paint_at(ui, rect);
+    widgets::paint_app_icon(ui, v, rect);
 }
 
 /// The font setting: the theme's own, a bundled face, or one installed on this PC.
@@ -4478,9 +4501,12 @@ fn font_picker(ui: &mut Ui) -> Option<String> {
     let just_opened = btn.clicked();
     let mut picked = None;
     widgets::menu_popup(&btn).show(|ui| {
-        widgets::menu_body(ui, 220.0);
-        dropdown_list(ui, 360.0, |ui| {
+        widgets::menu_body(ui, 240.0);
+        searchable_dropdown_list(ui, btn.id, just_opened, 360.0, |ui, query| {
             let mut row = |ui: &mut Ui, label: &str, value: &str| {
+                if !super::find::has_words(label, query) {
+                    return;
+                }
                 let on = current.eq_ignore_ascii_case(value);
                 let r = option_row(ui, label, on);
                 if on && just_opened {
@@ -4495,20 +4521,24 @@ fn font_picker(ui: &mut Ui) -> Option<String> {
             for name in theme::BUNDLED_FONTS {
                 row(ui, name, name);
             }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.add_space(12.0);
-                widgets::note(ui, tr!("settings-installed-on-this-pc"), theme::semibold(12.0), theme::text_faint());
-            });
-            ui.add_space(4.0);
             let ctx = ui.ctx().clone();
             match theme::installed_fonts(move || ctx.request_repaint()) {
                 Some(fonts) => {
-                    for f in fonts {
-                        row(ui, &f.name, &f.name);
+                    let any_match = fonts.iter().any(|f| super::find::has_words(&f.name, query));
+                    if any_match {
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(12.0);
+                            widgets::note(ui, tr!("settings-installed-on-this-pc"), theme::semibold(12.0), theme::text_faint());
+                        });
+                        ui.add_space(4.0);
+                        for f in fonts {
+                            row(ui, &f.name, &f.name);
+                        }
                     }
                 }
                 None => {
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
                         widgets::note(ui, tr!("settings-looking-for-fonts"), theme::regular(13.0), theme::text_dim());
@@ -4761,11 +4791,16 @@ fn settings_equalizer(app: &mut App, ui: &mut Ui) {
             setting_row(ui, tr!("settings-preset"), None, |ui| {
                 let btn = dropdown_button(ui, eq::preset_name(&app.eq_gains).map_or(tr!("settings-custom"), eq_preset_label), 180.0, tr!("settings-equalizer-preset"));
                 let mut pick = None;
+                let just_opened = btn.clicked();
                 widgets::menu_popup(&btn).show(|ui| {
-                    widgets::menu_body(ui, 200.0);
-                    dropdown_list(ui, 380.0, |ui| {
+                    widgets::menu_body(ui, 220.0);
+                    searchable_dropdown_list(ui, btn.id, just_opened, 380.0, |ui, query| {
                         for (name, gains) in &eq::PRESETS {
-                            if option_row(ui, eq_preset_label(name), app.eq_gains == *gains).clicked() {
+                            let label = eq_preset_label(name);
+                            if !super::find::has_words(label, query) {
+                                continue;
+                            }
+                            if option_row(ui, label, app.eq_gains == *gains).clicked() {
                                 pick = Some(*gains);
                                 ui.close();
                             }
@@ -5005,6 +5040,21 @@ pub(super) fn dropdown_button(ui: &mut Ui, value: &str, width: f32, name: &str) 
     let glyph = if open { theme::icon::CHEVRON_UP } else { theme::icon::CHEVRON_DOWN };
     widgets::icon_at(ui, pos2(rect.right() - 18.0, rect.center().y), glyph, 15.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
     resp
+}
+
+/// A searchable dropdown list: pins an auto-focused filter box above `dropdown_list`,
+/// resetting the query when the menu opens.
+fn searchable_dropdown_list(ui: &mut Ui, id: egui::Id, reset: bool, max_height: f32, add: impl FnOnce(&mut Ui, &str)) {
+    let key = id.with("dropdown-filter");
+    let mut query = if reset {
+        String::new()
+    } else {
+        ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default()
+    };
+    super::dialogs::search_field_hint(ui, &mut query, 32.0, tr!("ui-search-filter"));
+    ui.add_space(6.0);
+    dropdown_list(ui, max_height, |ui| add(ui, &query));
+    ui.data_mut(|d| d.insert_temp(key, query));
 }
 
 /// A dropdown list that scrolls past `max_height`. While it does, rows stop short of a

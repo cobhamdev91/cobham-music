@@ -270,11 +270,17 @@ fn sort_rows(rows: &mut [usize], tracks: &[Track], sort: Sort) {
     }
 }
 
-/// Lowercase without accents, so "Été" sorts among the e's.
+/// Lowercase without accents, so "Été" sorts among the e's and Vietnamese "đ" matches "d".
 fn fold(s: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     use unicode_normalization::char::is_combining_mark;
-    s.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
+    s.nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(|c| match c {
+            'đ' | 'Đ' => vec!['d'].into_iter(),
+            other => other.to_lowercase().collect::<Vec<_>>().into_iter(),
+        })
+        .collect()
 }
 
 /// The rows a Shift-click picks: from `from` to `to` in the order on screen (`shown`, or

@@ -527,9 +527,13 @@ fn cover_picker(ui: &mut Ui, thumbs: &[crate::model::Thumb], change: Option<&New
     pick
 }
 
-/// The playlist picker's search box, focused as it opens so typing narrows the list at once.
+/// A compact rounded search box, focused as its container opens so typing narrows at once.
 /// Whether the query changed.
 pub(super) fn search_field(ui: &mut Ui, query: &mut String, height: f32) -> bool {
+    search_field_hint(ui, query, height, crate::tr!("dialog-search-playlists"))
+}
+
+pub(super) fn search_field_hint(ui: &mut Ui, query: &mut String, height: f32, hint: &str) -> bool {
     use egui::{Sense, pos2, vec2};
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     ui.painter().rect_filled(rect, height / 2.0, theme::glass(0.08));
@@ -538,7 +542,7 @@ pub(super) fn search_field(ui: &mut Ui, query: &mut String, height: f32) -> bool
     let edit = ui.put(
         inner,
         egui::TextEdit::singleline(query)
-            .hint_text(egui::RichText::new(crate::tr!("dialog-search-playlists")).color(theme::text_faint()))
+            .hint_text(egui::RichText::new(hint).color(theme::text_faint()))
             .font(theme::regular(14.0))
             .frame(egui::Frame::NONE)
             .align(egui::Align2::LEFT_CENTER)

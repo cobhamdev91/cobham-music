@@ -62,25 +62,7 @@ const fn language(locale: &'static str, lyrics: &'static str) -> Language {
 /// translation providers and stored in existing preferences.
 pub const LANGUAGES: &[Language] = &[
     language("en-US", "en"),
-    language("es-ES", "es"),
-    language("de-DE", "de"),
-    language("ja-JP", "ja"),
-    language("fr-FR", "fr"),
-    language("pt-BR", "pt"),
-    language("pt-PT", "pt-PT"),
-    language("ru-RU", "ru"),
-    language("it-IT", "it"),
-    language("nl-NL", "nl"),
-    language("pl-PL", "pl"),
-    language("uk-UA", "uk"),
-    language("tr-TR", "tr"),
-    language("ar", "ar"),
-    language("he-IL", "he"),
-    language("hi-IN", "hi"),
-    language("id-ID", "id"),
     language("vi-VN", "vi"),
-    language("th-TH", "th"),
-    language("ko-KR", "ko"),
     language("zh-CN", "zh-CN"),
     language("zh-TW", "zh-TW"),
 ];
@@ -356,15 +338,11 @@ mod tests {
     #[test]
     fn the_language_is_the_picked_one_else_the_systems_else_english() {
         let sys = |s: &[&str]| s.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        assert_eq!(choose(Some("en-US"), &sys(&["fr-FR"])), "en-US");
-        assert_eq!(choose(Some("uk-UA"), &sys(&["pl-PL"])), "uk-UA");
-        assert_eq!(choose(Some("xx-XX"), &sys(&["fr_CA.UTF-8"])), "fr-FR");
-        assert_eq!(choose(None, &sys(&["sv-SE", "nl-BE", "en-US"])), "nl-NL");
-        assert_eq!(choose(None, &sys(&["pt-PT"])), "pt-PT");
-        assert_eq!(choose(None, &sys(&["pt"])), "pt-BR");
+        assert_eq!(choose(Some("en-US"), &sys(&["vi-VN"])), "en-US");
+        assert_eq!(choose(Some("vi-VN"), &sys(&["zh-CN"])), "vi-VN");
+        assert_eq!(choose(Some("xx-XX"), &sys(&["vi_VN.UTF-8"])), "vi-VN");
+        assert_eq!(choose(None, &sys(&["sv-SE", "vi", "en-US"])), "vi-VN");
         assert_eq!(choose(None, &sys(&["sv-SE"])), "en-US");
-        assert_eq!(choose(None, &sys(&["id"])), "id-ID");
-        assert_eq!(choose(None, &sys(&["ar-EG"])), "ar");
         assert_eq!(choose(None, &sys(&["zh-Hant-HK"])), "zh-TW");
         assert_eq!(choose(None, &sys(&["zh_HK.UTF-8"])), "zh-TW");
         assert_eq!(choose(None, &sys(&["zh-Hans-SG"])), "zh-CN");
@@ -377,21 +355,20 @@ mod tests {
         assert_eq!(format("likes-removed", &[("count", arg(3))]), "Removed 3 likes");
 
         for (count, expected) in [
-            (1, "Cofnięto 1 polubienie"),
-            (2, "Cofnięto 2 polubienia"),
-            (5, "Cofnięto 5 polubień"),
+            (1, "Đã bỏ thích 1 mục"),
+            (3, "Đã bỏ thích 3 mục"),
         ] {
             let args = FluentArgs::from_iter([("count", arg(count))]);
-            assert_eq!(lookup("pl-PL", "likes-removed", Some(&args)), expected);
+            assert_eq!(lookup("vi-VN", "likes-removed", Some(&args)), expected);
         }
     }
 
     /// The plural follows the count, not its short form, which Fluent can't read as a number.
     #[test]
     fn a_short_count_still_picks_its_plural() {
-        for (count, shown, expected) in [(1_u64, "1", "1 Wiedergabe"), (5, "5", "5 Wiedergaben"), (1_500, "1,5K", "1,5K Wiedergaben")] {
+        for (count, shown, expected) in [(1_u64, "1", "1 lượt phát"), (5, "5", "5 lượt phát"), (1_500, "1,5K", "1,5K lượt phát")] {
             let args = FluentArgs::from_iter([("count", arg(count)), ("shown", arg(shown))]);
-            assert_eq!(lookup("de-DE", "status-plays", Some(&args)), expected);
+            assert_eq!(lookup("vi-VN", "status-plays", Some(&args)), expected);
         }
         let args = FluentArgs::from_iter([("count", arg(1_u64)), ("shown", arg("1"))]);
         assert_eq!(lookup("en-US", "status-subscribers", Some(&args)), "1 subscriber");

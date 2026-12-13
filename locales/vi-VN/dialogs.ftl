@@ -2,7 +2,7 @@
 
 dialog-clear-cache-title = Xóa bộ nhớ đệm?
 dialog-cache-freed-size = Điều này giải phóng { $size }.
-dialog-cache-frees-space = Điều này giải phóng không gian.
+dialog-cache-frees-space = Thao tác này sẽ giải phóng dung lượng.
 dialog-delete-playlist-title = Xóa danh sách phát?
 dialog-delete-playlist = Xóa danh sách phát
 dialog-delete-upload-title = Xóa nội dung tải lên?
@@ -14,9 +14,9 @@ dialog-private-desc = Riêng tư · chỉ bạn mới có thể nhìn thấy nó
 dialog-playlist-name = Tên danh sách phát
 dialog-description = Mô tả
 dialog-optional-description = Thêm mô tả tùy chọn
-dialog-visibility = Khả năng hiển thị
+dialog-visibility = Quyền riêng tư
 dialog-private = Riêng tư
-dialog-unlisted = Chưa niêm yết
+dialog-unlisted = Không công khai
 dialog-public = Công khai
 dialog-visibility-prompt = Không thay đổi. Chọn một để thay đổi người có thể nhìn thấy nó.
 dialog-turn-off = Tắt

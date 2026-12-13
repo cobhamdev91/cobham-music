@@ -582,7 +582,8 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     // it's wider than the rail, and would widen every row under it past what's seen, their
     // highlights cut off at the rail's edge.
     let row_w = ui.available_width();
-    let head_rect = Rect::from_min_size(ui.cursor().min, vec2(row_w, ui.spacing().interact_size.y));
+    let head_h = ui.spacing().interact_size.y.max(38.0);
+    let head_rect = Rect::from_min_size(ui.cursor().min, vec2(row_w, head_h));
     let mut head = ui.new_child(egui::UiBuilder::new().max_rect(head_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
     {
         let ui = &mut head;
@@ -597,16 +598,36 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
             ui.multiply_opacity(a);
         }
         let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-        ui.painter().circle_filled(r.center(), 16.0, theme::RED);
-        ui.painter().circle_stroke(r.center(), 9.5, egui::Stroke::new(1.6, Color32::WHITE));
-        widgets::play_triangle(ui, r.center() + vec2(0.5, 0.0), 4.6, Color32::WHITE);
+        if a > 0.0 || cfg!(target_os = "macos") {
+            widgets::paint_app_icon(ui, crate::appicon::get(app.app_icon), r);
+        }
         if cfg!(target_os = "macos") {
             ui.multiply_opacity(a);
         }
         ui.add_space(8.0);
         let logo = app.look().app.top_bar.clone();
         let text_r = if logo.logo_text.is_empty() {
-            ui.label(egui::RichText::new("Music").font(theme::bold(22.0)).color(theme::text())).rect
+            if a > 0.0 {
+                let ver = format!("v{}", crate::update::build_version());
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
+                    let r1 = ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let first = ui.label(egui::RichText::new("Cobham ").font(theme::bold(16.5)).color(theme::text())).rect;
+                        let second_col = if theme::light() { theme::text() } else { app.accent_color() };
+                        let second = ui.label(egui::RichText::new("Music").font(theme::bold(16.5)).color(second_col)).rect;
+                        first.union(second)
+                    }).inner;
+                    let galley = ui.painter().layout_no_wrap(ver, theme::semibold(10.0), theme::text_dim());
+                    let badge_sz = galley.size() + vec2(10.0, 3.0);
+                    let (badge_rect, _) = ui.allocate_exact_size(badge_sz, Sense::hover());
+                    ui.painter().rect_filled(badge_rect, theme::corner(5.0), theme::glass(0.10));
+                    ui.painter().galley(badge_rect.center() - galley.size() / 2.0, galley, theme::text_dim());
+                    r1.union(badge_rect)
+                }).inner
+            } else {
+                r
+            }
         } else {
             logo_name(ui, &logo, app.accent_color())
         };
