@@ -111,114 +111,113 @@ fun DownloadsScreen(
                     textAlign = TextAlign.Center,
                 )
             }
-            return
-        }
-
-        val allItems = downloads.map { it.item }
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 24.dp),
-        ) {
-            if (activeDownloads.isNotEmpty()) {
-                item(key = "active_hdr") {
-                    Text(
-                        text = L10n.t("downloading", lang).uppercase(),
-                        color = palette.textMuted,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    )
-                }
-                items(activeDownloads.values.toList(), key = { "act_${it.item.videoId}" }) { dl ->
-                    IosGroupedCard(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Text(
-                                text = dl.item.title,
-                                color = palette.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            val frac = dl.fraction
-                            if (frac != null) {
-                                LinearProgressIndicator(
-                                    progress = { frac },
-                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
-                                    color = palette.accent,
-                                    trackColor = palette.border,
+        } else {
+            val allItems = downloads.map { it.item }
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+                if (activeDownloads.isNotEmpty()) {
+                    item(key = "active_hdr") {
+                        Text(
+                            text = L10n.t("downloading", lang).uppercase(),
+                            color = palette.textMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        )
+                    }
+                    items(activeDownloads.values.toList(), key = { "act_${it.item.videoId}" }) { dl ->
+                        IosGroupedCard(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    text = dl.item.title,
+                                    color = palette.textPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                            } else {
-                                LinearProgressIndicator(
-                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
-                                    color = palette.accent,
-                                    trackColor = palette.border,
-                                )
+                                Spacer(Modifier.height(8.dp))
+                                val frac = dl.fraction
+                                if (frac != null) {
+                                    LinearProgressIndicator(
+                                        progress = { frac },
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                                        color = palette.accent,
+                                        trackColor = palette.border,
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                                        color = palette.accent,
+                                        trackColor = palette.border,
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            if (downloads.isNotEmpty()) {
-                item(key = "dl_actions") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            onClick = { controller.playList(allItems, 0) },
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(L10n.t("play_all", lang), color = Color.White, fontWeight = FontWeight.SemiBold)
-                        }
-                        Box(
+                if (downloads.isNotEmpty()) {
+                    item(key = "dl_actions") {
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.11f))
-                                .clickable { controller.playList(allItems.shuffled(), 0) },
-                            contentAlignment = Alignment.Center,
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.Shuffle, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(L10n.t("shuffle", lang), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Button(
+                                onClick = { controller.playList(allItems, 0) },
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(L10n.t("play_all", lang), color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.11f))
+                                    .clickable { controller.playList(allItems.shuffled(), 0) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.Shuffle, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(L10n.t("shuffle", lang), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
-                }
 
-                itemsIndexed(downloads, key = { _, it -> "dl_${it.videoId}" }) { idx, dl ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            TrackRow(
-                                item = dl.item,
-                                controller = controller,
-                                lang = lang,
-                                isActive = dl.videoId == currentItem?.videoId,
-                                onClick = { controller.playList(allItems, idx) },
-                            )
-                        }
-                        IconButton(onClick = { controller.deleteDownload(dl.videoId) }) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = L10n.t("delete", lang),
-                                tint = palette.textMuted,
-                            )
+                    itemsIndexed(downloads, key = { _, it -> "dl_${it.videoId}" }) { idx, dl ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                TrackRow(
+                                    item = dl.item,
+                                    controller = controller,
+                                    lang = lang,
+                                    isActive = dl.videoId == currentItem?.videoId,
+                                    onClick = { controller.playList(allItems, idx) },
+                                )
+                            }
+                            IconButton(onClick = { controller.deleteDownload(dl.videoId) }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = L10n.t("delete", lang),
+                                    tint = palette.textMuted,
+                                )
+                            }
                         }
                     }
                 }

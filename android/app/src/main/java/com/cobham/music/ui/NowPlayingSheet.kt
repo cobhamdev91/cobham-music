@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.captionBarPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -268,6 +269,7 @@ fun NowPlayingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .captionBarPadding()
                 .navigationBarsPadding(),
         ) {
             // Top Chrome matching iOS NowPlayingSheet.swift
@@ -816,7 +818,7 @@ private fun InlineLyricsCard(
                 color = Color.White.copy(alpha = 0.55f),
                 fontSize = 14.sp,
             )
-            return
+            return@Column
         }
 
         if (translating) {

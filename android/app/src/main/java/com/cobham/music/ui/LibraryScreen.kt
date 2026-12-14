@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,7 +76,7 @@ fun LibraryScreen(
     val scope = rememberCoroutineScope()
 
     // 0 = Downloads (always available, even signed out), 1..5 = Liked, Playlists, Albums, Artists, History
-    var section by remember { mutableIntStateOf(if (cookie.isBlank()) 0 else 1) }
+    var section by rememberSaveable { mutableIntStateOf(if (cookie.isBlank()) 0 else 1) }
     var items by remember { mutableStateOf<List<MusicItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
 
@@ -155,10 +156,7 @@ fun LibraryScreen(
             Box(modifier = Modifier.weight(1f)) {
                 DownloadsScreen(controller = controller, lang = lang, showHeader = false)
             }
-            return
-        }
-
-        if (cookie.isBlank()) {
+        } else if (cookie.isBlank()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -189,74 +187,73 @@ fun LibraryScreen(
                     Text(L10n.t("sign_in_google", lang), color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
-            return
-        }
-
-        val playable = items.filter { it.playable }
-        if (playable.isNotEmpty() && (section == 1 || section == 5)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Button(
-                    onClick = { controller.playList(playable, 0, tabs[section]) },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(L10n.t("play_all", lang), color = Color.White, fontWeight = FontWeight.SemiBold)
-                }
-                Box(
+        } else {
+            val playable = items.filter { it.playable }
+            if (playable.isNotEmpty() && (section == 1 || section == 5)) {
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.11f))
-                        .clickable { controller.playList(playable.shuffled(), 0, tabs[section]) },
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Shuffle, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(L10n.t("shuffle", lang), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Button(
+                        onClick = { controller.playList(playable, 0, tabs[section]) },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(L10n.t("play_all", lang), color = Color.White, fontWeight = FontWeight.SemiBold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.11f))
+                            .clickable { controller.playList(playable.shuffled(), 0, tabs[section]) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Shuffle, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(L10n.t("shuffle", lang), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
+            } else {
+                Spacer(Modifier.height(6.dp))
             }
-        } else {
-            Spacer(Modifier.height(6.dp))
-        }
 
-        if (loading) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 24.dp),
-            ) {
-                itemsIndexed(items, key = { i, it -> "lib_${section}_${i}_${it.stableId}" }) { _, item ->
-                    TrackRow(
-                        item = item,
-                        controller = controller,
-                        lang = lang,
-                        isActive = item.videoId == currentItem?.videoId,
-                        onClick = {
-                            if (item.playable) {
-                                val idx = playable.indexOfFirst { it.videoId == item.videoId }.coerceAtLeast(0)
-                                controller.playList(playable, idx, tabs[section])
-                            } else if (item.browseId.isNotBlank()) {
-                                onOpenBrowse(item.title, item.browseId, item.kind.equals("Artist", true) || section == 4)
-                            } else if (item.artistId.isNotBlank()) {
-                                onOpenBrowse(item.title, item.artistId, true)
-                            }
-                        },
-                        onAddToPlaylist = onAddToPlaylist,
-                    )
+            if (loading) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                ) {
+                    itemsIndexed(items, key = { i, it -> "lib_${section}_${i}_${it.stableId}" }) { _, item ->
+                        TrackRow(
+                            item = item,
+                            controller = controller,
+                            lang = lang,
+                            isActive = item.videoId == currentItem?.videoId,
+                            onClick = {
+                                if (item.playable) {
+                                    val idx = playable.indexOfFirst { it.videoId == item.videoId }.coerceAtLeast(0)
+                                    controller.playList(playable, idx, tabs[section])
+                                } else if (item.browseId.isNotBlank()) {
+                                    onOpenBrowse(item.title, item.browseId, item.kind.equals("Artist", true) || section == 4)
+                                } else if (item.artistId.isNotBlank()) {
+                                    onOpenBrowse(item.title, item.artistId, true)
+                                }
+                            },
+                            onAddToPlaylist = onAddToPlaylist,
+                        )
+                    }
                 }
             }
         }

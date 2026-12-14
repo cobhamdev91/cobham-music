@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.captionBarPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,6 +57,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -150,7 +152,7 @@ private fun CobhamRoot(controller: PlayerController) {
         AppUpdater.checkForUpdate(silent = true)
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showNowPlaying by remember { mutableStateOf(false) }
     var showAudioEffects by remember { mutableStateOf(false) }
     var showSignIn by remember { mutableStateOf(false) }
@@ -193,7 +195,8 @@ private fun CobhamRoot(controller: PlayerController) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .statusBarsPadding(),
+                        .statusBarsPadding()
+                        .captionBarPadding(),
                 ) {
                     val avail = updateState as? UpdateState.Available
                     if (avail != null) {
@@ -405,7 +408,7 @@ private fun IosTabBar(
                             indication = null,
                             onClick = { onSelect(index) },
                         )
-                        .padding(horizontal = 2.dp),
+                        .padding(horizontal = 0.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(contentAlignment = Alignment.TopEnd) {
@@ -438,6 +441,7 @@ private fun IosTabBar(
                         text = L10n.t(tab.labelKey, lang),
                         color = tint,
                         fontSize = 10.sp,
+                        letterSpacing = (-0.2).sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         softWrap = false,

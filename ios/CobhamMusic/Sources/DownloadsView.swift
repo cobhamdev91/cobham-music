@@ -33,9 +33,8 @@ struct DownloadsView: View {
 
     var body: some View {
         let l10n = player.l10n
-        NavigationStack {
-            Group {
-                if player.activeDownloads.isEmpty && player.downloads.isEmpty {
+        Group {
+            if player.activeDownloads.isEmpty && player.downloads.isEmpty {
                     VStack(spacing: 14) {
                         Image(systemName: "arrow.down.circle")
                             .font(.system(size: 46))
@@ -235,19 +234,18 @@ struct DownloadsView: View {
                     .searchable(text: $filterText, prompt: l10n.searchDownloadsPrompt)
                 }
             }
-            .background(AppTheme.obsidian.ignoresSafeArea())
-            .navigationTitle(l10n.downloadsTitle)
-            .navigationBarTitleDisplayMode(.large)
-            .toolbar {
-                if let selectedFolder {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button(role: .destructive) {
-                            player.removeFolderDownloads(folderName: selectedFolder)
-                            self.selectedFolder = nil
-                        } label: {
-                            Image(systemName: "trash")
-                                .foregroundStyle(player.accent)
-                        }
+        .background(AppTheme.obsidian.ignoresSafeArea())
+        .navigationTitle(l10n.downloadsTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let selectedFolder {
+                ToolbarItem(placement: .primaryAction) {
+                    Button(role: .destructive) {
+                        player.removeFolderDownloads(folderName: selectedFolder)
+                        self.selectedFolder = nil
+                    } label: {
+                        Image(systemName: "trash")
+                            .foregroundStyle(player.accent)
                     }
                 }
             }
