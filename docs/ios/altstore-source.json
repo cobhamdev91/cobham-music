@@ -18,6 +18,16 @@
       "category": "entertainment",
       "versions": [
         {
+          "version": "0.6.2",
+          "buildVersion": "50",
+          "date": "2026-12-14T14:36:58Z",
+          "localizedDescription": "Build 50 (d11e068) — unified 5-tab navigation (Explore + Library/Downloads), 5 alternate app icons, Spotify playlist sync, synced lyrics, offline downloads, and SideStore auto-updates.",
+          "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/ios-v0.6.2/CobhamMusic-iOS.ipa",
+          "size": 4977972,
+          "sha256": "532e3eafa69f5e2065ac7ab12e9d8c751bee0854a2950d95df266a6425912e97",
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "0.6.1",
           "buildVersion": "44",
           "date": "2026-12-14T14:04:33Z",
@@ -105,14 +115,6 @@
           "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/v0.2.0/CobhamMusic-iOS.ipa",
           "size": 2768701,
           "sha256": "3aca3c1cb7b46e54ce626a648e1bc84c6777664b7d44a7c336b501ab0c0408c8",
-          "minOSVersion": "16.0"
-        },
-        {
-          "version": "0.1.0",
-          "date": "2026-12-11",
-          "localizedDescription": "Initial iOS release powered by shared Rust core (cobham-ios-ffi), pure-Rust InnerTube stream resolution, synced lyrics, offline downloads, and background audio.",
-          "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/v0.1.0/CobhamMusic-iOS.ipa",
-          "size": 2193297,
           "minOSVersion": "16.0"
         }
       ],
