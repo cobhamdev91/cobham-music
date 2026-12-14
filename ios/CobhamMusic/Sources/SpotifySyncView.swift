@@ -127,6 +127,7 @@ struct AppIconPickerSection: View {
 struct SpotifySyncView: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @AppStorage("spotify_cred") private var spotifyCred: String = ""
+    @AppStorage("spotify_profile_name") private var spotifyProfileName: String = ""
 
     @State private var showWebLogin = false
     @State private var profile: SpotifyProfile?
@@ -174,8 +175,10 @@ struct SpotifySyncView: View {
                     }
                     Button(role: .destructive) {
                         spotifyCred = ""
+                        spotifyProfileName = ""
                         self.profile = nil
                         self.playlists = []
+                        self.statusMessage = nil
                     } label: {
                         Label(
                             isVi ? "Ngắt kết nối Spotify" : "Disconnect Spotify",
@@ -189,9 +192,27 @@ struct SpotifySyncView: View {
                         HStack {
                             Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
                                 .foregroundStyle(spotifyGreen)
-                            Text(isVi ? "Kết nối tài khoản Spotify" : "Connect Spotify Account")
-                                .fontWeight(.semibold)
-                                .foregroundStyle(spotifyGreen)
+                            Text(
+                                spotifyCred.isEmpty
+                                    ? (isVi ? "Kết nối tài khoản Spotify" : "Connect Spotify Account")
+                                    : (isVi ? "Đăng nhập lại Spotify" : "Reconnect Spotify Account")
+                            )
+                            .fontWeight(.semibold)
+                            .foregroundStyle(spotifyGreen)
+                        }
+                    }
+                    if !spotifyCred.isEmpty {
+                        Button(role: .destructive) {
+                            spotifyCred = ""
+                            spotifyProfileName = ""
+                            self.profile = nil
+                            self.playlists = []
+                            self.statusMessage = nil
+                        } label: {
+                            Label(
+                                isVi ? "Xoá phiên Spotify đã lưu" : "Clear Saved Spotify Session",
+                                systemImage: "trash"
+                            )
                         }
                     }
                 }
@@ -308,9 +329,12 @@ struct SpotifySyncView: View {
         do {
             let p = try await CoreBridge.spotifyProfile(cred: spotifyCred)
             profile = p
+            spotifyProfileName = p.name
+            isErrorStatus = false
             playlists = (try? await CoreBridge.spotifyPlaylists(cred: spotifyCred)) ?? []
         } catch {
             profile = nil
+            spotifyProfileName = ""
             playlists = []
             isErrorStatus = true
             statusMessage = error.localizedDescription
@@ -375,7 +399,7 @@ private struct SpotifySignInWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
+        cfg.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: .zero, configuration: cfg)
         web.navigationDelegate = context.coordinator
         if let url = URL(string: "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F") {

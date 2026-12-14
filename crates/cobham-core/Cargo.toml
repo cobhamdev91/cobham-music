@@ -6,7 +6,9 @@ description = "Shared pure-Rust YouTube Music core library for Cobham Music iOS 
 publish = false
 
 [dependencies]
+base64 = "0.22"
 directories = "6"
+hmac = "0.12"
 log = "0.4"
 mpeg2ts-reader = "0.18.2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "gzip", "rustls-tls"] }

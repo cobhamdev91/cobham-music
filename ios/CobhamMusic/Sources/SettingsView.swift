@@ -116,8 +116,8 @@ struct SettingsView: View {
         case .account:
             return (l10n.catAccount, "person.crop.circle.fill", player.isSignedIn ? l10n.signedInAs : nil, "account google login cookie sign out")
         case .spotify:
-            let connected = !(UserDefaults.standard.string(forKey: "spotify_cred") ?? "").isEmpty
-            return ("Spotify Sync", "arrow.triangle.2.circlepath.circle.fill", connected ? "Connected" : nil, "spotify sync import playlist music transfer")
+            let spName = (UserDefaults.standard.string(forKey: "spotify_profile_name") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return ("Spotify Sync", "arrow.triangle.2.circlepath.circle.fill", spName.isEmpty ? nil : spName, "spotify sync import playlist music transfer")
         case .connections:
             return (l10n.catConnections, "link", player.listenBrainzUser.isEmpty ? nil : player.listenBrainzUser, "listenbrainz scrobble connection token")
         case .general:
