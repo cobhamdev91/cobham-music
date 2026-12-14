@@ -10,8 +10,14 @@ struct NowPlayingSheet: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.dismiss) private var dismiss
 
+    private enum MediaDragAxis {
+        case undecided, horizontal, vertical
+    }
+
     @State private var dragPosition: Double?
     @State private var mediaDragX: CGFloat = 0
+    @State private var mediaDragAxis: MediaDragAxis = .undecided
+    @State private var mediaSwipeAnimating = false
     @State private var showActions = false
     @State private var showQueue = false
     @State private var showEQ = false
@@ -214,42 +220,40 @@ struct NowPlayingSheet: View {
         videoHeight: CGFloat,
         cornerRadius: CGFloat
     ) -> some View {
-        let boxWidth = (player.videoMode && player.canPlayVideo) ? videoWidth : artWidth
-        let boxHeight = (player.videoMode && player.canPlayVideo) ? videoHeight : artWidth
+        let isVideo = player.videoMode && player.canPlayVideo
+        let boxWidth = isVideo ? videoWidth : artWidth
+        let boxHeight = isVideo ? videoHeight : artWidth
+        let stride = boxWidth + 24
+        let progress = min(1.0, abs(mediaDragX) / max(stride, 1))
         let peekNext = player.peekNextItem
         let peekPrev = player.peekPreviousItem
 
         return ZStack {
-            if abs(mediaDragX) > 18 {
-                HStack(spacing: 8) {
-                    if mediaDragX > 18 {
-                        Image(systemName: "backward.fill")
-                            .font(.subheadline.weight(.bold))
-                        if let prev = peekPrev {
-                            Text(prev.title)
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                    } else {
-                        Spacer()
-                        if let next = peekNext {
-                            Text(next.title)
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        Image(systemName: "forward.fill")
-                            .font(.subheadline.weight(.bold))
-                    }
-                }
-                .foregroundStyle(.white.opacity(0.85))
-                .padding(.horizontal, 20)
-                .frame(width: boxWidth)
-                .transition(.opacity)
+            // Peeking previous artwork smoothly gliding in from the left
+            if mediaDragX > 1, let prev = peekPrev {
+                CoverArtwork(urlString: prev.thumbnail, size: artWidth, cornerRadius: cornerRadius)
+                    .frame(width: boxWidth, height: boxHeight)
+                    .shadow(color: .black.opacity(0.35), radius: 18, y: 10)
+                    .scaleEffect(0.90 + 0.10 * progress)
+                    .opacity(0.45 + 0.55 * progress)
+                    .offset(x: mediaDragX - stride)
+                    .allowsHitTesting(false)
             }
 
+            // Peeking next artwork smoothly gliding in from the right
+            if mediaDragX < -1, let next = peekNext {
+                CoverArtwork(urlString: next.thumbnail, size: artWidth, cornerRadius: cornerRadius)
+                    .frame(width: boxWidth, height: boxHeight)
+                    .shadow(color: .black.opacity(0.35), radius: 18, y: 10)
+                    .scaleEffect(0.90 + 0.10 * progress)
+                    .opacity(0.45 + 0.55 * progress)
+                    .offset(x: mediaDragX + stride)
+                    .allowsHitTesting(false)
+            }
+
+            // Active media card (Audio artwork or Video stage)
             Group {
-                if player.videoMode, player.canPlayVideo {
+                if isVideo {
                     ZStack {
                         InlineVideoPlayer(player: player.avPlayer)
                         // Catch directional horizontal swipe cleanly over AVPlayerViewController
@@ -264,42 +268,83 @@ struct NowPlayingSheet: View {
                         .shadow(color: .black.opacity(0.5), radius: 22, y: 12)
                 }
             }
+            .scaleEffect(1.0 - 0.07 * progress)
+            .opacity(1.0 - 0.22 * progress)
             .offset(x: mediaDragX)
-            .scaleEffect(max(0.94, 1.0 - abs(mediaDragX) / 1400.0))
-            .opacity(max(0.55, 1.0 - Double(abs(mediaDragX)) / 360.0))
         }
         .frame(maxWidth: .infinity)
         .frame(height: boxHeight)
+        .clipped()
         .contentShape(Rectangle())
         .simultaneousGesture(
-            DragGesture(minimumDistance: 22, coordinateSpace: .local)
+            DragGesture(minimumDistance: 12, coordinateSpace: .local)
                 .onChanged { value in
+                    guard !mediaSwipeAnimating else { return }
                     let dx = value.translation.width
                     let dy = value.translation.height
-                    guard abs(dx) > abs(dy) * 1.25 else { return }
-                    mediaDragX = max(-140, min(140, dx * 0.72))
+                    if mediaDragAxis == .undecided {
+                        if max(abs(dx), abs(dy)) < 10 { return }
+                        mediaDragAxis = abs(dx) > abs(dy) * 1.25 ? .horizontal : .vertical
+                    }
+                    guard mediaDragAxis == .horizontal else { return }
+                    if dx < 0 {
+                        mediaDragX = peekNext != nil
+                            ? max(-stride, dx)
+                            : max(-60, dx * 0.28)
+                    } else {
+                        mediaDragX = peekPrev != nil
+                            ? min(stride, dx)
+                            : min(60, dx * 0.28)
+                    }
                 }
                 .onEnded { value in
-                    let dx = value.translation.width
-                    let dy = value.translation.height
-                    let predicted = value.predictedEndTranslation.width
-                    let isHorizontal = abs(dx) > abs(dy) * 1.15
-                    if isHorizontal && (dx < -60 || predicted < -130) {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(.easeOut(duration: 0.16)) { mediaDragX = -150 }
-                        player.next(automatic: false)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                            mediaDragX = 0
+                    let lockedHorizontal = mediaDragAxis == .horizontal
+                    mediaDragAxis = .undecided
+                    guard !mediaSwipeAnimating, lockedHorizontal else {
+                        if !mediaSwipeAnimating && mediaDragX != 0 {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                                mediaDragX = 0
+                            }
                         }
-                    } else if isHorizontal && (dx > 60 || predicted > 130) {
+                        return
+                    }
+                    let dx = value.translation.width
+                    let predicted = value.predictedEndTranslation.width
+                    let commitDist = boxWidth * 0.25
+                    let commitPredict = boxWidth * 0.55
+
+                    if peekNext != nil && (dx < -commitDist || predicted < -commitPredict) {
+                        mediaSwipeAnimating = true
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(.easeOut(duration: 0.16)) { mediaDragX = 150 }
-                        player.previous(forceTrack: true)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                            mediaDragX = 0
+                        withAnimation(.easeOut(duration: 0.20)) {
+                            mediaDragX = -stride
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                            var tx = Transaction(animation: nil)
+                            tx.disablesAnimations = true
+                            withTransaction(tx) {
+                                player.next(automatic: false)
+                                mediaDragX = 0
+                            }
+                            mediaSwipeAnimating = false
+                        }
+                    } else if peekPrev != nil && (dx > commitDist || predicted > commitPredict) {
+                        mediaSwipeAnimating = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.easeOut(duration: 0.20)) {
+                            mediaDragX = stride
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                            var tx = Transaction(animation: nil)
+                            tx.disablesAnimations = true
+                            withTransaction(tx) {
+                                player.previous(forceTrack: true)
+                                mediaDragX = 0
+                            }
+                            mediaSwipeAnimating = false
                         }
                     } else {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
                             mediaDragX = 0
                         }
                     }

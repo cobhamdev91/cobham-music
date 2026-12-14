@@ -504,6 +504,41 @@ class PlayerController private constructor(private val appContext: Context) {
         _positionSecs.value = seconds.coerceAtLeast(0.0)
     }
 
+    private var queuedShuffleNext: Int? = null
+
+    fun peekNextItem(): MusicItem? {
+        val list = _queue.value
+        if (list.isEmpty()) return null
+        val cur = _currentIndex.value
+        if (_shuffleEnabled.value && list.size > 1) {
+            val cached = queuedShuffleNext
+            if (cached != null && cached in list.indices && cached != cur) {
+                return list[cached]
+            }
+            val candidates = list.indices.filter { it != cur }
+            val picked = candidates.randomOrNull() ?: return null
+            queuedShuffleNext = picked
+            return list[picked]
+        }
+        val nextIdx = cur + 1
+        if (nextIdx in list.indices) return list[nextIdx]
+        if (_repeatMode.value == RepeatOption.ALL && list.size > 1) return list.first()
+        return null
+    }
+
+    fun peekPreviousItem(): MusicItem? {
+        val list = _queue.value
+        if (list.isEmpty()) return null
+        if (_shuffleEnabled.value && shuffleHistory.isNotEmpty()) {
+            val prev = shuffleHistory.last()
+            if (prev in list.indices) return list[prev]
+        }
+        val cur = _currentIndex.value
+        if (cur > 0 && (cur - 1) in list.indices) return list[cur - 1]
+        if (_repeatMode.value == RepeatOption.ALL && list.size > 1) return list.last()
+        return null
+    }
+
     fun next(fromAutoEnd: Boolean = false) {
         val list = _queue.value
         if (list.isEmpty()) return
@@ -517,12 +552,14 @@ class PlayerController private constructor(private val appContext: Context) {
 
         if (_shuffleEnabled.value && list.size > 1) {
             if (cur >= 0) shuffleHistory.add(cur)
-            val candidates = list.indices.filter { it != cur }
-            val picked = candidates.random()
+            val prePicked = queuedShuffleNext?.takeIf { it in list.indices && it != cur }
+            queuedShuffleNext = null
+            val picked = prePicked ?: list.indices.filter { it != cur }.random()
             _currentIndex.value = picked
             loadTrackAt(picked)
             return
         }
+        queuedShuffleNext = null
 
         val nextIdx = cur + 1
         if (nextIdx < list.size) {
@@ -550,13 +587,14 @@ class PlayerController private constructor(private val appContext: Context) {
         }
     }
 
-    fun previous() {
-        if (_positionSecs.value > 3.5) {
+    fun previous(forceTrack: Boolean = false) {
+        if (!forceTrack && _positionSecs.value > 3.5) {
             seekTo(0.0)
             return
         }
         val list = _queue.value
         if (list.isEmpty()) return
+        queuedShuffleNext = null
         if (_shuffleEnabled.value && shuffleHistory.isNotEmpty()) {
             val prev = shuffleHistory.removeAt(shuffleHistory.lastIndex)
             if (prev in list.indices) {

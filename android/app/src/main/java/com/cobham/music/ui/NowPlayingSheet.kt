@@ -4,6 +4,10 @@ import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import androidx.annotation.OptIn
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -75,16 +79,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,6 +124,7 @@ import com.cobham.music.core.SleepTimerState
 import com.cobham.music.core.formatDuration
 import com.cobham.music.player.PlayerController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
@@ -419,31 +431,166 @@ fun NowPlayingScreen(
                         onRelease = { view -> view.player = null },
                     )
                 } else {
+                    val queue by controller.queue.collectAsState()
+                    val queueIdx by controller.currentIndex.collectAsState()
+                    val peekNext = remember(queue, queueIdx, shuffle, repeat, track.videoId) {
+                        controller.peekNextItem()
+                    }
+                    val peekPrev = remember(queue, queueIdx, shuffle, repeat, track.videoId) {
+                        controller.peekPreviousItem()
+                    }
+                    val density = LocalDensity.current
+                    val haptic = LocalHapticFeedback.current
+                    val swipeScope = rememberCoroutineScope()
+                    val artSizeDp = 292.dp
+                    val stridePx = with(density) { (artSizeDp + 28.dp).toPx() }
+                    val dragOffsetX = remember { Animatable(0f) }
+                    var swipeAnimating by remember { mutableStateOf(false) }
+
+                    // Ensure clean center alignment if track changes via Next/Prev buttons or auto-advance
+                    LaunchedEffect(track.videoId) {
+                        if (!swipeAnimating && dragOffsetX.value != 0f) {
+                            dragOffsetX.snapTo(0f)
+                        }
+                    }
+
+                    val offsetVal = dragOffsetX.value
+                    val progress = (abs(offsetVal) / stridePx).coerceIn(0f, 1f)
+
                     Box(
                         modifier = Modifier
-                            .padding(horizontal = 24.dp)
-                            .pointerInput(track.videoId) {
-                                var dragX = 0f
+                            .fillMaxWidth()
+                            .height(artSizeDp + 16.dp)
+                            .clipToBounds()
+                            .pointerInput(track.videoId, peekNext?.videoId, peekPrev?.videoId) {
+                                val velocityTracker = VelocityTracker()
                                 detectHorizontalDragGestures(
-                                    onDragStart = { dragX = 0f },
+                                    onDragStart = {
+                                        if (swipeAnimating) return@detectHorizontalDragGestures
+                                        velocityTracker.resetTracking()
+                                    },
+                                    onDragCancel = {
+                                        if (swipeAnimating) return@detectHorizontalDragGestures
+                                        swipeScope.launch {
+                                            dragOffsetX.animateTo(
+                                                0f,
+                                                spring(
+                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                    stiffness = Spring.StiffnessMediumLow,
+                                                ),
+                                            )
+                                        }
+                                    },
                                     onDragEnd = {
-                                        if (dragX < -68f) controller.next()
-                                        else if (dragX > 68f) controller.previous()
-                                        dragX = 0f
+                                        if (swipeAnimating) return@detectHorizontalDragGestures
+                                        val vx = velocityTracker.calculateVelocity().x
+                                        val cur = dragOffsetX.value
+                                        val commitDist = stridePx * 0.25f
+                                        val commitNext = peekNext != null && (cur < -commitDist || (cur < -24f && vx < -650f))
+                                        val commitPrev = peekPrev != null && (cur > commitDist || (cur > 24f && vx > 650f))
+
+                                        swipeScope.launch {
+                                            if (commitNext) {
+                                                swipeAnimating = true
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                dragOffsetX.animateTo(
+                                                    -stridePx,
+                                                    tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                                )
+                                                controller.next()
+                                                dragOffsetX.snapTo(0f)
+                                                swipeAnimating = false
+                                            } else if (commitPrev) {
+                                                swipeAnimating = true
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                dragOffsetX.animateTo(
+                                                    stridePx,
+                                                    tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                                )
+                                                controller.previous(forceTrack = true)
+                                                dragOffsetX.snapTo(0f)
+                                                swipeAnimating = false
+                                            } else {
+                                                dragOffsetX.animateTo(
+                                                    0f,
+                                                    spring(
+                                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                                        stiffness = Spring.StiffnessMediumLow,
+                                                    ),
+                                                )
+                                            }
+                                        }
                                     },
                                     onHorizontalDrag = { change, amount ->
+                                        if (swipeAnimating) return@detectHorizontalDragGestures
                                         change.consume()
-                                        dragX += amount
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        val rawNext = dragOffsetX.value + amount
+                                        val damped = when {
+                                            rawNext < 0f && peekNext != null -> rawNext.coerceAtLeast(-stridePx)
+                                            rawNext < 0f -> (dragOffsetX.value + amount * 0.28f).coerceAtLeast(-stridePx * 0.22f)
+                                            rawNext > 0f && peekPrev != null -> rawNext.coerceAtMost(stridePx)
+                                            else -> (dragOffsetX.value + amount * 0.28f).coerceAtMost(stridePx * 0.22f)
+                                        }
+                                        swipeScope.launch { dragOffsetX.snapTo(damped) }
                                     },
                                 )
                             },
+                        contentAlignment = Alignment.Center,
                     ) {
+                        // Peeking previous artwork gliding in from the left
+                        if (offsetVal > 1f && peekPrev != null) {
+                            CoverArtwork(
+                                url = peekPrev.thumbnail,
+                                size = artSizeDp,
+                                cornerRadius = 18.dp,
+                                imagePx = 800,
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        translationX = offsetVal - stridePx
+                                        val s = 0.90f + 0.10f * progress
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = 0.45f + 0.55f * progress
+                                    }
+                                    .shadow(18.dp, RoundedCornerShape(18.dp)),
+                            )
+                        }
+
+                        // Peeking next artwork gliding in from the right
+                        if (offsetVal < -1f && peekNext != null) {
+                            CoverArtwork(
+                                url = peekNext.thumbnail,
+                                size = artSizeDp,
+                                cornerRadius = 18.dp,
+                                imagePx = 800,
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        translationX = offsetVal + stridePx
+                                        val s = 0.90f + 0.10f * progress
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = 0.45f + 0.55f * progress
+                                    }
+                                    .shadow(18.dp, RoundedCornerShape(18.dp)),
+                            )
+                        }
+
+                        // Active artwork tracking 1:1 on GPU render thread
                         CoverArtwork(
                             url = track.thumbnail,
-                            size = 292.dp,
+                            size = artSizeDp,
                             cornerRadius = 18.dp,
                             imagePx = 800,
-                            modifier = Modifier.shadow(24.dp, RoundedCornerShape(18.dp)),
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    translationX = offsetVal
+                                    val s = 1f - 0.07f * progress
+                                    scaleX = s
+                                    scaleY = s
+                                    alpha = 1f - 0.22f * progress
+                                }
+                                .shadow(24.dp, RoundedCornerShape(18.dp)),
                         )
                     }
                 }

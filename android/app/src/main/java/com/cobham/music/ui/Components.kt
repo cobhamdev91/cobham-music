@@ -5,6 +5,11 @@ import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -58,11 +63,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -321,7 +332,20 @@ fun MiniPlayerBar(
         }
     }
 
-    var dragAccum by remember { mutableFloatStateOf(0f) }
+    val queue by controller.queue.collectAsState()
+    val queueIdx by controller.currentIndex.collectAsState()
+    val shuffle by controller.shuffleEnabled.collectAsState()
+    val repeat by controller.repeatMode.collectAsState()
+    val peekNext = remember(queue, queueIdx, shuffle, repeat, track.videoId) { controller.peekNextItem() }
+    val peekPrev = remember(queue, queueIdx, shuffle, repeat, track.videoId) { controller.peekPreviousItem() }
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val swipeScope = rememberCoroutineScope()
+    val maxPullPx = with(density) { 110.dp.toPx() }
+    val exitPx = with(density) { 140.dp.toPx() }
+    val enterPx = with(density) { 86.dp.toPx() }
+    val dragX = remember { Animatable(0f) }
+    var swipeAnimating by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -329,19 +353,7 @@ fun MiniPlayerBar(
             .padding(horizontal = 10.dp, vertical = 5.dp)
             .clip(RoundedCornerShape(13.dp))
             .background(palette.surface)
-            .border(0.5.dp, palette.border, RoundedCornerShape(13.dp))
-            .pointerInput(track.videoId) {
-                detectHorizontalDragGestures(
-                    onDragStart = { dragAccum = 0f },
-                    onDragEnd = {
-                        if (dragAccum < -72f) controller.next()
-                        else if (dragAccum > 72f) controller.previous()
-                        dragAccum = 0f
-                    },
-                    onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
-                )
-            }
-            .clickable(onClick = onOpenNowPlaying),
+            .border(0.5.dp, palette.border, RoundedCornerShape(13.dp)),
     ) {
         // Razor-thin top progress line matching iOS MiniPlayerBar.swift
         Box(
@@ -364,24 +376,105 @@ fun MiniPlayerBar(
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CoverArtwork(url = track.thumbnail, size = 38.dp, cornerRadius = 7.dp, imagePx = 180)
-            Spacer(Modifier.width(11.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.title,
-                    color = palette.textPrimary,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = liveSubtitle,
-                    color = if (errMsg == null) palette.textSecondary else palette.accent,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            // Swipeable track strip (Play/Next buttons remain cleanly anchored)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clipToBounds()
+                    .clickable(onClick = onOpenNowPlaying)
+                    .pointerInput(track.videoId, peekNext?.videoId, peekPrev?.videoId) {
+                        val velocityTracker = VelocityTracker()
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                if (!swipeAnimating) velocityTracker.resetTracking()
+                            },
+                            onDragCancel = {
+                                if (!swipeAnimating) {
+                                    swipeScope.launch {
+                                        dragX.animateTo(
+                                            0f,
+                                            spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow),
+                                        )
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                if (swipeAnimating) return@detectHorizontalDragGestures
+                                val vx = velocityTracker.calculateVelocity().x
+                                val cur = dragX.value
+                                val threshold = maxPullPx * 0.42f
+                                val goNext = peekNext != null && (cur < -threshold || (cur < -18f && vx < -550f))
+                                val goPrev = peekPrev != null && (cur > threshold || (cur > 18f && vx > 550f))
+
+                                swipeScope.launch {
+                                    if (goNext) {
+                                        swipeAnimating = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        dragX.animateTo(-exitPx, tween(140, easing = FastOutSlowInEasing))
+                                        controller.next()
+                                        dragX.snapTo(enterPx)
+                                        dragX.animateTo(0f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow))
+                                        swipeAnimating = false
+                                    } else if (goPrev) {
+                                        swipeAnimating = true
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        dragX.animateTo(exitPx, tween(140, easing = FastOutSlowInEasing))
+                                        controller.previous(forceTrack = true)
+                                        dragX.snapTo(-enterPx)
+                                        dragX.animateTo(0f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow))
+                                        swipeAnimating = false
+                                    } else {
+                                        dragX.animateTo(0f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessMediumLow))
+                                    }
+                                }
+                            },
+                            onHorizontalDrag = { change, amount ->
+                                if (swipeAnimating) return@detectHorizontalDragGestures
+                                change.consume()
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                val hasTarget = (dragX.value + amount < 0f && peekNext != null) ||
+                                    (dragX.value + amount > 0f && peekPrev != null)
+                                val nextVal = if (hasTarget) {
+                                    (dragX.value + amount * 0.8f).coerceIn(-maxPullPx, maxPullPx)
+                                } else {
+                                    (dragX.value + amount * 0.25f).coerceIn(-maxPullPx * 0.35f, maxPullPx * 0.35f)
+                                }
+                                swipeScope.launch { dragX.snapTo(nextVal) }
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                val curX = dragX.value
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            translationX = curX
+                            alpha = (1f - kotlin.math.abs(curX) / (exitPx * 1.1f)).coerceIn(0.15f, 1f)
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CoverArtwork(url = track.thumbnail, size = 38.dp, cornerRadius = 7.dp, imagePx = 180)
+                    Spacer(Modifier.width(11.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = track.title,
+                            color = palette.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = liveSubtitle,
+                            color = if (errMsg == null) palette.textSecondary else palette.accent,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             if (isLoading) {
                 CircularProgressIndicator(
