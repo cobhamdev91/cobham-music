@@ -65,10 +65,13 @@ object AppUpdater {
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val conn = (URL(MANIFEST_URL).openConnection() as HttpURLConnection).apply {
+                    val manifestUrl = "$MANIFEST_URL?t=${System.currentTimeMillis()}"
+                    val conn = (URL(manifestUrl).openConnection() as HttpURLConnection).apply {
                         instanceFollowRedirects = true
+                        useCaches = false
                         connectTimeout = 12_000
                         readTimeout = 15_000
+                        setRequestProperty("Cache-Control", "no-cache")
                         setRequestProperty("User-Agent", "CobhamMusic-Android/${BuildConfig.VERSION_NAME}")
                     }
                     try {
@@ -120,10 +123,17 @@ object AppUpdater {
                     val tmpFile = File(updatesDir, "CobhamMusic-Update.apk.tmp")
                     val outFile = File(updatesDir, "CobhamMusic-Update.apk")
 
-                    val conn = (URL(info.apkUrl).openConnection() as HttpURLConnection).apply {
+                    val downloadUrl = if (info.apkUrl.contains("?")) {
+                        "${info.apkUrl}&t=${System.currentTimeMillis()}"
+                    } else {
+                        "${info.apkUrl}?t=${System.currentTimeMillis()}"
+                    }
+                    val conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
                         instanceFollowRedirects = true
+                        useCaches = false
                         connectTimeout = 15_000
                         readTimeout = 60_000
+                        setRequestProperty("Cache-Control", "no-cache")
                         setRequestProperty("User-Agent", "CobhamMusic-Android/${BuildConfig.VERSION_NAME}")
                     }
                     try {

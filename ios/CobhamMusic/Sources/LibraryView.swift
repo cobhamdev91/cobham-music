@@ -341,8 +341,6 @@ struct LibraryView: View {
                         MobileBrowseRow(item: it)
                     }
                     .buttonStyle(.plain)
-
-                    downloadsEntryCard(l10n: l10n)
                 }
             }
             .padding(.horizontal, 12)
