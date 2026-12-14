@@ -10,8 +10,10 @@ on:
       - "crates/cobham-ios-ffi/**"
       - "Cargo.toml"
       - "cobham-app.json"
+      - ".github/workflows/build-ios.yml"
     tags:
       - "v*"
+      - "ios-v*"
   pull_request:
     branches:
       - main
@@ -27,7 +29,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: ios-build-${{ github.ref }}
+  group: ios-build-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
   cancel-in-progress: true
 
 jobs:
@@ -47,7 +49,7 @@ jobs:
         with:
           key: ios-arm64
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/ios-v') }}
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -59,16 +61,26 @@ jobs:
           import json, os, re
           from pathlib import Path
 
-          m = json.loads(Path("cobham-app.json").read_text(encoding="utf-8"))
-          app_ver = m["version"]
-          build_num = os.environ["GITHUB_RUN_NUMBER"]
-          ref_name = os.environ.get("GITHUB_REF_NAME", "")
-          is_tag = os.environ.get("GITHUB_REF_TYPE") == "tag" and ref_name.startswith("v")
-          release_tag = ref_name if is_tag else "ios-latest"
-
-          # Stamp exact version + monotonic build number into ios/project.yml before XcodeGen
           proj = Path("ios/project.yml")
           txt = proj.read_text(encoding="utf-8")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          is_ios_tag = os.environ.get("GITHUB_REF_TYPE") == "tag" and ref_name.startswith("ios-v")
+          is_v_tag = os.environ.get("GITHUB_REF_TYPE") == "tag" and ref_name.startswith("v")
+          if is_ios_tag:
+              app_ver = ref_name[len("ios-v"):]
+              release_tag = ref_name
+          elif is_v_tag:
+              app_ver = ref_name[1:]
+              release_tag = ref_name
+          else:
+              ver_match = re.search(r'MARKETING_VERSION:\s*"([^"]+)"', txt)
+              m = json.loads(Path("cobham-app.json").read_text(encoding="utf-8"))
+              app_ver = ver_match.group(1) if ver_match else m["version"]
+              release_tag = "ios-latest"
+
+          build_num = os.environ["GITHUB_RUN_NUMBER"]
+
+          # Stamp exact version + monotonic build number into ios/project.yml before XcodeGen
           txt = re.sub(r'MARKETING_VERSION:\s*"[^"]+"', f'MARKETING_VERSION: "{app_ver}"', txt)
           txt = re.sub(r'CFBundleShortVersionString:\s*"[^"]+"', f'CFBundleShortVersionString: "{app_ver}"', txt)
           txt = re.sub(r'CURRENT_PROJECT_VERSION:\s*"[^"]+"', f'CURRENT_PROJECT_VERSION: "{build_num}"', txt)
@@ -151,6 +163,10 @@ jobs:
               --notes "${NOTES}" \
               CobhamMusic-iOS.ipa CobhamMusic-iOS.ipa.sha256
           fi
+          if [ "${RELEASE_TAG}" != "ios-latest" ] && gh release view "ios-latest" >/dev/null 2>&1; then
+            gh release upload "ios-latest" --clobber CobhamMusic-iOS.ipa CobhamMusic-iOS.ipa.sha256
+            gh release edit "ios-latest" --title "${TITLE}" --notes "${NOTES}"
+          fi
 
       - name: Update docs/ios/altstore-source.json for 1-tap SideStore wireless updates
         if: github.event_name != 'pull_request'
@@ -185,18 +201,19 @@ jobs:
               "version": app_ver,
               "buildVersion": str(build_num),
               "date": now_iso,
-              "localizedDescription": f"Build {build_num} ({short_sha}) — full-screen mobile UI, audio-only HLS playback, synced lyrics, offline downloads, and SideStore auto-updates.",
+              "localizedDescription": f"Build {build_num} ({short_sha}) — unified 5-tab navigation (Explore + Library/Downloads), 5 alternate app icons, Spotify playlist sync, synced lyrics, offline downloads, and SideStore auto-updates.",
               "downloadURL": f"https://github.com/{repo}/releases/download/{tag}/CobhamMusic-iOS.ipa",
               "size": size,
               "sha256": sha256,
               "minOSVersion": "16.0",
           }
           versions = doc["apps"][0].get("versions", [])
-          # Keep newest build at index 0, deduping same version+build or rolling ios-latest entry
+          # Keep newest build at index 0, deduping same version+build or superseded rolling ios-latest entry
           versions = [
               v for v in versions
               if not (v.get("version") == app_ver and str(v.get("buildVersion", "")) == str(build_num))
               and v.get("downloadURL") != new_entry["downloadURL"]
+              and "/releases/download/ios-latest/" not in v.get("downloadURL", "")
           ]
           versions.insert(0, new_entry)
           doc["apps"][0]["versions"] = versions[:10]
