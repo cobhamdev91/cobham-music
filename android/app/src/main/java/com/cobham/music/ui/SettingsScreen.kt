@@ -1,6 +1,5 @@
 package com.cobham.music.ui
 
-import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -24,26 +23,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,6 +74,13 @@ import com.cobham.music.core.AudioQualityOption
 import com.cobham.music.core.BackgroundStyle
 import com.cobham.music.core.ContentCountry
 import com.cobham.music.core.CrashLogger
+import com.cobham.music.core.IosGroupedCard
+import com.cobham.music.core.IosIconBadge
+import com.cobham.music.core.IosNavRow
+import com.cobham.music.core.IosRowDivider
+import com.cobham.music.core.IosSectionHeader
+import com.cobham.music.core.IosSelectionSheet
+import com.cobham.music.core.IosToggleRow
 import com.cobham.music.core.L10n
 import com.cobham.music.core.LocalCobhamPalette
 import com.cobham.music.core.UpdateState
@@ -77,7 +88,10 @@ import com.cobham.music.core.formatBytes
 import com.cobham.music.player.PlayerController
 import kotlin.math.roundToInt
 
-@SuppressLint("BatteryLife")
+private enum class PickerDialog {
+    NONE, QUALITY, BACKGROUND, LANGUAGE, COUNTRY
+}
+
 @Composable
 fun SettingsScreen(
     controller: PlayerController,
@@ -96,172 +110,217 @@ fun SettingsScreen(
     val bgStyle by controller.backgroundStyle.collectAsState()
     val accent by controller.accentPreset.collectAsState()
     val downloads by controller.downloads.collectAsState()
+    val eq by controller.eqConfig.collectAsState()
+    val space by controller.spaceConfig.collectAsState()
     val updateState by AppUpdater.state.collectAsState()
 
-    val pm = remember(context) { context.getSystemService(Context.POWER_SERVICE) as? PowerManager }
-    var ignoringBattery by remember(context) {
+    val pm = remember { context.getSystemService(Context.POWER_SERVICE) as? PowerManager }
+    var ignoringBattery by remember {
         mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true)
     }
-    var crashLog by remember(context) { mutableStateOf(CrashLogger.readLastCrash(context)) }
+    var crashLog by remember { mutableStateOf(CrashLogger.readLastCrash(context)) }
+    var activePicker by remember { mutableStateOf(PickerDialog.NONE) }
+
+    val eqBadge = remember(eq, space, lang) {
+        when {
+            space.isActive -> L10n.spaceName(space.spaceId, lang)
+            eq.enabled -> L10n.eqPresetName(eq.presetId, lang)
+            else -> L10n.t("sleep_off", lang)
+        }
+    }
+
+    val qualityLabel = when (quality) {
+        AudioQualityOption.HIGH -> L10n.t("quality_high", lang)
+        AudioQualityOption.MEDIUM -> L10n.t("quality_medium", lang)
+        AudioQualityOption.LOW -> L10n.t("quality_low", lang)
+    }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.bg),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
+        // Large iOS Navigation Title
         item(key = "title") {
             Text(
                 text = L10n.t("tab_settings", lang),
                 color = palette.textPrimary,
-                fontSize = 22.sp,
+                fontSize = 28.sp,
                 fontWeight = FontWeight.Bold,
             )
         }
 
-        // Account
+        // Account Hero Card matching iOS SettingsView.swift
         item(key = "account") {
-            SettingsCard(title = L10n.t("settings_account", lang)) {
-                if (cookie.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (!account?.avatar.isNullOrBlank()) {
-                            CoverArtwork(url = account!!.avatar, size = 44.dp, cornerRadius = 22.dp, imagePx = 128)
-                            Spacer(Modifier.width(12.dp))
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = account?.name?.ifBlank { L10n.t("signed_in_as", lang) } ?: L10n.t("signed_in_as", lang),
-                                color = palette.textPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            account?.handle?.takeIf { it.isNotBlank() }?.let {
-                                Text(it, color = palette.textSecondary, fontSize = 12.sp)
-                            }
-                        }
-                        OutlinedButton(onClick = { controller.signOut() }) {
-                            Text(L10n.t("sign_out", lang))
-                        }
-                    }
-                } else {
-                    Button(
-                        onClick = onRequestSignIn,
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(L10n.t("sign_in_google", lang), color = Color.White)
-                    }
-                }
-            }
-        }
-
-        // Playback & Audio
-        item(key = "playback") {
-            SettingsCard(title = L10n.t("settings_playback", lang)) {
-                Surface(
+            IosGroupedCard {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onOpenEffects),
-                    color = palette.accentSoft,
+                        .clickable { if (cookie.isBlank()) onRequestSignIn() }
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.Equalizer, null, tint = palette.accent)
-                        Spacer(Modifier.width(10.dp))
+                    if (!account?.avatar.isNullOrBlank()) {
+                        CoverArtwork(url = account!!.avatar, size = 46.dp, cornerRadius = 23.dp, imagePx = 128)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountCircle,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(44.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = L10n.t("audio_effects", lang),
-                            color = palette.accent,
+                            text = if (cookie.isNotBlank()) {
+                                account?.name?.ifBlank { L10n.t("signed_in_as", lang) } ?: L10n.t("signed_in_as", lang)
+                            } else {
+                                L10n.t("sign_in_google", lang)
+                            },
+                            color = palette.textPrimary,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                Text(L10n.t("audio_quality", lang), color = palette.textSecondary, fontSize = 13.sp)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AudioQualityOption.entries.forEach { q ->
-                        val label = when (q) {
-                            AudioQualityOption.HIGH -> L10n.t("quality_high", lang)
-                            AudioQualityOption.MEDIUM -> L10n.t("quality_medium", lang)
-                            AudioQualityOption.LOW -> L10n.t("quality_low", lang)
-                        }
-                        FilterChip(
-                            selected = quality == q,
-                            onClick = { controller.setQuality(q) },
-                            label = { Text(label, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = palette.accent,
-                                selectedLabelColor = Color.White,
-                            ),
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-                SettingsToggleRow(
-                    label = L10n.t("normalize_volume", lang),
-                    checked = normalize,
-                    onCheckedChange = { controller.setNormalizeVolume(it) },
-                )
-                SettingsToggleRow(
-                    label = L10n.t("sponsorblock", lang),
-                    checked = sponsorBlock,
-                    onCheckedChange = { controller.setSponsorBlockEnabled(it) },
-                )
-
-                Spacer(Modifier.height(10.dp))
-                Surface(
-                    color = palette.surfaceElevated,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.BatteryChargingFull, null, tint = palette.accent, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = L10n.t("battery_opt_title", lang),
-                                color = palette.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(2.dp))
                         Text(
-                            text = L10n.t("battery_opt_hint", lang),
+                            text = if (cookie.isNotBlank()) {
+                                account?.handle?.ifBlank { L10n.t("signed_in_as", lang) } ?: L10n.t("signed_in_as", lang)
+                            } else {
+                                L10n.t("sign_in_prompt", lang)
+                            },
                             color = palette.textSecondary,
                             fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        Spacer(Modifier.height(8.dp))
-                        if (ignoringBattery) {
-                            Text(
-                                text = L10n.t("battery_opt_enabled", lang),
-                                color = Color(0xFF10B981),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        } else {
-                            OutlinedButton(
-                                onClick = {
-                                    val intent = Intent(
-                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                        Uri.parse("package:${context.packageName}"),
-                                    )
-                                    val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                    runCatching { context.startActivity(intent) }
-                                        .onFailure { runCatching { context.startActivity(fallback) } }
-                                    ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(L10n.t("battery_opt_allow", lang))
+                    }
+                    if (cookie.isBlank()) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (cookie.isNotBlank()) {
+                    IosRowDivider()
+                    IosNavRow(
+                        icon = Icons.Rounded.Logout,
+                        title = L10n.t("sign_out", lang),
+                        iconTint = Color(0xFFFF5A5F),
+                        showChevron = false,
+                        onClick = { controller.signOut() },
+                    )
+                }
+            }
+        }
+
+        // Section: Listening (Playback, EQ, Quality, Battery)
+        item(key = "listening") {
+            Column {
+                IosSectionHeader(title = L10n.t("settings_playback", lang))
+                IosGroupedCard {
+                    IosNavRow(
+                        icon = Icons.Rounded.Equalizer,
+                        title = L10n.t("audio_effects", lang),
+                        value = eqBadge,
+                        valueColor = if (eq.enabled || space.isActive) palette.accent else palette.textSecondary,
+                        onClick = onOpenEffects,
+                    )
+                    IosRowDivider()
+                    IosNavRow(
+                        icon = Icons.Rounded.HighQuality,
+                        title = L10n.t("audio_quality", lang),
+                        value = qualityLabel,
+                        onClick = { activePicker = PickerDialog.QUALITY },
+                    )
+                    IosRowDivider()
+                    IosToggleRow(
+                        icon = Icons.Rounded.GraphicEq,
+                        title = L10n.t("normalize_volume", lang),
+                        checked = normalize,
+                        onCheckedChange = { controller.setNormalizeVolume(it) },
+                    )
+                    IosRowDivider()
+                    IosToggleRow(
+                        icon = Icons.Rounded.FastForward,
+                        title = L10n.t("sponsorblock", lang),
+                        checked = sponsorBlock,
+                        onCheckedChange = { controller.setSponsorBlockEnabled(it) },
+                    )
+                    IosRowDivider()
+                    IosNavRow(
+                        icon = Icons.Rounded.BatteryChargingFull,
+                        title = L10n.t("battery_opt_title", lang),
+                        value = if (ignoringBattery) "OK ✓" else L10n.t("battery_opt_allow", lang),
+                        valueColor = if (ignoringBattery) Color(0xFF29CC85) else palette.accent,
+                        iconTint = if (ignoringBattery) Color(0xFF29CC85) else palette.accent,
+                        showChevron = !ignoringBattery,
+                        onClick = {
+                            if (!ignoringBattery) {
+                                val intent = Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}"),
+                                )
+                                val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                runCatching { context.startActivity(intent) }
+                                    .onFailure { runCatching { context.startActivity(fallback) } }
+                                ignoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        // Section: Appearance (iOS-style inline color dots + sheet picker for Background)
+        item(key = "appearance") {
+            Column {
+                IosSectionHeader(title = L10n.t("settings_appearance", lang))
+                IosGroupedCard {
+                    IosNavRow(
+                        icon = Icons.Rounded.DarkMode,
+                        title = L10n.t("background_style", lang),
+                        value = bgStyle.label,
+                        onClick = { activePicker = PickerDialog.BACKGROUND },
+                    )
+                    IosRowDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IosIconBadge(icon = Icons.Rounded.ColorLens, tint = palette.accent)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = L10n.t("accent_color", lang),
+                            color = palette.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            AccentPreset.entries.forEach { preset ->
+                                val selected = accent == preset
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .background(preset.primary)
+                                        .border(
+                                            width = if (selected) 2.dp else 0.dp,
+                                            color = if (selected) Color.White else Color.Transparent,
+                                            shape = CircleShape,
+                                        )
+                                        .clickable { controller.setAccentPreset(preset) },
+                                )
                             }
                         }
                     }
@@ -269,301 +328,191 @@ fun SettingsScreen(
             }
         }
 
-        // Appearance
-        item(key = "appearance") {
-            SettingsCard(title = L10n.t("settings_appearance", lang)) {
-                Text(L10n.t("background_style", lang), color = palette.textSecondary, fontSize = 13.sp)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BackgroundStyle.entries.forEach { st ->
-                        FilterChip(
-                            selected = bgStyle == st,
-                            onClick = { controller.setBackgroundStyle(st) },
-                            label = { Text(st.label, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = palette.accent,
-                                selectedLabelColor = Color.White,
-                            ),
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-                Text(L10n.t("accent_color", lang), color = palette.textSecondary, fontSize = 13.sp)
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AccentPreset.entries.forEach { preset ->
-                        val selected = accent == preset
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(preset.primary)
-                                .border(
-                                    width = if (selected) 3.dp else 0.dp,
-                                    color = if (selected) Color.White else Color.Transparent,
-                                    shape = CircleShape,
-                                )
-                                .clickable { controller.setAccentPreset(preset) },
-                        )
-                    }
-                }
-            }
-        }
-
-        // General (Language & Region)
-        item(key = "general") {
-            SettingsCard(title = L10n.t("settings_general", lang)) {
-                Text(L10n.t("language", lang), color = palette.textSecondary, fontSize = 13.sp)
-                Spacer(Modifier.height(6.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(AppLanguage.entries) { opt ->
-                        FilterChip(
-                            selected = lang == opt,
-                            onClick = { controller.setLanguage(opt) },
-                            label = { Text(opt.nativeLabel, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = palette.accent,
-                                selectedLabelColor = Color.White,
-                            ),
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(10.dp))
-                Text(L10n.t("country", lang), color = palette.textSecondary, fontSize = 13.sp)
-                Spacer(Modifier.height(6.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(ContentCountry.entries) { opt ->
-                        FilterChip(
-                            selected = country == opt,
-                            onClick = { controller.setCountry(opt) },
-                            label = { Text(opt.displayName, fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = palette.accent,
-                                selectedLabelColor = Color.White,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-
-        // Storage, In-App Update & About
-        item(key = "storage") {
-            SettingsCard(title = L10n.t("settings_storage", lang)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(L10n.t("offline_storage", lang), color = palette.textSecondary, fontSize = 14.sp)
-                    Text(
-                        "${downloads.size} • ${formatBytes(controller.totalDownloadsBytes())}",
-                        color = palette.textPrimary,
-                        fontWeight = FontWeight.Medium,
+        // Section: General & App (Language, Region, Storage, Updates)
+        item(key = "app") {
+            Column {
+                IosSectionHeader(title = L10n.t("settings_general", lang))
+                IosGroupedCard {
+                    IosNavRow(
+                        icon = Icons.Rounded.Language,
+                        title = L10n.t("language", lang),
+                        value = lang.nativeLabel,
+                        onClick = { activePicker = PickerDialog.LANGUAGE },
                     )
-                }
-                if (downloads.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { controller.clearAllDownloads() },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(L10n.t("clear_downloads", lang))
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(L10n.t("app_version", lang), color = palette.textSecondary, fontSize = 14.sp)
-                    Text("v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})", color = palette.textPrimary)
-                }
-
-                Spacer(Modifier.height(10.dp))
-
-                // In-App Updater UI
-                when (val st = updateState) {
-                    is UpdateState.Idle -> {
-                        Button(
-                            onClick = { AppUpdater.checkForUpdate(silent = false) },
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Rounded.SystemUpdate, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(L10n.t("check_update", lang), color = Color.White)
-                        }
-                    }
-                    is UpdateState.Checking -> {
-                        OutlinedButton(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) {
-                            Text(L10n.t("checking_update", lang))
-                        }
-                    }
-                    is UpdateState.UpToDate -> {
-                        Text(L10n.t("up_to_date", lang), color = Color(0xFF10B981), fontSize = 13.sp)
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedButton(
-                            onClick = { AppUpdater.checkForUpdate(silent = false) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(L10n.t("check_update", lang))
-                        }
-                    }
-                    is UpdateState.Available -> {
-                        Text(
-                            text = "${L10n.t("update_available", lang)}: v${st.info.versionName} (build ${st.info.versionCode})",
-                            color = palette.accent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
+                    IosRowDivider()
+                    IosNavRow(
+                        icon = Icons.Rounded.Public,
+                        title = L10n.t("country", lang),
+                        value = if (country == ContentCountry.AUTO) "Auto" else country.code,
+                        onClick = { activePicker = PickerDialog.COUNTRY },
+                    )
+                    IosRowDivider()
+                    IosNavRow(
+                        icon = Icons.Rounded.Storage,
+                        title = L10n.t("offline_storage", lang),
+                        value = "${downloads.size} • ${formatBytes(controller.totalDownloadsBytes())}",
+                        showChevron = false,
+                        onClick = {},
+                    )
+                    if (downloads.isNotEmpty()) {
+                        IosRowDivider()
+                        IosNavRow(
+                            icon = Icons.Rounded.DeleteOutline,
+                            title = L10n.t("clear_downloads", lang),
+                            iconTint = Color(0xFFFF5A5F),
+                            showChevron = false,
+                            onClick = { controller.clearAllDownloads() },
                         )
-                        Spacer(Modifier.height(6.dp))
-                        Button(
-                            onClick = { AppUpdater.downloadAndInstall(context, st.info) },
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Rounded.SystemUpdate, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(L10n.t("update_now", lang), color = Color.White)
-                        }
                     }
-                    is UpdateState.Downloading -> {
-                        Text(
-                            text = "${L10n.t("downloading_update", lang)} ${(st.progress * 100f).roundToInt()}%",
-                            color = palette.textPrimary,
-                            fontSize = 13.sp,
-                        )
-                        Spacer(Modifier.height(6.dp))
+                }
+            }
+        }
+
+        // Section: Updates & About
+        item(key = "updates") {
+            Column {
+                IosSectionHeader(title = L10n.t("settings_storage", lang))
+                IosGroupedCard {
+                    val updateValue = when (val st = updateState) {
+                        is UpdateState.Checking -> L10n.t("checking_update", lang)
+                        is UpdateState.UpToDate -> "v${BuildConfig.VERSION_NAME} ✓"
+                        is UpdateState.Available -> "v${st.info.versionName} (#${st.info.versionCode})"
+                        is UpdateState.Downloading -> "${(st.progress * 100f).roundToInt()}%"
+                        is UpdateState.ReadyToInstall -> L10n.t("install_update", lang)
+                        else -> "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+                    }
+                    val updateColor = when (updateState) {
+                        is UpdateState.Available, is UpdateState.Downloading -> palette.accent
+                        is UpdateState.UpToDate, is UpdateState.ReadyToInstall -> Color(0xFF29CC85)
+                        else -> palette.textSecondary
+                    }
+                    IosNavRow(
+                        icon = Icons.Rounded.SystemUpdate,
+                        title = when (updateState) {
+                            is UpdateState.Available -> L10n.t("update_now", lang)
+                            is UpdateState.ReadyToInstall -> L10n.t("install_update", lang)
+                            else -> L10n.t("check_update", lang)
+                        },
+                        value = updateValue,
+                        valueColor = updateColor,
+                        onClick = {
+                            when (val st = updateState) {
+                                is UpdateState.Available -> AppUpdater.downloadAndInstall(context, st.info)
+                                is UpdateState.ReadyToInstall -> AppUpdater.launchInstaller(context, st.apkFile)
+                                else -> AppUpdater.checkForUpdate(silent = false)
+                            }
+                        },
+                    )
+                    if (updateState is UpdateState.Downloading) {
+                        val prog = (updateState as UpdateState.Downloading).progress
                         LinearProgressIndicator(
-                            progress = { st.progress.coerceIn(0.02f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
+                            progress = { prog.coerceIn(0.02f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                .clip(RoundedCornerShape(4.dp)),
                             color = palette.accent,
                             trackColor = palette.border,
                         )
+                    } else if (updateState is UpdateState.Error) {
+                        Text(
+                            text = (updateState as UpdateState.Error).message,
+                            color = Color(0xFFFF6B6B),
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(start = 54.dp, end = 14.dp, bottom = 10.dp),
+                        )
                     }
-                    is UpdateState.ReadyToInstall -> {
-                        Button(
-                            onClick = { AppUpdater.launchInstaller(context, st.apkFile) },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Rounded.SystemUpdate, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(L10n.t("install_update", lang), color = Color.White)
-                        }
-                    }
-                    is UpdateState.Error -> {
-                        Text(st.message, color = Color(0xFFFF6B6B), fontSize = 12.sp)
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedButton(
-                            onClick = { AppUpdater.checkForUpdate(silent = false) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(L10n.t("retry", lang))
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = {
-                        val uri = Uri.parse("https://github.com/cobhamdev91/cobham-music/releases")
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(L10n.t("check_releases", lang))
+                    IosRowDivider()
+                    IosNavRow(
+                        icon = Icons.Rounded.OpenInNew,
+                        title = L10n.t("check_releases", lang),
+                        onClick = {
+                            val uri = Uri.parse("https://github.com/cobhamdev91/cobham-music/releases")
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                        },
+                    )
                 }
             }
         }
 
-        // Diagnostic Crash Log (only visible if a crash was previously recorded)
+        // Diagnostic Crash Log (only if a crash was previously recorded)
         if (!crashLog.isNullOrBlank()) {
             item(key = "crash_log") {
-                SettingsCard(title = L10n.t("crash_log_title", lang)) {
-                    Text(
-                        text = crashLog!!.take(1200),
-                        color = palette.textSecondary,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 12,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("CobhamCrashLog", crashLog))
-                                controller.showToast(L10n.t("copied", lang))
-                            },
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(L10n.t("copy_log", lang))
-                        }
-                        TextButton(onClick = {
-                            CrashLogger.clearLastCrash(context)
-                            crashLog = null
-                        }) {
-                            Text(L10n.t("clear_log", lang), color = palette.textMuted)
+                Column {
+                    IosSectionHeader(title = L10n.t("crash_log_title", lang))
+                    IosGroupedCard {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                text = crashLog!!.take(1200),
+                                color = palette.textSecondary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 10,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("CobhamCrashLog", crashLog))
+                                        controller.showToast(L10n.t("copied", lang))
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(L10n.t("copy_log", lang), color = Color.White, fontSize = 13.sp)
+                                }
+                                TextButton(onClick = {
+                                    CrashLogger.clearLastCrash(context)
+                                    crashLog = null
+                                }) {
+                                    Text(L10n.t("clear_log", lang), color = palette.textMuted)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
-}
 
-@Composable
-private fun SettingsCard(
-    title: String,
-    content: @Composable () -> Unit,
-) {
-    val palette = LocalCobhamPalette.current
-    Surface(
-        color = palette.surface,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = title,
-                color = palette.textPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 10.dp),
-            )
-            content()
-        }
-    }
-}
-
-@Composable
-private fun SettingsToggleRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val palette = LocalCobhamPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(text = label, color = palette.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = palette.accent),
+    // iOS-style selection sheets (clean, never wrap awkwardly)
+    when (activePicker) {
+        PickerDialog.QUALITY -> IosSelectionSheet(
+            title = L10n.t("audio_quality", lang),
+            options = listOf(
+                AudioQualityOption.HIGH to L10n.t("quality_high", lang),
+                AudioQualityOption.MEDIUM to L10n.t("quality_medium", lang),
+                AudioQualityOption.LOW to L10n.t("quality_low", lang),
+            ),
+            selected = quality,
+            onSelect = { controller.setQuality(it) },
+            onDismiss = { activePicker = PickerDialog.NONE },
         )
+        PickerDialog.BACKGROUND -> IosSelectionSheet(
+            title = L10n.t("background_style", lang),
+            options = BackgroundStyle.entries.map { it to it.label },
+            selected = bgStyle,
+            onSelect = { controller.setBackgroundStyle(it) },
+            onDismiss = { activePicker = PickerDialog.NONE },
+        )
+        PickerDialog.LANGUAGE -> IosSelectionSheet(
+            title = L10n.t("language", lang),
+            options = AppLanguage.entries.map { it to it.nativeLabel },
+            selected = lang,
+            onSelect = { controller.setLanguage(it) },
+            onDismiss = { activePicker = PickerDialog.NONE },
+        )
+        PickerDialog.COUNTRY -> IosSelectionSheet(
+            title = L10n.t("country", lang),
+            options = ContentCountry.entries.map { it to it.displayName },
+            selected = country,
+            onSelect = { controller.setCountry(it) },
+            onDismiss = { activePicker = PickerDialog.NONE },
+        )
+        PickerDialog.NONE -> {}
     }
 }

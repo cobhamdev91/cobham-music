@@ -28,14 +28,11 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SpatialAudio
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -62,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobham.music.core.AppLanguage
 import com.cobham.music.core.DspStatus
+import com.cobham.music.core.IosGroupedCard
+import com.cobham.music.core.IosPillChip
 import com.cobham.music.core.L10n
 import com.cobham.music.core.LocalCobhamPalette
 import com.cobham.music.player.PlayerController
@@ -91,7 +90,7 @@ fun AudioEffectsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = palette.surface,
+        containerColor = palette.bg,
         contentColor = palette.textPrimary,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -118,22 +117,22 @@ fun AudioEffectsSheet(
 
             // Live DSP badge
             val (dspText, dspColor) = when (dspStatus) {
-                DspStatus.ACTIVE_DYNAMICS -> L10n.t("dsp_active", lang) to Color(0xFF10B981)
-                DspStatus.ACTIVE_LEGACY -> L10n.t("dsp_legacy", lang) to Color(0xFF3B82F6)
+                DspStatus.ACTIVE_DYNAMICS -> L10n.t("dsp_active", lang) to Color(0xFF29CC85)
+                DspStatus.ACTIVE_LEGACY -> L10n.t("dsp_legacy", lang) to Color(0xFF339EFF)
                 DspStatus.INACTIVE -> L10n.t("dsp_inactive", lang) to palette.textMuted
-                DspStatus.UNAVAILABLE -> L10n.t("dsp_unavailable", lang) to Color(0xFFF59E0B)
+                DspStatus.UNAVAILABLE -> L10n.t("dsp_unavailable", lang) to Color(0xFFFFA82E)
             }
             Row(
                 modifier = Modifier
                     .padding(horizontal = 18.dp, vertical = 6.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(dspColor.copy(alpha = 0.16f))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .clip(CircleShape)
+                    .background(dspColor.copy(alpha = 0.15f))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
+                        .size(7.dp)
                         .clip(CircleShape)
                         .background(dspColor),
                 )
@@ -143,15 +142,12 @@ fun AudioEffectsSheet(
 
             LazyColumn(
                 modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 // 1. Acoustic Spaces
                 item(key = "spaces_section") {
-                    Surface(
-                        color = palette.surfaceElevated,
-                        shape = RoundedCornerShape(16.dp),
-                    ) {
+                    IosGroupedCard {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Rounded.SpatialAudio, null, tint = palette.accent, modifier = Modifier.size(20.dp))
@@ -165,7 +161,6 @@ fun AudioEffectsSheet(
                             }
                             Spacer(Modifier.height(10.dp))
 
-                            // 2-column grid of 10 Acoustic Spaces
                             val rows = catalog.spaces.chunked(2)
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 rows.forEach { pair ->
@@ -178,15 +173,15 @@ fun AudioEffectsSheet(
                                             Column(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .background(if (active) palette.accentSoft else palette.surface)
+                                                    .clip(RoundedCornerShape(11.dp))
+                                                    .background(if (active) palette.accentSoft else Color.White.copy(alpha = 0.05f))
                                                     .border(
-                                                        width = 1.dp,
+                                                        width = if (active) 1.dp else 0.5.dp,
                                                         color = if (active) palette.accent else palette.border,
-                                                        shape = RoundedCornerShape(12.dp),
+                                                        shape = RoundedCornerShape(11.dp),
                                                     )
                                                     .clickable { controller.selectAcousticSpace(sp.id) }
-                                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                                    .padding(horizontal = 11.dp, vertical = 9.dp),
                                             ) {
                                                 Text(
                                                     text = L10n.spaceName(sp.id, lang),
@@ -229,8 +224,9 @@ fun AudioEffectsSheet(
                                     onValueChange = { controller.setReverbMix(it) },
                                     valueRange = 0f..100f,
                                     colors = SliderDefaults.colors(
-                                        thumbColor = palette.accent,
+                                        thumbColor = Color.White,
                                         activeTrackColor = palette.accent,
+                                        inactiveTrackColor = palette.border,
                                     ),
                                 )
                             }
@@ -240,10 +236,7 @@ fun AudioEffectsSheet(
 
                 // 2. 10-Band Equalizer
                 item(key = "eq_section") {
-                    Surface(
-                        color = palette.surfaceElevated,
-                        shape = RoundedCornerShape(16.dp),
-                    ) {
+                    IosGroupedCard {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -261,13 +254,17 @@ fun AudioEffectsSheet(
                                 Switch(
                                     checked = eq.enabled,
                                     onCheckedChange = { controller.setEqEnabled(it) },
-                                    colors = SwitchDefaults.colors(checkedTrackColor = palette.accent),
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = palette.accent,
+                                        uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
+                                        uncheckedBorderColor = Color.Transparent,
+                                    ),
                                 )
                             }
 
                             Spacer(Modifier.height(8.dp))
 
-                            // Live Frequency Response Curve
                             EqCurveCanvas(
                                 bands = eq.bands,
                                 enabled = eq.enabled,
@@ -277,55 +274,44 @@ fun AudioEffectsSheet(
                                     .fillMaxWidth()
                                     .height(104.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(palette.surface),
+                                    .background(Color.Black.copy(alpha = 0.28f)),
                             )
 
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(12.dp))
 
-                            // Preset Category Filter
                             val cats = listOf(
                                 "all" to L10n.t("cat_all", lang),
                                 "genre" to L10n.t("cat_genre", lang),
                                 "studio" to L10n.t("cat_studio", lang),
                                 "headphone" to L10n.t("cat_headphone", lang),
                             )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(cats) { (catId, label) ->
-                                    FilterChip(
+                                    IosPillChip(
+                                        label = label,
                                         selected = selectedCategory == catId,
                                         onClick = { selectedCategory = catId },
-                                        label = { Text(label, fontSize = 12.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = palette.accentSoft,
-                                            selectedLabelColor = palette.accent,
-                                        ),
                                     )
                                 }
                             }
 
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(8.dp))
 
-                            // Preset Chips
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(filteredPresets, key = { it.id }) { preset ->
-                                    val active = eq.presetId == preset.id
-                                    FilterChip(
-                                        selected = active,
+                                    IosPillChip(
+                                        label = L10n.eqPresetName(preset.id, lang),
+                                        selected = eq.presetId == preset.id,
+                                        useAccentWhenSelected = true,
                                         onClick = { controller.selectEqPreset(preset.id) },
-                                        label = { Text(L10n.eqPresetName(preset.id, lang), fontSize = 12.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = palette.accent,
-                                            selectedLabelColor = Color.White,
-                                        ),
                                     )
                                 }
                             }
 
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(12.dp))
 
-                            // 10 Band Sliders
                             val labels = catalog.bandLabels
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 for (i in 0 until 10) {
                                     val gain = eq.bands.getOrElse(i) { 0f }
                                     Row(
@@ -336,7 +322,7 @@ fun AudioEffectsSheet(
                                             text = "${labels.getOrElse(i) { "" }} Hz",
                                             color = palette.textSecondary,
                                             fontSize = 11.sp,
-                                            modifier = Modifier.width(50.dp),
+                                            modifier = Modifier.width(48.dp),
                                         )
                                         Slider(
                                             value = gain,
@@ -344,8 +330,9 @@ fun AudioEffectsSheet(
                                             valueRange = catalog.minDb..catalog.maxDb,
                                             modifier = Modifier.weight(1f),
                                             colors = SliderDefaults.colors(
-                                                thumbColor = if (eq.enabled) palette.accent else palette.textMuted,
+                                                thumbColor = if (eq.enabled) Color.White else palette.textMuted,
                                                 activeTrackColor = if (eq.enabled) palette.accent else palette.textMuted,
+                                                inactiveTrackColor = palette.border,
                                             ),
                                         )
                                         Text(
@@ -353,7 +340,7 @@ fun AudioEffectsSheet(
                                             color = if (eq.enabled && gain != 0f) palette.accent else palette.textMuted,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Medium,
-                                            modifier = Modifier.width(42.dp),
+                                            modifier = Modifier.width(40.dp),
                                         )
                                     }
                                 }
@@ -370,13 +357,18 @@ fun AudioEffectsSheet(
                                 Switch(
                                     checked = eq.preventClipping,
                                     onCheckedChange = { controller.setPreventClipping(it) },
-                                    colors = SwitchDefaults.colors(checkedTrackColor = palette.accent),
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = palette.accent,
+                                        uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
+                                        uncheckedBorderColor = Color.Transparent,
+                                    ),
                                 )
                             }
 
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                 TextButton(onClick = { controller.resetEqFlat() }) {
-                                    Text(L10n.t("reset_flat", lang), color = palette.accent)
+                                    Text(L10n.t("reset_flat", lang), color = palette.accent, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -385,10 +377,7 @@ fun AudioEffectsSheet(
 
                 // 3. Pitch & Speed
                 item(key = "pitch_speed_section") {
-                    Surface(
-                        color = palette.surfaceElevated,
-                        shape = RoundedCornerShape(16.dp),
-                    ) {
+                    IosGroupedCard {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -443,8 +432,9 @@ fun AudioEffectsSheet(
                                 onValueChange = { controller.setPlaybackSpeed((it * 20f).roundToInt() / 20f) },
                                 valueRange = 0.5f..2.0f,
                                 colors = SliderDefaults.colors(
-                                    thumbColor = palette.accent,
+                                    thumbColor = Color.White,
                                     activeTrackColor = palette.accent,
+                                    inactiveTrackColor = palette.border,
                                 ),
                             )
                         }
@@ -470,7 +460,6 @@ private fun EqCurveCanvas(
         val h = size.height
         val midY = h / 2f
 
-        // 0 dB center line + +/-6 dB guides
         drawLine(gridColor, Offset(0f, midY), Offset(w, midY), strokeWidth = 1.5f)
         drawLine(gridColor.copy(alpha = 0.5f), Offset(0f, h * 0.25f), Offset(w, h * 0.25f), strokeWidth = 1f)
         drawLine(gridColor.copy(alpha = 0.5f), Offset(0f, h * 0.75f), Offset(w, h * 0.75f), strokeWidth = 1f)
@@ -504,7 +493,7 @@ private fun EqCurveCanvas(
         drawPath(
             path = fillPath,
             brush = Brush.verticalGradient(
-                colors = listOf(lineColor.copy(alpha = 0.32f), Color.Transparent),
+                colors = listOf(lineColor.copy(alpha = 0.34f), Color.Transparent),
                 startY = 0f,
                 endY = h,
             ),

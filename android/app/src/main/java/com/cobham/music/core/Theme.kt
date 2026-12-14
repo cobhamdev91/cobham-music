@@ -1,12 +1,48 @@
 package com.cobham.music.core
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 enum class BackgroundStyle(val id: String, val label: String) {
     OBSIDIAN("obsidian", "Obsidian"),
@@ -19,11 +55,11 @@ enum class BackgroundStyle(val id: String, val label: String) {
 }
 
 enum class AccentPreset(val id: String, val label: String, val primary: Color, val soft: Color) {
-    COBHAM_RED("red", "Cobham Red", Color(0xFFFF3B5C), Color(0x33FF3B5C)),
-    AMBER("amber", "Amber Gold", Color(0xFFFFA726), Color(0x33FFA726)),
-    EMERALD("emerald", "Emerald", Color(0xFF10B981), Color(0x3310B981)),
-    COBALT("cobalt", "Cobalt Blue", Color(0xFF3B82F6), Color(0x333B82F6)),
-    VIOLET("violet", "Violet", Color(0xFFA855F7), Color(0x33A855F7));
+    COBHAM_RED("red", "Crimson", Color(0xFFFF4261), Color(0x26FF4261)),
+    COBALT("cobalt", "Ocean", Color(0xFF339EFF), Color(0x26339EFF)),
+    EMERALD("emerald", "Emerald", Color(0xFF29CC85), Color(0x2629CC85)),
+    AMBER("amber", "Amber", Color(0xFFFFA82E), Color(0x26FFA82E)),
+    VIOLET("violet", "Violet", Color(0xFFA870FF), Color(0x26A870FF));
 
     companion object {
         fun fromId(id: String?): AccentPreset = entries.firstOrNull { it.id == id } ?: COBHAM_RED
@@ -35,7 +71,7 @@ data class CobhamPalette(
     val bg: Color,
     val surface: Color,
     val surfaceElevated: Color,
-    val surfacePressed: Color,
+    val card: Color,
     val border: Color,
     val textPrimary: Color,
     val textSecondary: Color,
@@ -49,40 +85,41 @@ val LocalCobhamPalette = staticCompositionLocalOf {
 }
 
 fun paletteFor(bgStyle: BackgroundStyle, accent: AccentPreset): CobhamPalette {
+    val white = Color.White
     return when (bgStyle) {
         BackgroundStyle.OBSIDIAN -> CobhamPalette(
-            bg = Color(0xFF0A0A0D),
-            surface = Color(0xFF141419),
-            surfaceElevated = Color(0xFF1C1C24),
-            surfacePressed = Color(0xFF252530),
-            border = Color(0xFF262632),
-            textPrimary = Color(0xFFF6F6FA),
-            textSecondary = Color(0xFFA7A7B8),
-            textMuted = Color(0xFF6E6E80),
+            bg = Color(0xFF0E0E11),
+            surface = Color(0xFF1C1C21),
+            surfaceElevated = Color(0xFF25252C),
+            card = white.copy(alpha = 0.06f),
+            border = white.copy(alpha = 0.09f),
+            textPrimary = white,
+            textSecondary = white.copy(alpha = 0.66f),
+            textMuted = white.copy(alpha = 0.42f),
             accent = accent.primary,
             accentSoft = accent.soft,
         )
         BackgroundStyle.MIDNIGHT -> CobhamPalette(
-            bg = Color(0xFF070C16),
-            surface = Color(0xFF0E1626),
-            surfaceElevated = Color(0xFF162238),
-            surfacePressed = Color(0xFF1F2F4C),
-            border = Color(0xFF21314F),
-            textPrimary = Color(0xFFF4F7FF),
-            textSecondary = Color(0xFF9EB0CC),
-            textMuted = Color(0xFF667896),
+            bg = Color(0xFF0A0F1C),
+            surface = Color(0xFF141C2E),
+            surfaceElevated = Color(0xFF1C2740),
+            card = white.copy(alpha = 0.06f),
+            border = white.copy(alpha = 0.09f),
+            textPrimary = white,
+            textSecondary = white.copy(alpha = 0.66f),
+            textMuted = white.copy(alpha = 0.42f),
             accent = accent.primary,
             accentSoft = accent.soft,
         )
         BackgroundStyle.OLED -> CobhamPalette(
             bg = Color(0xFF000000),
-            surface = Color(0xFF0D0D10),
-            surfaceElevated = Color(0xFF16161B),
-            surfacePressed = Color(0xFF202028),
-            border = Color(0xFF22222B),
-            textPrimary = Color(0xFFFFFFFF),
-            textSecondary = Color(0xFFA0A0B0),
-            textMuted = Color(0xFF646474),
+            surface = Color(0xFF121214),
+            surfaceElevated = Color(0xFF1B1B1F),
+            card = white.copy(alpha = 0.06f),
+            border = white.copy(alpha = 0.09f),
+            textPrimary = white,
+            textSecondary = white.copy(alpha = 0.66f),
+            textMuted = white.copy(alpha = 0.42f),
             accent = accent.primary,
             accentSoft = accent.soft,
         )
@@ -114,5 +151,315 @@ fun CobhamMusicTheme(
             colorScheme = scheme,
             content = content,
         )
+    }
+}
+
+// --- Shared iOS-inspired Jetpack Compose Design Primitives ---
+
+@Composable
+fun IosSegmentedControl(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.09f))
+            .padding(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        options.forEachIndexed { index, label ->
+            val selected = index == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (selected) Color.White.copy(alpha = 0.18f) else Color.Transparent)
+                    .clickable { onSelect(index) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    color = if (selected) Color.White else Color.White.copy(alpha = 0.65f),
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun IosPillChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    useAccentWhenSelected: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalCobhamPalette.current
+    val bg = when {
+        selected && useAccentWhenSelected -> palette.accent
+        selected -> Color.White
+        else -> Color.White.copy(alpha = 0.11f)
+    }
+    val fg = when {
+        selected && useAccentWhenSelected -> Color.White
+        selected -> Color.Black
+        else -> Color.White.copy(alpha = 0.92f)
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+fun IosSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalCobhamPalette.current
+    Text(
+        text = title.uppercase(),
+        color = palette.textMuted,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.6.sp,
+        modifier = modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
+    )
+}
+
+@Composable
+fun IosGroupedCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val palette = LocalCobhamPalette.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.surface)
+            .border(0.5.dp, palette.border, RoundedCornerShape(14.dp)),
+        content = content,
+    )
+}
+
+@Composable
+fun IosRowDivider(insetStart: Boolean = true) {
+    val palette = LocalCobhamPalette.current
+    HorizontalDivider(
+        modifier = Modifier.padding(start = if (insetStart) 54.dp else 16.dp),
+        thickness = 0.5.dp,
+        color = palette.border,
+    )
+}
+
+@Composable
+fun IosIconBadge(
+    icon: ImageVector,
+    tint: Color = LocalCobhamPalette.current.accent,
+) {
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(tint.copy(alpha = 0.15f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(17.dp),
+        )
+    }
+}
+
+@Composable
+fun IosNavRow(
+    icon: ImageVector,
+    title: String,
+    value: String? = null,
+    valueColor: Color? = null,
+    iconTint: Color = LocalCobhamPalette.current.accent,
+    showChevron: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val palette = LocalCobhamPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IosIconBadge(icon = icon, tint = iconTint)
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = title,
+            color = palette.textPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (!value.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = value,
+                color = valueColor ?: palette.textSecondary,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (showChevron) {
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = palette.textMuted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun IosToggleRow(
+    icon: ImageVector,
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    iconTint: Color = LocalCobhamPalette.current.accent,
+) {
+    val palette = LocalCobhamPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IosIconBadge(icon = icon, tint = iconTint)
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = title,
+            color = palette.textPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = palette.accent,
+                uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
+                uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
+                uncheckedBorderColor = Color.Transparent,
+            ),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun <T> IosSelectionSheet(
+    title: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalCobhamPalette.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        contentColor = palette.textPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 28.dp),
+        ) {
+            Text(
+                text = title,
+                color = palette.textPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+            )
+            Spacer(Modifier.height(4.dp))
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.surfaceElevated),
+            ) {
+                items(options.size) { idx ->
+                    val (value, label) = options[idx]
+                    val active = value == selected
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onSelect(value)
+                                onDismiss()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) palette.accent else palette.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (active) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    if (idx < options.lastIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 16.dp),
+                            thickness = 0.5.dp,
+                            color = palette.border,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

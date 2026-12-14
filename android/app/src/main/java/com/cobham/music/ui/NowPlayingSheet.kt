@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -44,8 +45,6 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -65,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -77,6 +77,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.cobham.music.core.AppLanguage
+import com.cobham.music.core.IosPillChip
+import com.cobham.music.core.IosSegmentedControl
 import com.cobham.music.core.L10n
 import com.cobham.music.core.LocalCobhamPalette
 import com.cobham.music.core.MusicItem
@@ -110,6 +112,8 @@ fun NowPlayingScreen(
     val space by controller.spaceConfig.collectAsState()
     val sleepTimer by controller.sleepTimer.collectAsState()
     val errorMsg by controller.errorMessage.collectAsState()
+    val lyrics by controller.lyrics.collectAsState()
+    val offsetMs by controller.lyricsOffsetMs.collectAsState()
 
     val track = item ?: return
     val isDownloaded = remember(downloads, track.videoId) { downloads.any { it.videoId == track.videoId } }
@@ -124,65 +128,66 @@ fun NowPlayingScreen(
     val displayPos = if (draggingSlider) sliderVal.toDouble() else positionSecs
     val safeDur = durationSecs.coerceAtLeast(1.0)
 
+    val liveLyricLine = remember(lyrics, positionSecs, offsetMs) {
+        val data = lyrics ?: return@remember null
+        if (!data.isSynced) return@remember null
+        val idx = data.activeIndex(positionSecs, offsetMs) ?: return@remember null
+        data.lines.getOrNull(idx)?.text?.takeIf { it.isNotBlank() }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(palette.surfaceElevated, palette.bg, palette.bg),
+                    colorStops = arrayOf(
+                        0.0f to palette.accent.copy(alpha = 0.26f),
+                        0.45f to palette.surface,
+                        1.0f to palette.bg,
+                    ),
                 ),
             )
             .statusBarsPadding()
-            .padding(horizontal = 20.dp),
+            .navigationBarsPadding()
+            .padding(horizontal = 22.dp),
     ) {
-        // Top bar
+        // Subtle iOS grabber pill
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(38.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.28f)),
+            )
+        }
+
+        // Top chrome
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 6.dp, bottom = 10.dp),
+                .padding(top = 4.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             IconButton(onClick = onDismiss) {
-                Icon(Icons.Rounded.KeyboardArrowDown, null, tint = palette.textPrimary, modifier = Modifier.size(30.dp))
+                Icon(Icons.Rounded.KeyboardArrowDown, null, tint = Color.White, modifier = Modifier.size(30.dp))
             }
 
             if (canPlayVideo) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(palette.surface)
-                        .padding(3.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (!videoMode) palette.accent else Color.Transparent)
-                            .clickable { if (videoMode) controller.toggleVideoMode() }
-                            .padding(horizontal = 14.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            L10n.t("audio_mode", lang),
-                            color = if (!videoMode) Color.White else palette.textSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (videoMode) palette.accent else Color.Transparent)
-                            .clickable { if (!videoMode) controller.toggleVideoMode() }
-                            .padding(horizontal = 14.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            L10n.t("video_mode", lang),
-                            color = if (videoMode) Color.White else palette.textSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
+                IosSegmentedControl(
+                    options = listOf(L10n.t("audio_mode", lang), L10n.t("video_mode", lang)),
+                    selectedIndex = if (videoMode) 1 else 0,
+                    onSelect = { idx ->
+                        if ((idx == 1) != videoMode) controller.toggleVideoMode()
+                    },
+                    modifier = Modifier.width(164.dp),
+                )
             } else {
                 Spacer(Modifier.width(48.dp))
             }
@@ -191,17 +196,18 @@ fun NowPlayingScreen(
                 Icon(
                     imageVector = Icons.Rounded.Equalizer,
                     contentDescription = L10n.t("audio_effects", lang),
-                    tint = if (effectsActive) palette.accent else palette.textPrimary,
+                    tint = if (effectsActive) palette.accent else Color.White.copy(alpha = 0.9f),
                 )
             }
         }
 
-        // Main center area: Lyrics OR Video MV OR Artwork
-        Box(
+        // Main center stage: Lyrics OR Video MV OR Artwork + Live Lyric Pill
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            contentAlignment = Alignment.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
             when {
                 showLyrics -> {
@@ -234,10 +240,31 @@ fun NowPlayingScreen(
                 else -> {
                     CoverArtwork(
                         url = track.thumbnail,
-                        size = 292.dp,
+                        size = 296.dp,
                         cornerRadius = 18.dp,
                         imagePx = 800,
+                        modifier = Modifier.shadow(22.dp, RoundedCornerShape(18.dp)),
                     )
+                    if (!liveLyricLine.isNullOrBlank()) {
+                        Spacer(Modifier.height(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.11f))
+                                .clickable { showLyrics = true }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = liveLyricLine,
+                                color = Color.White.copy(alpha = 0.94f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                textAlign = TextAlign.Center,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -252,7 +279,7 @@ fun NowPlayingScreen(
             )
         }
 
-        // Track info & Like
+        // Track title & Like
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -260,7 +287,7 @@ fun NowPlayingScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = track.title,
-                    color = palette.textPrimary,
+                    color = Color.White,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -269,7 +296,7 @@ fun NowPlayingScreen(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = track.artists.ifBlank { track.subtitle },
-                    color = palette.textSecondary,
+                    color = Color.White.copy(alpha = 0.70f),
                     fontSize = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -279,12 +306,12 @@ fun NowPlayingScreen(
                 Icon(
                     imageVector = if (liked == true) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     contentDescription = null,
-                    tint = if (liked == true) palette.accent else palette.textSecondary,
+                    tint = if (liked == true) palette.accent else Color.White.copy(alpha = 0.78f),
                 )
             }
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
 
         // Scrubber
         Slider(
@@ -299,9 +326,9 @@ fun NowPlayingScreen(
             },
             valueRange = 0f..safeDur.toFloat(),
             colors = SliderDefaults.colors(
-                thumbColor = palette.accent,
-                activeTrackColor = palette.accent,
-                inactiveTrackColor = palette.border,
+                thumbColor = Color.White,
+                activeTrackColor = Color.White,
+                inactiveTrackColor = Color.White.copy(alpha = 0.22f),
             ),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -309,13 +336,13 @@ fun NowPlayingScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(formatDuration(displayPos), color = palette.textMuted, fontSize = 12.sp)
-            Text(formatDuration(durationSecs), color = palette.textMuted, fontSize = 12.sp)
+            Text(formatDuration(displayPos), color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp)
+            Text(formatDuration(durationSecs), color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp)
         }
 
         Spacer(Modifier.height(8.dp))
 
-        // Transport controls
+        // Apple Music / iOS style transport controls (white circular primary button)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -325,50 +352,50 @@ fun NowPlayingScreen(
                 Icon(
                     Icons.Rounded.Shuffle,
                     null,
-                    tint = if (shuffle) palette.accent else palette.textSecondary,
+                    tint = if (shuffle) palette.accent else Color.White.copy(alpha = 0.65f),
                 )
             }
             IconButton(onClick = { controller.previous() }) {
-                Icon(Icons.Rounded.SkipPrevious, null, tint = palette.textPrimary, modifier = Modifier.size(36.dp))
+                Icon(Icons.Rounded.SkipPrevious, null, tint = Color.White, modifier = Modifier.size(36.dp))
             }
             Box(
                 modifier = Modifier
                     .size(66.dp)
                     .clip(CircleShape)
-                    .background(palette.accent)
+                    .background(Color.White)
                     .clickable { controller.togglePlayPause() },
                 contentAlignment = Alignment.Center,
             ) {
                 if (isLoading) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                    CircularProgressIndicator(color = Color.Black, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
                 } else {
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = Color.Black,
                         modifier = Modifier.size(36.dp),
                     )
                 }
             }
             IconButton(onClick = { controller.next() }) {
-                Icon(Icons.Rounded.SkipNext, null, tint = palette.textPrimary, modifier = Modifier.size(36.dp))
+                Icon(Icons.Rounded.SkipNext, null, tint = Color.White, modifier = Modifier.size(36.dp))
             }
             IconButton(onClick = { controller.cycleRepeatMode() }) {
                 Icon(
                     imageVector = if (repeat == RepeatOption.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                     contentDescription = null,
-                    tint = if (repeat != RepeatOption.OFF) palette.accent else palette.textSecondary,
+                    tint = if (repeat != RepeatOption.OFF) palette.accent else Color.White.copy(alpha = 0.65f),
                 )
             }
         }
 
         Spacer(Modifier.height(14.dp))
 
-        // Bottom utility bar
+        // Bottom utility icons
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 24.dp),
+                .padding(bottom = 14.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -376,37 +403,37 @@ fun NowPlayingScreen(
                 Icon(
                     Icons.Rounded.Lyrics,
                     contentDescription = L10n.t("lyrics", lang),
-                    tint = if (showLyrics) palette.accent else palette.textSecondary,
+                    tint = if (showLyrics) palette.accent else Color.White.copy(alpha = 0.72f),
                 )
             }
             IconButton(onClick = onOpenEffects) {
                 Icon(
                     Icons.Rounded.Equalizer,
                     contentDescription = L10n.t("audio_effects", lang),
-                    tint = if (effectsActive) palette.accent else palette.textSecondary,
+                    tint = if (effectsActive) palette.accent else Color.White.copy(alpha = 0.72f),
                 )
             }
             IconButton(onClick = { if (!isDownloaded) controller.downloadTrack(track) }) {
                 Icon(
                     imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
                     contentDescription = L10n.t("download", lang),
-                    tint = if (isDownloaded) palette.accent else palette.textSecondary,
+                    tint = if (isDownloaded) palette.accent else Color.White.copy(alpha = 0.72f),
                 )
             }
             if (controller.isSignedIn) {
                 IconButton(onClick = { onAddToPlaylist(track) }) {
-                    Icon(Icons.Rounded.PlaylistAdd, null, tint = palette.textSecondary)
+                    Icon(Icons.Rounded.PlaylistAdd, null, tint = Color.White.copy(alpha = 0.72f))
                 }
             }
             IconButton(onClick = { showSleepSheet = true }) {
                 Icon(
                     Icons.Rounded.Bedtime,
                     contentDescription = L10n.t("sleep_timer", lang),
-                    tint = if (sleepTimer !is SleepTimerState.Off) palette.accent else palette.textSecondary,
+                    tint = if (sleepTimer !is SleepTimerState.Off) palette.accent else Color.White.copy(alpha = 0.72f),
                 )
             }
             IconButton(onClick = { showQueueSheet = true }) {
-                Icon(Icons.Rounded.QueueMusic, null, tint = palette.textSecondary)
+                Icon(Icons.Rounded.QueueMusic, null, tint = Color.White.copy(alpha = 0.72f))
             }
         }
     }
@@ -451,7 +478,6 @@ private fun LyricsPanel(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Lyrics tools
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -459,25 +485,23 @@ private fun LyricsPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FilterChip(
+            IosPillChip(
+                label = L10n.t("translate", lang),
                 selected = showTrans,
                 onClick = { controller.toggleTranslation() },
-                label = { Text(L10n.t("translate", lang), fontSize = 12.sp) },
-                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = palette.accent, selectedLabelColor = Color.White),
             )
-            FilterChip(
+            IosPillChip(
+                label = L10n.t("romanize", lang),
                 selected = showRoman,
                 onClick = { controller.toggleRomanization() },
-                label = { Text(L10n.t("romanize", lang), fontSize = 12.sp) },
-                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = palette.accent, selectedLabelColor = Color.White),
             )
             Spacer(Modifier.weight(1f))
             if (data.isSynced) {
                 TextButton(onClick = { controller.adjustLyricsOffset(-200) }, contentPadding = PaddingValues(4.dp)) {
-                    Text("-0.2s", fontSize = 11.sp, color = palette.textSecondary)
+                    Text("-0.2s", fontSize = 11.sp, color = Color.White.copy(alpha = 0.72f))
                 }
                 TextButton(onClick = { controller.adjustLyricsOffset(200) }, contentPadding = PaddingValues(4.dp)) {
-                    Text("+0.2s", fontSize = 11.sp, color = palette.textSecondary)
+                    Text("+0.2s", fontSize = 11.sp, color = Color.White.copy(alpha = 0.72f))
                 }
             }
         }
@@ -487,7 +511,7 @@ private fun LyricsPanel(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 horizontalArrangement = Arrangement.Center,
             ) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = palette.accent)
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
             }
         }
 
@@ -509,18 +533,18 @@ private fun LyricsPanel(
                     ) {
                         Text(
                             text = line.text,
-                            color = if (isCur) palette.textPrimary else palette.textMuted,
-                            fontSize = if (isCur) 20.sp else 16.sp,
-                            fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isCur) Color.White else Color.White.copy(alpha = 0.42f),
+                            fontSize = if (isCur) 21.sp else 16.sp,
+                            fontWeight = if (isCur) FontWeight.Bold else FontWeight.SemiBold,
                         )
                         if (showRoman) {
                             extras?.roman?.getOrNull(idx)?.takeIf { it.isNotBlank() }?.let { rom ->
-                                Text(text = rom, color = palette.textSecondary, fontSize = 13.sp)
+                                Text(text = rom, color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
                             }
                         }
                         if (showTrans) {
                             extras?.trans?.getOrNull(idx)?.takeIf { it.isNotBlank() }?.let { tr ->
-                                Text(text = tr, color = palette.accent, fontSize = 14.sp)
+                                Text(text = tr, color = palette.accent, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
@@ -535,10 +559,10 @@ private fun LyricsPanel(
             ) {
                 itemsIndexed(plainLines) { idx, line ->
                     Column {
-                        Text(text = line, color = palette.textPrimary, fontSize = 16.sp)
+                        Text(text = line, color = Color.White, fontSize = 16.sp)
                         if (showRoman) {
                             extras?.roman?.getOrNull(idx)?.takeIf { it.isNotBlank() }?.let { rom ->
-                                Text(text = rom, color = palette.textSecondary, fontSize = 13.sp)
+                                Text(text = rom, color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
                             }
                         }
                         if (showTrans) {

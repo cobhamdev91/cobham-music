@@ -6,7 +6,9 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -28,7 +29,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -42,15 +43,14 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,14 +93,14 @@ fun CoverArtwork(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(cornerRadius))
-            .background(palette.surfaceElevated),
+            .background(palette.surface),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = Icons.Rounded.MusicNote,
             contentDescription = null,
             tint = palette.textMuted,
-            modifier = Modifier.size(size * 0.42f),
+            modifier = Modifier.size(size * 0.34f),
         )
         if (resolved.isNotBlank()) {
             AsyncImage(
@@ -118,6 +119,7 @@ fun TrackRow(
     controller: PlayerController,
     lang: AppLanguage,
     isActive: Boolean = false,
+    compact: Boolean = false,
     onClick: () -> Unit,
     onAddToPlaylist: ((MusicItem) -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -130,26 +132,35 @@ fun TrackRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clip(RoundedCornerShape(10.dp))
             .background(if (isActive) palette.accentSoft else Color.Transparent)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .clickable(onClick = onClick)
+            .padding(
+                horizontal = if (compact) 6.dp else 16.dp,
+                vertical = if (compact) 5.dp else 7.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
-            CoverArtwork(url = item.thumbnail, size = 50.dp, cornerRadius = 8.dp, imagePx = 226)
+            CoverArtwork(
+                url = item.thumbnail,
+                size = if (compact) 46.dp else 48.dp,
+                cornerRadius = 8.dp,
+                imagePx = 226,
+            )
             if (isActive) {
                 Box(
                     modifier = Modifier
-                        .size(50.dp)
+                        .size(if (compact) 46.dp else 48.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color.Black.copy(alpha = 0.55f)),
+                        .background(Color.Black.copy(alpha = 0.52f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.GraphicEq,
                         contentDescription = null,
                         tint = palette.accent,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -159,8 +170,8 @@ fun TrackRow(
             Text(
                 text = item.title,
                 color = if (isActive) palette.accent else palette.textPrimary,
-                fontSize = 15.sp,
-                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -178,28 +189,31 @@ fun TrackRow(
                 Text(
                     text = item.displaySubtitle.ifBlank { item.kind },
                     color = palette.textSecondary,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        if (item.duration.isNotBlank()) {
+        if (!compact && item.duration.isNotBlank()) {
             Spacer(Modifier.width(8.dp))
             Text(
                 text = item.duration,
                 color = palette.textMuted,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
             )
         }
         if (item.playable) {
             Box {
-                IconButton(onClick = { menuExpanded = true }) {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(34.dp),
+                ) {
                     Icon(
-                        imageVector = Icons.Rounded.MoreVert,
+                        imageVector = Icons.Rounded.MoreHoriz,
                         contentDescription = null,
-                        tint = palette.textSecondary,
-                        modifier = Modifier.size(20.dp),
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(19.dp),
                     )
                 }
                 DropdownMenu(
@@ -256,6 +270,10 @@ fun TrackRow(
     }
 }
 
+/**
+ * iOS-style docked Mini Player with razor-thin top progress line, live synced lyric subtitle,
+ * and horizontal swipe gestures for previous/next track.
+ */
 @Composable
 fun MiniPlayerBar(
     controller: PlayerController,
@@ -268,80 +286,119 @@ fun MiniPlayerBar(
     val isLoading by controller.isLoading.collectAsState()
     val pos by controller.positionSecs.collectAsState()
     val dur by controller.durationSecs.collectAsState()
+    val lyrics by controller.lyrics.collectAsState()
+    val offsetMs by controller.lyricsOffsetMs.collectAsState()
+    val errMsg by controller.errorMessage.collectAsState()
 
     val track = item ?: return
     val progress = if (dur > 0.0) (pos / dur).toFloat().coerceIn(0f, 1f) else 0f
 
-    Surface(
+    val liveSubtitle = remember(errMsg, lyrics, pos, offsetMs, track) {
+        when {
+            !errMsg.isNullOrBlank() -> errMsg!!
+            lyrics != null && lyrics!!.isSynced -> {
+                val idx = lyrics!!.activeIndex(pos, offsetMs)
+                val line = idx?.let { lyrics!!.lines.getOrNull(it)?.text }
+                if (!line.isNullOrBlank()) line else track.artists.ifBlank { track.subtitle }
+            }
+            else -> track.artists.ifBlank { track.subtitle }
+        }
+    }
+
+    var dragAccum by remember { mutableFloatStateOf(0f) }
+
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(palette.surface)
+            .border(0.5.dp, palette.border, RoundedCornerShape(13.dp))
+            .pointerInput(track.videoId) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragAccum = 0f },
+                    onDragEnd = {
+                        if (dragAccum < -72f) controller.next()
+                        else if (dragAccum > 72f) controller.previous()
+                        dragAccum = 0f
+                    },
+                    onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
+                )
+            }
             .clickable(onClick = onOpenNowPlaying),
-        color = palette.surfaceElevated,
-        tonalElevation = 6.dp,
     ) {
-        Column {
-            Row(
+        // Razor-thin top progress line matching iOS MiniPlayerBar.swift
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp)
+                .background(Color.White.copy(alpha = 0.11f)),
+        ) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CoverArtwork(url = track.thumbnail, size = 44.dp, cornerRadius = 8.dp, imagePx = 180)
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        color = palette.textPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = track.artists.ifBlank { track.subtitle },
-                        color = palette.textSecondary,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier
-                            .padding(horizontal = 10.dp)
-                            .size(20.dp),
-                        color = palette.accent,
-                        strokeWidth = 2.dp,
-                    )
-                } else {
-                    IconButton(onClick = { controller.togglePlayPause() }) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            tint = palette.textPrimary,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    }
-                }
-                IconButton(onClick = { controller.next() }) {
+                    .fillMaxWidth(progress)
+                    .height(2.5.dp)
+                    .background(palette.accent),
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CoverArtwork(url = track.thumbnail, size = 42.dp, cornerRadius = 8.dp, imagePx = 180)
+            Spacer(Modifier.width(11.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    color = palette.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = liveSubtitle,
+                    color = if (errMsg == null) palette.textSecondary else palette.accent,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .padding(horizontal = 8.dp)
+                        .size(18.dp),
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                IconButton(
+                    onClick = { controller.togglePlayPause() },
+                    modifier = Modifier.size(36.dp),
+                ) {
                     Icon(
-                        imageVector = Icons.Rounded.SkipNext,
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = null,
-                        tint = palette.textPrimary,
+                        tint = Color.White,
                         modifier = Modifier.size(24.dp),
                     )
                 }
             }
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
-                color = palette.accent,
-                trackColor = palette.border,
-            )
+            IconButton(
+                onClick = { controller.next() },
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipNext,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.9f),
+                    modifier = Modifier.size(23.dp),
+                )
+            }
         }
     }
 }
@@ -369,7 +426,7 @@ fun GoogleSignInDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.surface)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {

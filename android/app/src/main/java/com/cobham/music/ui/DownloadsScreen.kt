@@ -1,6 +1,7 @@
 package com.cobham.music.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,14 +28,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobham.music.core.AppLanguage
+import com.cobham.music.core.IosGroupedCard
 import com.cobham.music.core.L10n
 import com.cobham.music.core.LocalCobhamPalette
 import com.cobham.music.core.formatBytes
@@ -65,21 +66,22 @@ fun DownloadsScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
                 text = L10n.t("tab_downloads", lang),
                 color = palette.textPrimary,
-                fontSize = 22.sp,
+                fontSize = 28.sp,
                 fontWeight = FontWeight.Bold,
             )
             if (downloads.isNotEmpty()) {
                 Text(
-                    text = formatBytes(controller.totalDownloadsBytes()),
+                    text = "${downloads.size} • ${formatBytes(controller.totalDownloadsBytes())}",
                     color = palette.textSecondary,
                     fontSize = 13.sp,
+                    modifier = Modifier.padding(bottom = 4.dp),
                 )
             }
         }
@@ -96,7 +98,7 @@ fun DownloadsScreen(
                     imageVector = Icons.Rounded.DownloadForOffline,
                     contentDescription = null,
                     tint = palette.textMuted,
-                    modifier = Modifier.size(60.dp),
+                    modifier = Modifier.size(58.dp),
                 )
                 Spacer(Modifier.height(14.dp))
                 Text(
@@ -112,27 +114,23 @@ fun DownloadsScreen(
         val allItems = downloads.map { it.item }
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 120.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
         ) {
             if (activeDownloads.isNotEmpty()) {
                 item(key = "active_hdr") {
                     Text(
-                        text = L10n.t("downloading", lang),
-                        color = palette.textSecondary,
-                        fontSize = 13.sp,
+                        text = L10n.t("downloading", lang).uppercase(),
+                        color = palette.textMuted,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                     )
                 }
                 items(activeDownloads.values.toList(), key = { "act_${it.item.videoId}" }) { dl ->
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        color = palette.surfaceElevated,
-                        shape = RoundedCornerShape(12.dp),
+                    IosGroupedCard(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
+                        Column(modifier = Modifier.padding(14.dp)) {
                             Text(
                                 text = dl.item.title,
                                 color = palette.textPrimary,
@@ -141,18 +139,18 @@ fun DownloadsScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(8.dp))
                             val frac = dl.fraction
                             if (frac != null) {
                                 LinearProgressIndicator(
                                     progress = { frac },
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
                                     color = palette.accent,
                                     trackColor = palette.border,
                                 )
                             } else {
                                 LinearProgressIndicator(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
                                     color = palette.accent,
                                     trackColor = palette.border,
                                 )
@@ -165,21 +163,35 @@ fun DownloadsScreen(
             if (downloads.isNotEmpty()) {
                 item(key = "dl_actions") {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Button(
                             onClick = { controller.playList(allItems, 0) },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f),
                         ) {
                             Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(L10n.t("play_all", lang))
+                            Text(L10n.t("play_all", lang), color = Color.White, fontWeight = FontWeight.SemiBold)
                         }
-                        OutlinedButton(onClick = { controller.playList(allItems.shuffled(), 0) }) {
-                            Icon(Icons.Rounded.Shuffle, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(L10n.t("shuffle", lang))
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.11f))
+                                .clickable { controller.playList(allItems.shuffled(), 0) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Shuffle, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(L10n.t("shuffle", lang), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
