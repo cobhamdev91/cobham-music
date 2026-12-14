@@ -1,0 +1,18 @@
+[package]
+name = "cobham_mobile_ffi"
+
+[targets.apple]
+deployment_target = "16.0"
+include_architectures = ["arm64"]
+
+[targets.apple.swift]
+module_name = "CobhamMobileCore"
+output = "../../ios/CobhamMusic/Generated"
+
+[targets.android]
+min_sdk = 26
+abis = ["arm64-v8a", "armeabi-v7a"]
+
+[targets.android.kotlin]
+package = "com.cobham.music.generated"
+output = "../../android/app/src/main/java/com/cobham/music/generated"

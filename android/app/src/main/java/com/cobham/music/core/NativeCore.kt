@@ -62,6 +62,9 @@ object NativeCore {
         tracksJson: String,
         saveToPlaylist: Boolean,
     ): String
+    @JvmStatic external fun setPoToken(poToken: String, visitorData: String, ttlSecs: Long): String
+    @JvmStatic external fun clearPoToken(): String
+    @JvmStatic external fun streamHealth(): String
 }
 
 object CoreBridge {
@@ -260,5 +263,27 @@ object CoreBridge {
                 NativeCore.spotifySync(ytmCookie, lang, playlistTitle, encoded, saveToPlaylist),
                 SpotifySyncResult.serializer(),
             )
+        }
+
+    suspend fun setPoToken(
+        poToken: String,
+        visitorData: String = "",
+        ttlSecs: Long = 21_600L,
+    ): Result<PoTokenStatus> =
+        withContext(Dispatchers.IO) {
+            decodeEnvelope(
+                NativeCore.setPoToken(poToken, visitorData, ttlSecs),
+                PoTokenStatus.serializer(),
+            )
+        }
+
+    suspend fun clearPoToken(): Result<PoTokenStatus> =
+        withContext(Dispatchers.IO) {
+            decodeEnvelope(NativeCore.clearPoToken(), PoTokenStatus.serializer())
+        }
+
+    suspend fun streamHealth(): Result<StreamHealthReport> =
+        withContext(Dispatchers.IO) {
+            decodeEnvelope(NativeCore.streamHealth(), StreamHealthReport.serializer())
         }
 }

@@ -30,6 +30,11 @@ const ADTS_RATES: [u32; 13] = [
 const AAC_FRAME_SAMPLES: u64 = 1024;
 const TIMESTAMP_OWNER: &[u8] = b"com.apple.streaming.transportStreamTimestamp\0";
 const MAX_CACHED_SEGMENTS: usize = 6;
+/// Maximum mid-stream playlist refreshes on HTTP 403/410 segment expiry.
+const MAX_HLS_REFRESHES: u32 = 2;
+
+/// Callback invoked when a segment returns HTTP 403/410 to obtain a fresh `(hls_url, user_agent)`.
+pub type RefreshHlsFn = Arc<dyn Fn() -> Result<(String, String), String> + Send + Sync>;
 
 /// Metadata returned when an HLS audio stream opens successfully.
 #[derive(Clone, Debug, Serialize)]
@@ -254,6 +259,8 @@ pub struct HlsAudioStream {
     segments: Vec<(f64, String)>,
     duration_secs: f64,
     cancelled: Arc<AtomicBool>,
+    refresh: Option<RefreshHlsFn>,
+    refreshes_used: u32,
 
     /// Small LRU ring of recently downloaded unpacked segments to make short seeks instant.
     cache: VecDeque<(usize, Vec<u8>)>,
@@ -279,6 +286,19 @@ impl HlsAudioStream {
         user_agent: &str,
         start_secs: f64,
         cancelled: Arc<AtomicBool>,
+    ) -> Result<(Self, HlsStreamInfo), String> {
+        Self::open_with_refresh(http, hls_url, user_agent, start_secs, cancelled, None)
+    }
+
+    /// Opens an HLS audio stream with an optional mid-stream refresh callback invoked
+    /// whenever googlevideo rejects an expired segment URL with HTTP 403 or 410.
+    pub fn open_with_refresh(
+        http: Client,
+        hls_url: &str,
+        user_agent: &str,
+        start_secs: f64,
+        cancelled: Arc<AtomicBool>,
+        refresh: Option<RefreshHlsFn>,
     ) -> Result<(Self, HlsStreamInfo), String> {
         if cancelled.load(Ordering::Relaxed) {
             return Err("stream cancelled".to_owned());
@@ -338,6 +358,8 @@ impl HlsAudioStream {
             segments: playlist.segments,
             duration_secs: playlist.duration,
             cancelled,
+            refresh,
+            refreshes_used: 0,
             cache,
             seg_idx: initial_k,
             seg_data: first_unpacked,
@@ -427,12 +449,7 @@ impl HlsAudioStream {
         let unpacked = if let Some((_, cached)) = self.cache.iter().find(|(idx, _)| *idx == k) {
             cached.clone()
         } else {
-            let url = self
-                .segments
-                .get(k)
-                .map(|(_, u)| u.as_str())
-                .ok_or_else(|| "segment index out of bounds".to_owned())?;
-            let raw = fetch_segment(&self.http, url, &self.user_agent)?;
+            let raw = self.fetch_segment_with_refresh(k)?;
             let unpacked = unpack_segment(raw)?;
             if self.cache.len() >= MAX_CACHED_SEGMENTS {
                 self.cache.pop_front();
@@ -450,6 +467,45 @@ impl HlsAudioStream {
             (Some(t), Some(b)) if t >= b => t - b,
             _ => self.segments[k].0,
         })
+    }
+
+    fn fetch_segment_with_refresh(&mut self, k: usize) -> Result<Vec<u8>, String> {
+        loop {
+            let url = self
+                .segments
+                .get(k)
+                .map(|(_, u)| u.as_str())
+                .ok_or_else(|| "segment index out of bounds".to_owned())?;
+            match fetch_segment(&self.http, url, &self.user_agent) {
+                Ok(bytes) => return Ok(bytes),
+                Err(err)
+                    if is_refreshable_segment_error(&err)
+                        && self.refreshes_used < MAX_HLS_REFRESHES
+                        && self.refresh.is_some() =>
+                {
+                    let Some(refresh_fn) = self.refresh.clone() else {
+                        return Err(err);
+                    };
+                    self.refreshes_used += 1;
+                    log::info!(
+                        "HLS segment {k} hit {err}; refreshing playlist ({}/{})",
+                        self.refreshes_used,
+                        MAX_HLS_REFRESHES
+                    );
+                    let (fresh_hls_url, fresh_ua) = refresh_fn()?;
+                    let fresh_playlist =
+                        fetch_media_playlist(&self.http, &fresh_hls_url, &fresh_ua)?;
+                    if k >= fresh_playlist.segments.len() {
+                        return Err("refreshed HLS playlist shorter than current position".to_owned());
+                    }
+                    self.segments = fresh_playlist.segments;
+                    self.duration_secs = fresh_playlist.duration;
+                    self.user_agent = fresh_ua;
+                    self.cache.clear();
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     fn next_adts_payload(&mut self) -> Result<Option<Vec<u8>>, String> {
@@ -542,6 +598,10 @@ fn fetch_media_playlist(
         return parse_media_playlist(&base, &text);
     }
     Err("HLS playlist redirect depth exceeded".to_owned())
+}
+
+fn is_refreshable_segment_error(err: &str) -> bool {
+    err.contains("HTTP 403") || err.contains("HTTP 410")
 }
 
 fn fetch_segment(http: &Client, url: &str, user_agent: &str) -> Result<Vec<u8>, String> {

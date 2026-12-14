@@ -7,41 +7,19 @@
 //! HTTP clients are pooled globally via `LazyLock` so consecutive iOS calls
 //! reuse TLS sessions and HTTP/2 connections instead of handshaking per call.
 
-use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
 
-use cobham_core::api::{Client, Filter, HttpClient, Item};
+use cobham_core::api::Item;
 use cobham_core::eq;
-use cobham_core::hls_audio;
 use cobham_core::innertube_stream;
+use cobham_core::mobile_facade::{
+    self, API_HTTP, STREAM_HTTP, api_client, api_client_gl, audio_streams, parse_filter,
+    parse_quality,
+};
 use cobham_core::sponsorblock;
 use cobham_core::spotify;
-use cobham_core::stream::{self, AudioQuality};
 use cobham_core::translate;
 use serde::Serialize;
-
-static API_HTTP: LazyLock<HttpClient> = LazyLock::new(Client::build_http_client);
-static STREAM_HTTP: LazyLock<HttpClient> = LazyLock::new(stream::http_client);
-
-struct AudioStreamSlot {
-    cancelled: Arc<AtomicBool>,
-    stream: Arc<Mutex<hls_audio::HlsAudioStream>>,
-}
-
-static STREAM_NEXT_ID: AtomicU64 = AtomicU64::new(1);
-static AUDIO_STREAMS: LazyLock<Mutex<HashMap<u64, AudioStreamSlot>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-#[derive(Serialize)]
-struct OpenAudioStreamResponse {
-    handle: u64,
-    sample_rate: u32,
-    channels: u16,
-    duration_secs: f64,
-    actual_start_secs: f64,
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -62,6 +40,22 @@ fn to_c_json<T: Serialize>(res: Result<T, String>) -> *mut c_char {
         .into_raw()
 }
 
+/// Shields an `extern "C"` entrypoint with `catch_unwind` so a Rust panic never crosses FFI.
+fn guarded_c_json<T: Serialize, F: FnOnce() -> Result<T, String>>(f: F) -> *mut c_char {
+    let res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("unknown panic");
+            Err(format!("core panic: {msg}"))
+        }
+    };
+    to_c_json(res)
+}
+
 /// # Safety
 /// `ptr` must be null or point to a valid NUL-terminated UTF-8 string.
 unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> &'a str {
@@ -69,49 +63,6 @@ unsafe fn cstr_to_str<'a>(ptr: *const c_char) -> &'a str {
         return "";
     }
     unsafe { CStr::from_ptr(ptr) }.to_str().unwrap_or("")
-}
-
-fn normalize_hl(lang: &str) -> &'static str {
-    let lower = lang.trim().to_ascii_lowercase();
-    if lower == "vi" || lower.starts_with("vi-") {
-        "vi"
-    } else if lower == "zh-tw" || lower == "zh-hant" {
-        "zh-TW"
-    } else if lower == "zh-cn" || lower == "zh-hans" || lower == "zh" {
-        "zh-CN"
-    } else if lower == "ja" || lower.starts_with("ja-") {
-        "ja"
-    } else if lower == "ko" || lower.starts_with("ko-") {
-        "ko"
-    } else {
-        "en"
-    }
-}
-
-fn api_client(cookie: &str, lang: &str) -> Client {
-    Client::with_http_locale(API_HTTP.clone(), cookie, normalize_hl(lang), "")
-}
-
-fn api_client_gl(cookie: &str, lang: &str, gl: &str) -> Client {
-    Client::with_http_locale(API_HTTP.clone(), cookie, normalize_hl(lang), gl)
-}
-
-fn parse_filter(raw: &str) -> Filter {
-    match raw.to_ascii_lowercase().as_str() {
-        "videos" => Filter::Videos,
-        "albums" => Filter::Albums,
-        "artists" => Filter::Artists,
-        "playlists" => Filter::Playlists,
-        _ => Filter::Songs,
-    }
-}
-
-fn parse_quality(raw: &str) -> AudioQuality {
-    match raw.to_ascii_lowercase().as_str() {
-        "low" => AudioQuality::Low,
-        "medium" => AudioQuality::Medium,
-        _ => AudioQuality::High,
-    }
 }
 
 /// Frees a JSON string previously returned by any `cobham_*` function.
@@ -742,34 +693,60 @@ pub unsafe extern "C" fn cobham_audio_stream_open(
     user_agent: *const c_char,
     start_secs: f64,
 ) -> *mut c_char {
-    let url = unsafe { cstr_to_str(hls_url) };
-    let ua = unsafe { cstr_to_str(user_agent) };
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let res = hls_audio::HlsAudioStream::open(
-        STREAM_HTTP.clone(),
-        url,
-        ua,
-        start_secs,
-        cancelled.clone(),
-    )
-    .map(|(stream, info)| {
-        let handle = STREAM_NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let slot = AudioStreamSlot {
-            cancelled,
-            stream: Arc::new(Mutex::new(stream)),
-        };
-        if let Ok(mut map) = AUDIO_STREAMS.lock() {
-            map.insert(handle, slot);
-        }
-        OpenAudioStreamResponse {
-            handle,
-            sample_rate: info.sample_rate,
-            channels: info.channels,
-            duration_secs: info.duration_secs,
-            actual_start_secs: info.actual_start_secs,
-        }
-    });
-    to_c_json(res)
+    let url = unsafe { cstr_to_str(hls_url) }.to_owned();
+    let ua = unsafe { cstr_to_str(user_agent) }.to_owned();
+    guarded_c_json(move || audio_streams().open(&url, &ua, start_secs))
+}
+
+/// Opens a gapless HLS AAC streaming PCM decoder with automatic mid-stream 403/410
+/// playlist refresh using `video_id`, `cookie`, and `quality`.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_audio_stream_open_v2(
+    hls_url: *const c_char,
+    user_agent: *const c_char,
+    start_secs: f64,
+    video_id: *const c_char,
+    cookie: *const c_char,
+    quality: *const c_char,
+) -> *mut c_char {
+    let url = unsafe { cstr_to_str(hls_url) }.to_owned();
+    let ua = unsafe { cstr_to_str(user_agent) }.to_owned();
+    let vid = unsafe { cstr_to_str(video_id) }.to_owned();
+    let c = unsafe { cstr_to_str(cookie) }.to_owned();
+    let q = parse_quality(unsafe { cstr_to_str(quality) });
+    guarded_c_json(move || {
+        audio_streams().open_with_refresh(&url, &ua, start_secs, vid, c, q)
+    })
+}
+
+/// Stores a WebView-minted Proof-of-Origin (PO) token in the shared core cache.
+///
+/// # Safety
+/// `po_token` and `visitor_data` must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_set_po_token(
+    po_token: *const c_char,
+    visitor_data: *const c_char,
+    ttl_secs: u64,
+) -> *mut c_char {
+    let tok = unsafe { cstr_to_str(po_token) }.to_owned();
+    let vd = unsafe { cstr_to_str(visitor_data) }.to_owned();
+    guarded_c_json(move || mobile_facade::set_webview_po_token(&tok, &vd, ttl_secs))
+}
+
+/// Clears any cached PO-Token in the shared core store.
+#[unsafe(no_mangle)]
+pub extern "C" fn cobham_clear_po_token() -> *mut c_char {
+    guarded_c_json(|| Ok(mobile_facade::clear_po_token()))
+}
+
+/// Returns current PO-Token + InnerTube client circuit breaker health diagnostics.
+#[unsafe(no_mangle)]
+pub extern "C" fn cobham_stream_health() -> *mut c_char {
+    guarded_c_json(|| Ok(mobile_facade::stream_health_report()))
 }
 
 /// Reads decoded interleaved `f32` PCM samples into `out_pcm` (capacity `max_samples` floats).
@@ -786,25 +763,12 @@ pub unsafe extern "C" fn cobham_audio_stream_read(
     if out_pcm.is_null() || max_samples == 0 {
         return -1;
     }
-    let stream_arc = {
-        let Ok(map) = AUDIO_STREAMS.lock() else {
-            return -1;
-        };
-        let Some(slot) = map.get(&handle) else {
-            return -1;
-        };
-        if slot.cancelled.load(Ordering::Relaxed) {
-            return -1;
-        }
-        slot.stream.clone()
-    };
     let slice = unsafe { std::slice::from_raw_parts_mut(out_pcm, max_samples as usize) };
-    let Ok(mut stream) = stream_arc.lock() else {
-        return -1;
-    };
-    match stream.read_frames(slice) {
-        Ok(frames) => frames.min(i32::MAX as usize) as i32,
-        Err(_) => -1,
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        audio_streams().read_into(handle, slice)
+    })) {
+        Ok(Ok(frames)) => frames.min(i32::MAX as usize) as i32,
+        _ => -1,
     }
 }
 
@@ -812,32 +776,18 @@ pub unsafe extern "C" fn cobham_audio_stream_read(
 /// Returns actual landed timestamp in seconds (`>= 0.0`) or `-1.0` on error.
 #[unsafe(no_mangle)]
 pub extern "C" fn cobham_audio_stream_seek(handle: u64, target_secs: f64) -> f64 {
-    let stream_arc = {
-        let Ok(map) = AUDIO_STREAMS.lock() else {
-            return -1.0;
-        };
-        let Some(slot) = map.get(&handle) else {
-            return -1.0;
-        };
-        if slot.cancelled.load(Ordering::Relaxed) {
-            return -1.0;
-        }
-        slot.stream.clone()
-    };
-    let Ok(mut stream) = stream_arc.lock() else {
-        return -1.0;
-    };
-    stream.seek(target_secs).unwrap_or(-1.0)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        audio_streams().seek(handle, target_secs).unwrap_or(-1.0)
+    }))
+    .unwrap_or(-1.0)
 }
 
 /// Cancels and closes an open HLS audio stream handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn cobham_audio_stream_close(handle: u64) {
-    if let Ok(mut map) = AUDIO_STREAMS.lock()
-        && let Some(slot) = map.remove(&handle)
-    {
-        slot.cancelled.store(true, Ordering::Relaxed);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        audio_streams().close(handle);
+    }));
 }
 
 /// Fetches the connected Spotify account profile using an `sp_dc` cookie or Bearer token.
@@ -906,6 +856,7 @@ pub unsafe extern "C" fn cobham_spotify_sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cobham_core::mobile_facade::normalize_hl;
 
     #[test]
     fn ffi_rejects_invalid_video_id_and_frees_cleanly() {
@@ -979,5 +930,26 @@ mod tests {
         );
         assert!(cobham_audio_stream_seek(999_999, 10.0) < 0.0);
         cobham_audio_stream_close(999_999);
+    }
+
+    #[test]
+    fn ffi_po_token_and_stream_health_roundtrip() {
+        let tok = CString::new("MnS-ios_ffi_test_token").unwrap();
+        let vd = CString::new("Cgt2aXNpdG9y").unwrap();
+        let set_ptr = unsafe { cobham_set_po_token(tok.as_ptr(), vd.as_ptr(), 300) };
+        let set_json = unsafe { CStr::from_ptr(set_ptr) }.to_str().unwrap().to_owned();
+        unsafe { cobham_free_string(set_ptr) };
+        assert!(set_json.contains(r#""active":true"#), "unexpected: {set_json}");
+
+        let health_ptr = cobham_stream_health();
+        let health_json = unsafe { CStr::from_ptr(health_ptr) }.to_str().unwrap().to_owned();
+        unsafe { cobham_free_string(health_ptr) };
+        assert!(health_json.contains("vision_os"));
+        assert!(health_json.contains("android_vr"));
+
+        let clr_ptr = cobham_clear_po_token();
+        let clr_json = unsafe { CStr::from_ptr(clr_ptr) }.to_str().unwrap().to_owned();
+        unsafe { cobham_free_string(clr_ptr) };
+        assert!(clr_json.contains(r#""active":false"#), "unexpected: {clr_json}");
     }
 }

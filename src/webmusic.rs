@@ -388,8 +388,10 @@ impl Session {
 
     /// The web player's answer for `video_id`, if it's playable. `sts`: the player
     /// script's signature timestamp, see [`player_body`].
-    async fn player(&self, http: &reqwest::Client, video_id: &str, sts: u32) -> anyhow::Result<Value> {
-        let resp = self.post(http, "https://music.youtube.com", "player", ("67", VERSION, UA), player_body(video_id, sts)).await?;
+    async fn player(&self, http: &reqwest::Client, video_id: &str, sts: u32, po_token: Option<&str>) -> anyhow::Result<Value> {
+        let resp = self
+            .post(http, "https://music.youtube.com", "player", ("67", VERSION, UA), player_body(video_id, sts, po_token))
+            .await?;
         let status = &resp["playabilityStatus"];
         if status["status"] != "OK" {
             return Err(crate::innertube::Refused {
@@ -409,13 +411,15 @@ impl Session {
     /// the solver's own time limit, and a failure isn't retried for 10 minutes.
     pub async fn feed(&self, http: &reqwest::Client, solver: &Solver, video_id: &str) -> anyhow::Result<Option<Feed>> {
         let player = solver.player(http).await?;
-        feed_of(&self.player(http, video_id, player.sts).await?)
+        feed_of(&self.player(http, video_id, player.sts, None).await?)
     }
 
     /// The stream `pick_format` takes for `want`.
     pub async fn audio_stream(&self, http: &reqwest::Client, solver: &Solver, video_id: &str, want: Want) -> anyhow::Result<Audio> {
         let player = solver.player(http).await?;
-        let resp = self.player(http, video_id, player.sts).await?;
+        let pot = crate::pot::active_or_hydrate(http, self.visitor_data.as_deref()).await;
+        let pot_str = pot.as_ref().map(|e| e.po_token.as_str());
+        let resp = self.player(http, video_id, player.sts, pot_str).await?;
         if let Some(feed) = feed_of(&resp)? {
             return Ok(Audio::Feed(feed));
         }
@@ -449,7 +453,8 @@ impl Session {
             pairs.push((sp, sig));
         }
         url.query_pairs_mut().clear().extend_pairs(pairs);
-        Ok(Audio::YouTube(Stream { url: url.into(), size, duration_ms, loudness_db, opus: is_opus(f) }))
+        let final_url = cobham_core::innertube_protocol::append_po_token_to_url(url.as_str(), pot_str);
+        Ok(Audio::YouTube(Stream { url: final_url, size, duration_ms, loudness_db, opus: is_opus(f) }))
     }
 }
 
@@ -469,15 +474,19 @@ pub struct Feed {
 /// The web player's request for `video_id`. Without `sts` (the player script's
 /// signature timestamp) it answers "UNPLAYABLE: The page needs to be reloaded", for an
 /// episode of a podcast added by RSS too.
-fn player_body(video_id: &str, sts: u32) -> Value {
-    json!({
+fn player_body(video_id: &str, sts: u32, po_token: Option<&str>) -> Value {
+    let mut body = json!({
         // English: why it can't play is matched as English text (`ui::responses`).
         "context": {"client": {"clientName": "WEB_REMIX", "clientVersion": VERSION, "hl": ENGLISH.hl, "gl": ENGLISH.gl}},
         "videoId": video_id,
         "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS", "signatureTimestamp": sts}},
         "contentCheckOk": true,
         "racyCheckOk": true,
-    })
+    });
+    if let Some(pot) = po_token.map(str::trim).filter(|s| !s.is_empty()) {
+        body["serviceIntegrityDimensions"] = json!({ "poToken": pot });
+    }
+    body
 }
 
 /// The web player's `isExternallyHostedPodcast`: its one progressive format is the
@@ -553,10 +562,14 @@ mod tests {
     #[test]
     fn the_player_is_asked_with_the_signature_timestamp() {
         // An RSS episode's lookup too: without it, "The page needs to be reloaded".
-        let body = player_body("M77cW_SUPm4", 20412);
+        let body = player_body("M77cW_SUPm4", 20412, None);
         assert_eq!(body["videoId"], "M77cW_SUPm4");
         assert_eq!(body["playbackContext"]["contentPlaybackContext"]["signatureTimestamp"], 20412);
         assert_eq!(body["context"]["client"]["clientName"], "WEB_REMIX");
+        assert!(body.get("serviceIntegrityDimensions").is_none());
+
+        let with_pot = player_body("M77cW_SUPm4", 20412, Some("MnS-testPot"));
+        assert_eq!(with_pot["serviceIntegrityDimensions"]["poToken"], "MnS-testPot");
     }
 
     #[test]
