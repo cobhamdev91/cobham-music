@@ -51,6 +51,12 @@ object AppUpdater {
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
+    fun dismissBanner() {
+        if (_state.value is UpdateState.Available) {
+            _state.value = UpdateState.Idle
+        }
+    }
+
     fun checkForUpdate(silent: Boolean = false) {
         if (_state.value is UpdateState.Checking || _state.value is UpdateState.Downloading) return
         if (!silent) {

@@ -120,6 +120,7 @@ class MainActivity : ComponentActivity() {
         val controller = PlayerController.getInstance(applicationContext)
         controller.ensureMediaSessionConnected()
 
+        controller.ensureMediaSessionConnected()
         setContent {
             CobhamRoot(controller = controller)
         }
@@ -141,7 +142,12 @@ private fun CobhamRoot(controller: PlayerController) {
     val toastMsg by controller.toastMessage.collectAsState()
     val updateState by AppUpdater.state.collectAsState()
 
+    LaunchedEffect(Unit) {
+        AppUpdater.checkForUpdate(silent = true)
+    }
+
     var selectedTab by remember { mutableIntStateOf(0) }
+    var dismissedUpdateBanner by remember { mutableStateOf(false) }
     var showNowPlaying by remember { mutableStateOf(false) }
     var showAudioEffects by remember { mutableStateOf(false) }
     var showSignIn by remember { mutableStateOf(false) }
