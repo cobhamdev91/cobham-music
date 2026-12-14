@@ -1,0 +1,16 @@
+[package]
+name = "cobham-android-jni"
+version = "0.6.0"
+edition = "2024"
+description = "JNI dynamic library bridge exposing Cobham Music core to native Kotlin/Compose on Android"
+publish = false
+
+[lib]
+name = "cobham_android_jni"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cobham-core = { path = "../cobham-core" }
+jni = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -884,6 +884,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cobham-android-jni"
+version = "0.6.0"
+dependencies = [
+ "cobham-core",
+ "jni 0.21.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cobham-core"
 version = "0.6.0"
 dependencies = [

@@ -1,0 +1,519 @@
+package com.cobham.music.ui
+
+import android.annotation.SuppressLint
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import com.cobham.music.core.AppLanguage
+import com.cobham.music.core.CoreBridge
+import com.cobham.music.core.ImageUrl
+import com.cobham.music.core.L10n
+import com.cobham.music.core.LocalCobhamPalette
+import com.cobham.music.core.MusicItem
+import com.cobham.music.player.PlayerController
+import kotlinx.coroutines.launch
+
+@Composable
+fun CoverArtwork(
+    url: String,
+    size: Dp,
+    cornerRadius: Dp = 10.dp,
+    imagePx: Int = 360,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalCobhamPalette.current
+    val resolved = remember(url, imagePx) { ImageUrl.sized(url, imagePx) }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(palette.surfaceElevated),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.MusicNote,
+            contentDescription = null,
+            tint = palette.textMuted,
+            modifier = Modifier.size(size * 0.42f),
+        )
+        if (resolved.isNotBlank()) {
+            AsyncImage(
+                model = resolved,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+@Composable
+fun TrackRow(
+    item: MusicItem,
+    controller: PlayerController,
+    lang: AppLanguage,
+    isActive: Boolean = false,
+    onClick: () -> Unit,
+    onAddToPlaylist: ((MusicItem) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalCobhamPalette.current
+    val downloads by controller.downloads.collectAsState()
+    val downloaded = remember(downloads, item.videoId) { downloads.any { it.videoId == item.videoId } }
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .background(if (isActive) palette.accentSoft else Color.Transparent)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box {
+            CoverArtwork(url = item.thumbnail, size = 50.dp, cornerRadius = 8.dp, imagePx = 226)
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.55f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                color = if (isActive) palette.accent else palette.textPrimary,
+                fontSize = 15.sp,
+                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (downloaded) {
+                    Icon(
+                        imageVector = Icons.Rounded.DownloadDone,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    text = item.displaySubtitle.ifBlank { item.kind },
+                    color = palette.textSecondary,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (item.duration.isNotBlank()) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = item.duration,
+                color = palette.textMuted,
+                fontSize = 12.sp,
+            )
+        }
+        if (item.playable) {
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = null,
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(L10n.t("play_next", lang)) },
+                        leadingIcon = { Icon(Icons.Rounded.PlayArrow, null) },
+                        onClick = {
+                            menuExpanded = false
+                            controller.playNext(item)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(L10n.t("add_to_queue", lang)) },
+                        leadingIcon = { Icon(Icons.Rounded.QueueMusic, null) },
+                        onClick = {
+                            menuExpanded = false
+                            controller.enqueue(item)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(L10n.t("start_radio", lang)) },
+                        leadingIcon = { Icon(Icons.Rounded.Radio, null) },
+                        onClick = {
+                            menuExpanded = false
+                            controller.startRadio(item)
+                        },
+                    )
+                    if (!downloaded) {
+                        DropdownMenuItem(
+                            text = { Text(L10n.t("download", lang)) },
+                            leadingIcon = { Icon(Icons.Rounded.Download, null) },
+                            onClick = {
+                                menuExpanded = false
+                                controller.downloadTrack(item)
+                            },
+                        )
+                    }
+                    if (controller.isSignedIn && onAddToPlaylist != null) {
+                        DropdownMenuItem(
+                            text = { Text(L10n.t("add_to_playlist", lang)) },
+                            leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onAddToPlaylist(item)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MiniPlayerBar(
+    controller: PlayerController,
+    onOpenNowPlaying: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalCobhamPalette.current
+    val item by controller.currentItem.collectAsState()
+    val isPlaying by controller.isPlaying.collectAsState()
+    val isLoading by controller.isLoading.collectAsState()
+    val pos by controller.positionSecs.collectAsState()
+    val dur by controller.durationSecs.collectAsState()
+
+    val track = item ?: return
+    val progress = if (dur > 0.0) (pos / dur).toFloat().coerceIn(0f, 1f) else 0f
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onOpenNowPlaying),
+        color = palette.surfaceElevated,
+        tonalElevation = 6.dp,
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CoverArtwork(url = track.thumbnail, size = 44.dp, cornerRadius = 8.dp, imagePx = 180)
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        color = palette.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = track.artists.ifBlank { track.subtitle },
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .padding(horizontal = 10.dp)
+                            .size(20.dp),
+                        color = palette.accent,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    IconButton(onClick = { controller.togglePlayPause() }) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                }
+                IconButton(onClick = { controller.next() }) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = null,
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+                color = palette.accent,
+                trackColor = palette.border,
+            )
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun GoogleSignInDialog(
+    lang: AppLanguage,
+    onCookieCaptured: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalCobhamPalette.current
+    var captured by remember { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.bg),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.surface)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = L10n.t("sign_in_title", lang),
+                        color = palette.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 16.sp,
+                    )
+                    Text(
+                        text = L10n.t("sign_in_hint", lang),
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = palette.textPrimary)
+                }
+            }
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                factory = { ctx ->
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.userAgentString =
+                            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        webChromeClient = WebChromeClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                if (captured) return
+                                val cm = CookieManager.getInstance()
+                                cm.flush()
+                                val ytCookie = cm.getCookie("https://music.youtube.com") ?: ""
+                                if (ytCookie.contains("SAPISID=") || ytCookie.contains("__Secure-3PAPISID=")) {
+                                    captured = true
+                                    onCookieCaptured(ytCookie)
+                                }
+                            }
+                        }
+                        loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F")
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+fun AddToPlaylistDialog(
+    item: MusicItem,
+    controller: PlayerController,
+    lang: AppLanguage,
+    onDismiss: () -> Unit,
+) {
+    val cookie by controller.cookie.collectAsState()
+    val scope = rememberCoroutineScope()
+    var playlists by remember { mutableStateOf<List<MusicItem>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var newTitle by remember { mutableStateOf("") }
+    var creating by remember { mutableStateOf(false) }
+
+    LaunchedEffect(cookie) {
+        loading = true
+        CoreBridge.libraryPlaylists(cookie, controller.effectiveLangCode).onSuccess {
+            playlists = it
+        }
+        loading = false
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(L10n.t("add_to_playlist", lang)) },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = newTitle,
+                        onValueChange = { newTitle = it },
+                        placeholder = { Text(L10n.t("playlist_name", lang)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        enabled = newTitle.isNotBlank() && !creating,
+                        onClick = {
+                            creating = true
+                            scope.launch {
+                                CoreBridge.createPlaylist(cookie, controller.effectiveLangCode, newTitle.trim(), item.videoId)
+                                    .onSuccess {
+                                        controller.showToast("${L10n.t("new_playlist", lang)}: ${newTitle.trim()}")
+                                        onDismiss()
+                                    }
+                                creating = false
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                if (loading) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.height(220.dp)) {
+                        items(playlists, key = { it.stableId }) { pl ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val pid = pl.browseId.removePrefix("VL")
+                                        scope.launch {
+                                            CoreBridge.addToPlaylist(cookie, controller.effectiveLangCode, pid, item.videoId)
+                                                .onSuccess {
+                                                    controller.showToast("${pl.title}: +1")
+                                                    onDismiss()
+                                                }
+                                        }
+                                    }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CoverArtwork(url = pl.thumbnail, size = 40.dp, cornerRadius = 6.dp, imagePx = 128)
+                                Spacer(Modifier.width(10.dp))
+                                Text(pl.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(L10n.t("close", lang)) }
+        },
+    )
+}

@@ -9,7 +9,7 @@ description = "Lightweight native YouTube Music client by Cobham"
 publish = false
 
 [workspace]
-members = [".", "crates/cobham-core", "crates/cobham-ios-ffi"]
+members = [".", "crates/cobham-core", "crates/cobham-ios-ffi", "crates/cobham-android-jni"]
 
 [[bin]]
 name = "cobham-music"
