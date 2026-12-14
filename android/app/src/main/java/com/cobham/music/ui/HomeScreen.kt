@@ -55,6 +55,7 @@ import com.cobham.music.core.AppLanguage
 import com.cobham.music.core.ArtistPage
 import com.cobham.music.core.BrowsePage
 import com.cobham.music.core.CoreBridge
+import com.cobham.music.core.IosHorizontalPillRow
 import com.cobham.music.core.IosPillChip
 import com.cobham.music.core.IosSegmentedControl
 import com.cobham.music.core.L10n
@@ -198,32 +199,28 @@ fun HomeScreen(
                 }
             } else if (section == 0) {
                 val data = feed
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 28.dp),
-                ) {
-                    if (data != null && data.chips.isNotEmpty()) {
-                        item(key = "mood_chips") {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                items(data.chips, key = { "${it.title}_${it.params}" }) { chip ->
-                                    val active = chip.selected || (selectedMoodParams.isNotEmpty() && selectedMoodParams == chip.params)
-                                    IosPillChip(
-                                        label = chip.title,
-                                        selected = active,
-                                        onClick = {
-                                            val next = if (active) "" else chip.params
-                                            selectedMoodParams = next
-                                            loadHome(next)
-                                        },
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(6.dp))
+                if (data != null && data.chips.isNotEmpty()) {
+                    IosHorizontalPillRow(modifier = Modifier.padding(bottom = 6.dp)) {
+                        data.chips.forEach { chip ->
+                            val active = chip.selected || (selectedMoodParams.isNotEmpty() && selectedMoodParams == chip.params)
+                            IosPillChip(
+                                label = chip.title,
+                                selected = active,
+                                onClick = {
+                                    val next = if (active) "" else chip.params
+                                    selectedMoodParams = next
+                                    loadHome(next)
+                                },
+                            )
                         }
                     }
+                }
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(bottom = 28.dp),
+                ) {
                     val shelves = data?.shelves.orEmpty()
                     items(shelves, key = { "${it.title}_${it.items.size}" }) { shelf ->
                         ShelfBlock(

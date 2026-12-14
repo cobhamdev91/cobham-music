@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobham.music.core.AppLanguage
 import com.cobham.music.core.CoreBridge
+import com.cobham.music.core.IosHorizontalPillRow
 import com.cobham.music.core.IosPillChip
 import com.cobham.music.core.L10n
 import com.cobham.music.core.LocalCobhamPalette
@@ -178,11 +179,8 @@ fun SearchScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(SearchFilterOption.entries) { opt ->
+        IosHorizontalPillRow {
+            SearchFilterOption.entries.forEach { opt ->
                 IosPillChip(
                     label = L10n.t("filter_${opt.raw}", lang),
                     selected = filter == opt,

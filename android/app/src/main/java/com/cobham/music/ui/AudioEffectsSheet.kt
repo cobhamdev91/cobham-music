@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.cobham.music.core.AppLanguage
 import com.cobham.music.core.DspStatus
 import com.cobham.music.core.IosGroupedCard
+import com.cobham.music.core.IosHorizontalPillRow
 import com.cobham.music.core.IosPillChip
 import com.cobham.music.core.L10n
 import com.cobham.music.core.LocalCobhamPalette
@@ -285,8 +286,8 @@ fun AudioEffectsSheet(
                                 "studio" to L10n.t("cat_studio", lang),
                                 "headphone" to L10n.t("cat_headphone", lang),
                             )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(cats) { (catId, label) ->
+                            IosHorizontalPillRow(horizontalPaddingDp = 0) {
+                                cats.forEach { (catId, label) ->
                                     IosPillChip(
                                         label = label,
                                         selected = selectedCategory == catId,
@@ -295,10 +296,10 @@ fun AudioEffectsSheet(
                                 }
                             }
 
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(6.dp))
 
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(filteredPresets, key = { it.id }) { preset ->
+                            IosHorizontalPillRow(horizontalPaddingDp = 0) {
+                                filteredPresets.forEach { preset ->
                                     IosPillChip(
                                         label = L10n.eqPresetName(preset.id, lang),
                                         selected = eq.presetId == preset.id,

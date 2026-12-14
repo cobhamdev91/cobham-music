@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobham.music.core.AppLanguage
 import com.cobham.music.core.CoreBridge
+import com.cobham.music.core.IosHorizontalPillRow
 import com.cobham.music.core.IosPillChip
 import com.cobham.music.core.L10n
 import com.cobham.music.core.LocalCobhamPalette
@@ -173,11 +174,8 @@ fun LibraryScreen(
             }
         }
 
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            itemsIndexed(tabs) { idx, label ->
+        IosHorizontalPillRow {
+            tabs.forEachIndexed { idx, label ->
                 IosPillChip(
                     label = label,
                     selected = section == idx,
