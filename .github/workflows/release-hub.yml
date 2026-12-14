@@ -22,8 +22,8 @@ env:
   RELEASE_REPO: cobhamdev91/cobham-releases
 
 jobs:
-  prepare:
-    name: Validate Manifest & Run Rust Checks
+  meta:
+    name: Validate Manifest & Release Metadata
     runs-on: ubuntu-24.04
     outputs:
       app_id: ${{ steps.meta.outputs.app_id }}
@@ -33,19 +33,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux audio and desktop headers
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev libdbus-1-dev
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Format, Clippy & Unit Tests
-        run: |
-          cargo fmt -p cobham-core -p cobham-ios-ffi -- --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
-
       - name: Inspect cobham-app.json
         id: meta
         env:
@@ -54,7 +41,7 @@ jobs:
           GITHUB_REF_TYPE: ${{ github.ref_type }}
         run: |
           python3 - <<'PY'
-          import json, os, re
+          import json, os
           from pathlib import Path
 
           m = json.loads(Path("cobham-app.json").read_text(encoding="utf-8"))
@@ -75,9 +62,34 @@ jobs:
               fh.write(f"release_tag={release_tag}\n")
           PY
 
+  checks:
+    name: Format, Clippy & Unit Tests
+    needs: meta
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux audio and desktop headers
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev libdbus-1-dev nasm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-checks
+          save-if: "true"
+
+      - name: Format, Clippy & Unit Tests
+        run: |
+          cargo fmt -p cobham-core -p cobham-ios-ffi -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
   build:
     name: Build ${{ matrix.platform }}
-    needs: prepare
+    needs: meta
     strategy:
       fail-fast: false
       matrix:
@@ -90,9 +102,13 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             bin: cobham-music.exe
-          - platform: darwin-both
+          - platform: darwin-arm64
             os: macos-latest
             target: aarch64-apple-darwin
+            bin: cobham-music
+          - platform: darwin-amd64
+            os: macos-latest
+            target: x86_64-apple-darwin
             bin: cobham-music
     runs-on: ${{ matrix.os }}
     steps:
@@ -100,7 +116,7 @@ jobs:
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev libdbus-1-dev zstd
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev libdbus-1-dev nasm zstd
 
       - name: Install Windows zstd
         if: runner.os == 'Windows'
@@ -118,44 +134,41 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'darwin-both' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
+          targets: ${{ matrix.target }}
 
-      - name: Build & package .tar.zst bundle(s)
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-release-${{ matrix.platform }}
+          save-if: "true"
+
+      - name: Build & package .tar.zst bundle
         shell: bash
         env:
-          APP_ID: ${{ needs.prepare.outputs.app_id }}
-          APP_VERSION: ${{ needs.prepare.outputs.version }}
+          APP_ID: ${{ needs.meta.outputs.app_id }}
+          APP_VERSION: ${{ needs.meta.outputs.version }}
           PLATFORM: ${{ matrix.platform }}
           TARGET: ${{ matrix.target }}
           BIN_NAME: ${{ matrix.bin }}
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 4
         run: |
           set -euo pipefail
-          package_one() {
-            local plat="$1"
-            local tgt="$2"
-            cargo build --release --target "${tgt}" --bin cobham-music
-            local stage="stage-${plat}"
-            mkdir -p "${stage}/build"
-            cp "target/${tgt}/release/${BIN_NAME}" "${stage}/${BIN_NAME}"
-            cp cobham-app.json "${stage}/cobham-app.json"
-            cp build/appicon.png "${stage}/build/appicon.png"
-            tar -C "${stage}" -cf - . | zstd -19 -o "${APP_ID}-${APP_VERSION}-${plat}.tar.zst"
-          }
-          if [ "${PLATFORM}" = "darwin-both" ]; then
-            package_one "darwin-arm64" "aarch64-apple-darwin"
-            package_one "darwin-amd64" "x86_64-apple-darwin"
-          else
-            package_one "${PLATFORM}" "${TARGET}"
-          fi
+          cargo build --release --target "${TARGET}" --bin cobham-music
+          stage="stage-${PLATFORM}"
+          mkdir -p "${stage}/build"
+          cp "target/${TARGET}/release/${BIN_NAME}" "${stage}/${BIN_NAME}"
+          cp cobham-app.json "${stage}/cobham-app.json"
+          cp build/appicon.png "${stage}/build/appicon.png"
+          tar -C "${stage}" -cf - . | zstd -T0 -15 -o "${APP_ID}-${APP_VERSION}-${PLATFORM}.tar.zst"
 
       - uses: actions/upload-artifact@v4
         with:
           name: bundle-${{ matrix.platform }}
-          path: "${{ needs.prepare.outputs.app_id }}-${{ needs.prepare.outputs.version }}-*.tar.zst"
+          path: "${{ needs.meta.outputs.app_id }}-${{ needs.meta.outputs.version }}-${{ matrix.platform }}.tar.zst"
 
   publish:
     name: Publish to cobham-releases & Dispatch Hub Catalog
-    needs: [prepare, build]
+    needs: [meta, checks, build]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -167,10 +180,10 @@ jobs:
 
       - name: Prepare media, SHA256SUMS and catalog-update payload
         env:
-          APP_ID: ${{ needs.prepare.outputs.app_id }}
-          APP_VERSION: ${{ needs.prepare.outputs.version }}
-          CHANNEL: ${{ needs.prepare.outputs.channel }}
-          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          APP_ID: ${{ needs.meta.outputs.app_id }}
+          APP_VERSION: ${{ needs.meta.outputs.version }}
+          CHANNEL: ${{ needs.meta.outputs.channel }}
+          RELEASE_TAG: ${{ needs.meta.outputs.release_tag }}
           RELEASE_REPO: ${{ env.RELEASE_REPO }}
         run: |
           set -euo pipefail
@@ -286,8 +299,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.COBHAM_RELEASE_PAT }}
           RELEASE_REPO: ${{ env.RELEASE_REPO }}
-          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
-          APP_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_TAG: ${{ needs.meta.outputs.release_tag }}
+          APP_VERSION: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
           if [ -z "${GH_TOKEN}" ]; then
