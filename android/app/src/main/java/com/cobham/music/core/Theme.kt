@@ -1,15 +1,18 @@
 package com.cobham.music.core
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -38,12 +41,19 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -199,11 +209,10 @@ fun IosSegmentedControl(
             val selected = index == selectedIndex
             Box(
                 modifier = Modifier
-                    .weight(1f)
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (selected) Color.White.copy(alpha = 0.18f) else Color.Transparent)
                     .clickable { onSelect(index) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -212,9 +221,93 @@ fun IosSegmentedControl(
                     fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
                 )
             }
+        }
+    }
+}
+
+/**
+ * Slim Apple Music / iOS-style interactive slider replacing the bulky 16dp Material 3 Slider.
+ */
+@Composable
+fun IosSlider(
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: (() -> Unit)? = null,
+    activeColor: Color = Color.White,
+    inactiveColor: Color = Color.White.copy(alpha = 0.22f),
+    thumbColor: Color = Color.White,
+    modifier: Modifier = Modifier,
+) {
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    var dragging by remember { mutableStateOf(false) }
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(28.dp)
+            .pointerInput(valueRange) {
+                detectTapGestures { offset ->
+                    val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    latestOnChange(valueRange.start + frac * span)
+                    latestOnFinished?.invoke()
+                }
+            }
+            .pointerInput(valueRange) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        dragging = true
+                        val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        latestOnChange(valueRange.start + frac * span)
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        latestOnFinished?.invoke()
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        latestOnFinished?.invoke()
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val frac = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        latestOnChange(valueRange.start + frac * span)
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(28.dp)) {
+            val trackH = if (dragging) 5.5.dp.toPx() else 3.5.dp.toPx()
+            val thumbR = if (dragging) 7.5.dp.toPx() else 5.5.dp.toPx()
+            val padX = thumbR
+            val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
+            val cy = size.height / 2f
+            val thumbX = padX + usableW * fraction
+
+            drawRoundRect(
+                color = inactiveColor,
+                topLeft = Offset(padX, cy - trackH / 2f),
+                size = Size(usableW, trackH),
+                cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+            )
+            drawRoundRect(
+                color = activeColor,
+                topLeft = Offset(padX, cy - trackH / 2f),
+                size = Size((thumbX - padX).coerceAtLeast(0f), trackH),
+                cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+            )
+            drawCircle(
+                color = thumbColor,
+                radius = thumbR,
+                center = Offset(thumbX, cy),
+            )
         }
     }
 }

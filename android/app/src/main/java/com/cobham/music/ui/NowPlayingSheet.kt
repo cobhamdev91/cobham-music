@@ -3,6 +3,9 @@ package com.cobham.music.ui
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,8 +51,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -67,6 +68,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +82,7 @@ import androidx.media3.ui.PlayerView
 import com.cobham.music.core.AppLanguage
 import com.cobham.music.core.IosPillChip
 import com.cobham.music.core.IosSegmentedControl
+import com.cobham.music.core.IosSlider
 import com.cobham.music.core.L10n
 import com.cobham.music.core.LocalCobhamPalette
 import com.cobham.music.core.MusicItem
@@ -135,305 +139,359 @@ fun NowPlayingScreen(
         data.lines.getOrNull(idx)?.text?.takeIf { it.isNotBlank() }
     }
 
-    Column(
+    // Solid opaque base + ambient gradient, absorbing all stray touches & scrolls so background never moves
+    Box(
         modifier = Modifier
             .fillMaxSize()
+            .background(palette.bg)
             .background(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.0f to palette.accent.copy(alpha = 0.26f),
-                        0.45f to palette.surface,
+                        0.0f to palette.accent.copy(alpha = 0.24f),
+                        0.42f to palette.surface,
                         1.0f to palette.bg,
                     ),
                 ),
             )
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 22.dp),
-    ) {
-        // Subtle iOS grabber pill
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(38.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.28f)),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
             )
-        }
-
-        // Top chrome
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            IconButton(onClick = onDismiss) {
-                Icon(Icons.Rounded.KeyboardArrowDown, null, tint = Color.White, modifier = Modifier.size(30.dp))
-            }
-
-            if (canPlayVideo) {
-                IosSegmentedControl(
-                    options = listOf(L10n.t("audio_mode", lang), L10n.t("video_mode", lang)),
-                    selectedIndex = if (videoMode) 1 else 0,
-                    onSelect = { idx ->
-                        if ((idx == 1) != videoMode) controller.toggleVideoMode()
-                    },
-                    modifier = Modifier.width(164.dp),
-                )
-            } else {
-                Spacer(Modifier.width(48.dp))
-            }
-
-            IconButton(onClick = onOpenEffects) {
-                Icon(
-                    imageVector = Icons.Rounded.Equalizer,
-                    contentDescription = L10n.t("audio_effects", lang),
-                    tint = if (effectsActive) palette.accent else Color.White.copy(alpha = 0.9f),
-                )
-            }
-        }
-
-        // Main center stage: Lyrics OR Video MV OR Artwork + Live Lyric Pill
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            when {
-                showLyrics -> {
-                    LyricsPanel(controller = controller, lang = lang)
-                }
-                videoMode -> {
-                    AndroidView(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color.Black),
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                useController = false
-                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                player = controller.player
-                            }
-                        },
-                        update = { view ->
-                            if (view.player !== controller.player) {
-                                view.player = controller.player
-                            }
-                        },
-                        onRelease = { view ->
-                            view.player = null
-                        },
-                    )
-                }
-                else -> {
-                    CoverArtwork(
-                        url = track.thumbnail,
-                        size = 296.dp,
-                        cornerRadius = 18.dp,
-                        imagePx = 800,
-                        modifier = Modifier.shadow(22.dp, RoundedCornerShape(18.dp)),
-                    )
-                    if (!liveLyricLine.isNullOrBlank()) {
-                        Spacer(Modifier.height(14.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.11f))
-                                .clickable { showLyrics = true }
-                                .padding(horizontal = 14.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                text = liveLyricLine,
-                                color = Color.White.copy(alpha = 0.94f),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 2,
-                                textAlign = TextAlign.Center,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.type == PointerEventType.Scroll) {
+                            event.changes.forEach { it.consume() }
                         }
                     }
                 }
             }
-        }
-
-        if (errorMsg != null) {
-            Text(
-                text = errorMsg ?: "",
-                color = Color(0xFFFF6B6B),
-                fontSize = 12.sp,
-                maxLines = 2,
-                modifier = Modifier.padding(bottom = 6.dp),
-            )
-        }
-
-        // Track title & Like
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.title,
-                    color = Color.White,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            .pointerInput(Unit) {
+                var dragY = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { dragY = 0f },
+                    onDragEnd = {
+                        if (dragY > 140f) onDismiss()
+                        dragY = 0f
+                    },
+                    onVerticalDrag = { change, dragAmount ->
+                        change.consume()
+                        dragY += dragAmount
+                    },
                 )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = track.artists.ifBlank { track.subtitle },
-                    color = Color.White.copy(alpha = 0.70f),
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            IconButton(onClick = { controller.toggleLike() }) {
-                Icon(
-                    imageVector = if (liked == true) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                    contentDescription = null,
-                    tint = if (liked == true) palette.accent else Color.White.copy(alpha = 0.78f),
-                )
-            }
-        }
-
-        Spacer(Modifier.height(4.dp))
-
-        // Scrubber
-        Slider(
-            value = displayPos.toFloat().coerceIn(0f, safeDur.toFloat()),
-            onValueChange = {
-                draggingSlider = true
-                sliderVal = it
             },
-            onValueChangeFinished = {
-                controller.seekTo(sliderVal.toDouble())
-                draggingSlider = false
-            },
-            valueRange = 0f..safeDur.toFloat(),
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = Color.White,
-                inactiveTrackColor = Color.White.copy(alpha = 0.22f),
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp),
         ) {
-            Text(formatDuration(displayPos), color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp)
-            Text(formatDuration(durationSecs), color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp)
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        // Apple Music / iOS style transport controls (white circular primary button)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            IconButton(onClick = { controller.toggleShuffle() }) {
-                Icon(
-                    Icons.Rounded.Shuffle,
-                    null,
-                    tint = if (shuffle) palette.accent else Color.White.copy(alpha = 0.65f),
-                )
-            }
-            IconButton(onClick = { controller.previous() }) {
-                Icon(Icons.Rounded.SkipPrevious, null, tint = Color.White, modifier = Modifier.size(36.dp))
-            }
+            // Subtle iOS grabber pill
             Box(
                 modifier = Modifier
-                    .size(66.dp)
-                    .clip(CircleShape)
-                    .background(Color.White)
-                    .clickable { controller.togglePlayPause() },
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if (isLoading) {
-                    CircularProgressIndicator(color = Color.Black, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.28f)),
+                )
+            }
+
+            // Top chrome
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.KeyboardArrowDown, null, tint = Color.White, modifier = Modifier.size(28.dp))
+                }
+
+                if (canPlayVideo) {
+                    IosSegmentedControl(
+                        options = listOf(L10n.t("audio_mode", lang), L10n.t("video_mode", lang)),
+                        selectedIndex = if (videoMode) 1 else 0,
+                        onSelect = { idx ->
+                            if ((idx == 1) != videoMode) controller.toggleVideoMode()
+                        },
+                    )
                 } else {
+                    Spacer(Modifier.width(40.dp))
+                }
+
+                IconButton(onClick = onOpenEffects) {
                     Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = Color.Black,
-                        modifier = Modifier.size(36.dp),
+                        imageVector = Icons.Rounded.Equalizer,
+                        contentDescription = L10n.t("audio_effects", lang),
+                        tint = if (effectsActive) palette.accent else Color.White.copy(alpha = 0.9f),
                     )
                 }
             }
-            IconButton(onClick = { controller.next() }) {
-                Icon(Icons.Rounded.SkipNext, null, tint = Color.White, modifier = Modifier.size(36.dp))
-            }
-            IconButton(onClick = { controller.cycleRepeatMode() }) {
-                Icon(
-                    imageVector = if (repeat == RepeatOption.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                    contentDescription = null,
-                    tint = if (repeat != RepeatOption.OFF) palette.accent else Color.White.copy(alpha = 0.65f),
-                )
-            }
-        }
 
-        Spacer(Modifier.height(14.dp))
-
-        // Bottom utility icons
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 14.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = { showLyrics = !showLyrics }) {
-                Icon(
-                    Icons.Rounded.Lyrics,
-                    contentDescription = L10n.t("lyrics", lang),
-                    tint = if (showLyrics) palette.accent else Color.White.copy(alpha = 0.72f),
-                )
-            }
-            IconButton(onClick = onOpenEffects) {
-                Icon(
-                    Icons.Rounded.Equalizer,
-                    contentDescription = L10n.t("audio_effects", lang),
-                    tint = if (effectsActive) palette.accent else Color.White.copy(alpha = 0.72f),
-                )
-            }
-            IconButton(onClick = { if (!isDownloaded) controller.downloadTrack(track) }) {
-                Icon(
-                    imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                    contentDescription = L10n.t("download", lang),
-                    tint = if (isDownloaded) palette.accent else Color.White.copy(alpha = 0.72f),
-                )
-            }
-            if (controller.isSignedIn) {
-                IconButton(onClick = { onAddToPlaylist(track) }) {
-                    Icon(Icons.Rounded.PlaylistAdd, null, tint = Color.White.copy(alpha = 0.72f))
+            // Main center stage: Lyrics OR Video MV OR Swipeable Artwork + Live Lyric Pill
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                when {
+                    showLyrics -> {
+                        LyricsPanel(controller = controller, lang = lang)
+                    }
+                    videoMode -> {
+                        AndroidView(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.Black),
+                            factory = { ctx ->
+                                PlayerView(ctx).apply {
+                                    useController = false
+                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    player = controller.player
+                                }
+                            },
+                            update = { view ->
+                                if (view.player !== controller.player) {
+                                    view.player = controller.player
+                                }
+                            },
+                            onRelease = { view ->
+                                view.player = null
+                            },
+                        )
+                    }
+                    else -> {
+                        Box(
+                            modifier = Modifier.pointerInput(track.videoId) {
+                                var dragX = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = { dragX = 0f },
+                                    onDragEnd = {
+                                        if (dragX < -72f) controller.next()
+                                        else if (dragX > 72f) controller.previous()
+                                        dragX = 0f
+                                    },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragX += dragAmount
+                                    },
+                                )
+                            },
+                        ) {
+                            CoverArtwork(
+                                url = track.thumbnail,
+                                size = 286.dp,
+                                cornerRadius = 18.dp,
+                                imagePx = 800,
+                                modifier = Modifier.shadow(22.dp, RoundedCornerShape(18.dp)),
+                            )
+                        }
+                        if (!liveLyricLine.isNullOrBlank()) {
+                            Spacer(Modifier.height(12.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.11f))
+                                    .clickable { showLyrics = true }
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = liveLyricLine,
+                                    color = Color.White.copy(alpha = 0.94f),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    textAlign = TextAlign.Center,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                 }
             }
-            IconButton(onClick = { showSleepSheet = true }) {
-                Icon(
-                    Icons.Rounded.Bedtime,
-                    contentDescription = L10n.t("sleep_timer", lang),
-                    tint = if (sleepTimer !is SleepTimerState.Off) palette.accent else Color.White.copy(alpha = 0.72f),
+
+            if (errorMsg != null) {
+                Text(
+                    text = errorMsg ?: "",
+                    color = Color(0xFFFF6B6B),
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    modifier = Modifier.padding(bottom = 4.dp),
                 )
             }
-            IconButton(onClick = { showQueueSheet = true }) {
-                Icon(Icons.Rounded.QueueMusic, null, tint = Color.White.copy(alpha = 0.72f))
+
+            // Track title & Like
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        color = Color.White,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = track.artists.ifBlank { track.subtitle },
+                        color = Color.White.copy(alpha = 0.68f),
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = { controller.toggleLike() }) {
+                    Icon(
+                        imageVector = if (liked == true) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = null,
+                        tint = if (liked == true) palette.accent else Color.White.copy(alpha = 0.78f),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            // Slim Apple Music / iOS Scrubber
+            IosSlider(
+                value = displayPos.toFloat().coerceIn(0f, safeDur.toFloat()),
+                valueRange = 0f..safeDur.toFloat(),
+                onValueChange = {
+                    draggingSlider = true
+                    sliderVal = it
+                },
+                onValueChangeFinished = {
+                    controller.seekTo(sliderVal.toDouble())
+                    draggingSlider = false
+                },
+                activeColor = Color.White,
+                inactiveColor = Color.White.copy(alpha = 0.22f),
+                thumbColor = Color.White,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(formatDuration(displayPos), color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp)
+                Text(formatDuration(durationSecs), color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp)
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // Apple Music / iOS transport controls
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                IconButton(onClick = { controller.toggleShuffle() }) {
+                    Icon(
+                        Icons.Rounded.Shuffle,
+                        null,
+                        tint = if (shuffle) palette.accent else Color.White.copy(alpha = 0.65f),
+                    )
+                }
+                IconButton(onClick = { controller.previous() }) {
+                    Icon(Icons.Rounded.SkipPrevious, null, tint = Color.White, modifier = Modifier.size(34.dp))
+                }
+                Box(
+                    modifier = Modifier
+                        .size(62.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .clickable { controller.togglePlayPause() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(color = Color.Black, strokeWidth = 2.5.dp, modifier = Modifier.size(24.dp))
+                    } else {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.Black,
+                            modifier = Modifier.size(34.dp),
+                        )
+                    }
+                }
+                IconButton(onClick = { controller.next() }) {
+                    Icon(Icons.Rounded.SkipNext, null, tint = Color.White, modifier = Modifier.size(34.dp))
+                }
+                IconButton(onClick = { controller.cycleRepeatMode() }) {
+                    Icon(
+                        imageVector = if (repeat == RepeatOption.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        contentDescription = null,
+                        tint = if (repeat != RepeatOption.OFF) palette.accent else Color.White.copy(alpha = 0.65f),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Compact bottom utility bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { showLyrics = !showLyrics }) {
+                    Icon(
+                        Icons.Rounded.Lyrics,
+                        contentDescription = L10n.t("lyrics", lang),
+                        tint = if (showLyrics) palette.accent else Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                IconButton(onClick = onOpenEffects) {
+                    Icon(
+                        Icons.Rounded.Equalizer,
+                        contentDescription = L10n.t("audio_effects", lang),
+                        tint = if (effectsActive) palette.accent else Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                IconButton(onClick = { if (!isDownloaded) controller.downloadTrack(track) }) {
+                    Icon(
+                        imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                        contentDescription = L10n.t("download", lang),
+                        tint = if (isDownloaded) palette.accent else Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                if (controller.isSignedIn) {
+                    IconButton(onClick = { onAddToPlaylist(track) }) {
+                        Icon(Icons.Rounded.PlaylistAdd, null, tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(22.dp))
+                    }
+                }
+                IconButton(onClick = { showSleepSheet = true }) {
+                    Icon(
+                        Icons.Rounded.Bedtime,
+                        contentDescription = L10n.t("sleep_timer", lang),
+                        tint = if (sleepTimer !is SleepTimerState.Off) palette.accent else Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                IconButton(onClick = { showQueueSheet = true }) {
+                    Icon(Icons.Rounded.QueueMusic, null, tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(22.dp))
+                }
             }
         }
     }

@@ -31,8 +31,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -62,6 +60,7 @@ import com.cobham.music.core.DspStatus
 import com.cobham.music.core.IosGroupedCard
 import com.cobham.music.core.IosHorizontalPillRow
 import com.cobham.music.core.IosPillChip
+import com.cobham.music.core.IosSlider
 import com.cobham.music.core.L10n
 import com.cobham.music.core.LocalCobhamPalette
 import com.cobham.music.player.PlayerController
@@ -220,15 +219,13 @@ fun AudioEffectsSheet(
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                 }
-                                Slider(
+                                IosSlider(
                                     value = space.reverbMix,
-                                    onValueChange = { controller.setReverbMix(it) },
                                     valueRange = 0f..100f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = Color.White,
-                                        activeTrackColor = palette.accent,
-                                        inactiveTrackColor = palette.border,
-                                    ),
+                                    onValueChange = { controller.setReverbMix(it) },
+                                    activeColor = palette.accent,
+                                    inactiveColor = palette.border,
+                                    thumbColor = Color.White,
                                 )
                             }
                         }
@@ -325,16 +322,14 @@ fun AudioEffectsSheet(
                                             fontSize = 11.sp,
                                             modifier = Modifier.width(48.dp),
                                         )
-                                        Slider(
+                                        IosSlider(
                                             value = gain,
-                                            onValueChange = { controller.setEqBand(i, it) },
                                             valueRange = catalog.minDb..catalog.maxDb,
+                                            onValueChange = { controller.setEqBand(i, it) },
+                                            activeColor = if (eq.enabled) palette.accent else palette.textMuted,
+                                            inactiveColor = palette.border,
+                                            thumbColor = if (eq.enabled) Color.White else palette.textMuted,
                                             modifier = Modifier.weight(1f),
-                                            colors = SliderDefaults.colors(
-                                                thumbColor = if (eq.enabled) Color.White else palette.textMuted,
-                                                activeTrackColor = if (eq.enabled) palette.accent else palette.textMuted,
-                                                inactiveTrackColor = palette.border,
-                                            ),
                                         )
                                         Text(
                                             text = "%+.1f".format(gain),
@@ -428,15 +423,13 @@ fun AudioEffectsSheet(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
-                            Slider(
+                            IosSlider(
                                 value = speed,
-                                onValueChange = { controller.setPlaybackSpeed((it * 20f).roundToInt() / 20f) },
                                 valueRange = 0.5f..2.0f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
-                                    activeTrackColor = palette.accent,
-                                    inactiveTrackColor = palette.border,
-                                ),
+                                onValueChange = { controller.setPlaybackSpeed((it * 20f).roundToInt() / 20f) },
+                                activeColor = palette.accent,
+                                inactiveColor = palette.border,
+                                thumbColor = Color.White,
                             )
                         }
                     }

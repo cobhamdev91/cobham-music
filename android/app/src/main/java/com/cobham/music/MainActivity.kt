@@ -388,7 +388,7 @@ private fun IosTabBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 7.dp, bottom = 6.dp),
+                .padding(top = 5.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -411,7 +411,7 @@ private fun IosTabBar(
                             imageVector = tab.icon,
                             contentDescription = L10n.t(tab.labelKey, lang),
                             tint = tint,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                         if (index == 3 && downloadsCount > 0) {
                             Box(
@@ -431,7 +431,7 @@ private fun IosTabBar(
                             }
                         }
                     }
-                    Spacer(Modifier.height(3.dp))
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = L10n.t(tab.labelKey, lang),
                         color = tint,

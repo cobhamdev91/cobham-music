@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -130,51 +131,52 @@ fun HomeScreen(
             ),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // iOS-style top header: Brand badge on left, Segmented Home/Explore control on right
-            Row(
+            // Responsive iOS-style top header: hide app name when width is tight so Segmented Control never truncates
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
+                val showAppName = maxWidth >= 400.dp
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(palette.accent),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MusicNote,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp),
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                        if (showAppName) {
+                            Spacer(Modifier.width(9.dp))
+                            Text(
+                                text = "Cobham Music",
+                                color = palette.textPrimary,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
-                    Spacer(Modifier.width(9.dp))
-                    Text(
-                        text = "Cobham Music",
-                        color = palette.textPrimary,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+
+                    IosSegmentedControl(
+                        options = listOf(L10n.t("home", lang), L10n.t("explore", lang)),
+                        selectedIndex = section,
+                        onSelect = { section = it },
                     )
                 }
-
-                Spacer(Modifier.width(10.dp))
-
-                IosSegmentedControl(
-                    options = listOf(L10n.t("home", lang), L10n.t("explore", lang)),
-                    selectedIndex = section,
-                    onSelect = { section = it },
-                    modifier = Modifier.width(166.dp),
-                )
             }
 
             if (loading && (section == 0 && feed == null || section == 1 && exploreShelves.isEmpty())) {

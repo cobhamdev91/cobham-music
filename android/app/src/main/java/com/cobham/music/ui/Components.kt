@@ -345,10 +345,10 @@ fun MiniPlayerBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CoverArtwork(url = track.thumbnail, size = 42.dp, cornerRadius = 8.dp, imagePx = 180)
+            CoverArtwork(url = track.thumbnail, size = 38.dp, cornerRadius = 7.dp, imagePx = 180)
             Spacer(Modifier.width(11.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
