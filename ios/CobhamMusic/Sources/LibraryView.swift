@@ -9,6 +9,10 @@ struct LibraryView: View {
         case playlists, albums, artists, podcasts, uploads, history
     }
 
+    enum LibraryRoute: Hashable {
+        case downloads
+    }
+
     @State private var section: SectionTab = .playlists
     @State private var needsRefresh = false
     @State private var showSignIn = false
@@ -61,6 +65,12 @@ struct LibraryView: View {
             .navigationDestination(for: MusicItem.self) { item in
                 BrowsePageView(seed: item)
             }
+            .navigationDestination(for: LibraryRoute.self) { route in
+                switch route {
+                case .downloads:
+                    DownloadsView()
+                }
+            }
             .sheet(isPresented: $showSignIn) {
                 GoogleSignInSheet()
                     .environmentObject(player)
@@ -98,34 +108,79 @@ struct LibraryView: View {
     }
 
     private func signedOutState(l10n: L10n) -> some View {
-        VStack(spacing: 16) {
-            Image(systemName: "person.crop.circle.badge.plus")
-                .font(.system(size: 52))
-                .foregroundStyle(player.accent)
-            Text(l10n.librarySignedOutTitle)
-                .font(.title3.bold())
-                .multilineTextAlignment(.center)
-            Text(l10n.librarySignedOutBody)
-                .font(.subheadline)
-                .foregroundStyle(AppTheme.textSecondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-            Button {
-                showSignIn = true
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "person.fill.checkmark")
-                    Text(l10n.signInWithGoogle).fontWeight(.semibold)
+        ScrollView {
+            VStack(spacing: 18) {
+                downloadsEntryCard(l10n: l10n)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+
+                VStack(spacing: 14) {
+                    Image(systemName: "person.crop.circle.badge.plus")
+                        .font(.system(size: 50))
+                        .foregroundStyle(player.accent)
+                    Text(l10n.librarySignedOutTitle)
+                        .font(.title3.bold())
+                        .multilineTextAlignment(.center)
+                    Text(l10n.librarySignedOutBody)
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.textSecondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
+                    Button {
+                        showSignIn = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "person.fill.checkmark")
+                            Text(l10n.signInWithGoogle).fontWeight(.semibold)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 12)
+                        .background(player.accent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 12)
-                .background(player.accent, in: Capsule())
+                .padding(.top, 28)
             }
-            .buttonStyle(.plain)
-            .padding(.top, 4)
+            .padding(.bottom, 28)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func downloadsEntryCard(l10n: L10n) -> some View {
+        NavigationLink(value: LibraryRoute.downloads) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color(red: 0.16, green: 0.78, blue: 0.56), Color(red: 0.12, green: 0.48, blue: 0.85)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 48, height: 48)
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.white)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l10n.tabDownloads)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("\(player.downloads.count) • \(ByteCountFormatter.string(fromByteCount: Int64(player.totalDownloadBytes), countStyle: .file))")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.textMuted)
+            }
+            .padding(10)
+            .background(AppTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private func sectionLabel(_ tab: SectionTab, l10n: L10n) -> String {
@@ -207,6 +262,8 @@ struct LibraryView: View {
                         .background(AppTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
+
+                    downloadsEntryCard(l10n: l10n)
                 }
                 .padding(.horizontal, 16)
 
@@ -284,6 +341,8 @@ struct LibraryView: View {
                         MobileBrowseRow(item: it)
                     }
                     .buttonStyle(.plain)
+
+                    downloadsEntryCard(l10n: l10n)
                 }
             }
             .padding(.horizontal, 12)

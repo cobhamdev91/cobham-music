@@ -12,7 +12,7 @@ struct SettingsView: View {
     enum Category: String, CaseIterable, Identifiable {
         case playback, sound, equalizer, lyrics, videos, content
         case themes
-        case account, connections
+        case account, spotify, connections
         case general, downloads, updates, about
         var id: String { rawValue }
     }
@@ -59,6 +59,7 @@ struct SettingsView: View {
 
                     Section(l10n.groupAccounts) {
                         categoryRow(.account, l10n: l10n)
+                        categoryRow(.spotify, l10n: l10n)
                         categoryRow(.connections, l10n: l10n)
                     }
 
@@ -114,6 +115,9 @@ struct SettingsView: View {
             return (l10n.catThemes, "paintpalette.fill", l10n.backgroundStyleName(player.backgroundStyle), "theme accent color background dark oled ambient mini player")
         case .account:
             return (l10n.catAccount, "person.crop.circle.fill", player.isSignedIn ? l10n.signedInAs : nil, "account google login cookie sign out")
+        case .spotify:
+            let connected = !(UserDefaults.standard.string(forKey: "spotify_cred") ?? "").isEmpty
+            return ("Spotify Sync", "arrow.triangle.2.circlepath.circle.fill", connected ? "Connected" : nil, "spotify sync import playlist music transfer")
         case .connections:
             return (l10n.catConnections, "link", player.listenBrainzUser.isEmpty ? nil : player.listenBrainzUser, "listenbrainz scrobble connection token")
         case .general:
@@ -201,6 +205,8 @@ struct SettingsView: View {
             ThemesSettingsPage()
         case .account:
             AccountSettingsPage()
+        case .spotify:
+            SpotifySyncView()
         case .connections:
             ConnectionsSettingsPage()
         case .general:
@@ -405,6 +411,8 @@ private struct ThemesSettingsPage: View {
                 Toggle(l10n.ambientGlowLabel, isOn: $player.ambientGlowEnabled)
                     .tint(player.accent)
             }
+
+            AppIconPickerSection()
         }
         .scrollContentBackground(.hidden)
         .background(AppTheme.obsidian.ignoresSafeArea())

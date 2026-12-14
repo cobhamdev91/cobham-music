@@ -596,3 +596,61 @@ enum ContentCountry: String, CaseIterable, Identifiable {
         }
     }
 }
+
+struct SpotifyProfile: Codable, Equatable {
+    let id: String
+    let name: String
+    let email: String
+    let avatar: String
+}
+
+struct SpotifyCollection: Codable, Identifiable, Equatable {
+    let id: String
+    let kind: String
+    let title: String
+    let owner: String
+    let cover: String
+    let trackCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, title, owner, cover
+        case trackCount = "track_count"
+    }
+}
+
+struct SpotifyTrack: Codable, Equatable {
+    let title: String
+    let artists: String
+    let album: String
+    let durationMs: UInt64
+    let cover: String
+
+    enum CodingKeys: String, CodingKey {
+        case title, artists, album, cover
+        case durationMs = "duration_ms"
+    }
+}
+
+struct SpotifyPlaylistTracks: Codable {
+    let id: String
+    let kind: String
+    let title: String
+    let cover: String
+    let tracks: [SpotifyTrack]
+}
+
+struct SpotifySyncResult: Codable {
+    let playlistId: String
+    let playlistTitle: String
+    let matchedCount: Int
+    let totalCount: Int
+    let items: [MusicItem]
+
+    enum CodingKeys: String, CodingKey {
+        case items
+        case playlistId = "playlist_id"
+        case playlistTitle = "playlist_title"
+        case matchedCount = "matched_count"
+        case totalCount = "total_count"
+    }
+}

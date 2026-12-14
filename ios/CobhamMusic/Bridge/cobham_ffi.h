@@ -137,6 +137,24 @@ double cobham_audio_stream_seek(uint64_t handle, double target_secs);
 /// Cancels and closes an open HLS audio stream handle.
 void cobham_audio_stream_close(uint64_t handle);
 
+/// Fetches the connected Spotify account profile using an sp_dc cookie or Bearer token.
+char *cobham_spotify_profile(const char *cred);
+
+/// Fetches the connected Spotify user's Liked Songs shortcut and personal playlists.
+char *cobham_spotify_playlists(const char *cred);
+
+/// Imports tracks from a Spotify playlist/album/track URL or "liked".
+char *cobham_spotify_import(const char *url_or_id, const char *cred);
+
+/// Matches Spotify tracks on YouTube Music and optionally creates a YTM playlist.
+char *cobham_spotify_sync(
+    const char *ytm_cookie,
+    const char *lang,
+    const char *playlist_title,
+    const char *tracks_json,
+    int save_to_playlist
+);
+
 #ifdef __cplusplus
 }
 #endif

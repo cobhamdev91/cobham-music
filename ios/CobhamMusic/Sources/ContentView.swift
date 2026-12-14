@@ -5,7 +5,7 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject private var player: AudioPlayerManager
 
-    enum AppTab: Hashable { case home, search, library, downloads, settings }
+    enum AppTab: Hashable { case home, search, explore, library, settings }
     @State private var selectedTab: AppTab = .home
     @State private var showNowPlaying = false
 
@@ -14,18 +14,18 @@ struct ContentView: View {
         VStack(spacing: 0) {
             // Main tab viewport (preserves scroll/nav state per tab cleanly)
             ZStack {
-                HomeView()
+                HomeView(mode: .home)
                     .opacity(selectedTab == .home ? 1 : 0)
                     .allowsHitTesting(selectedTab == .home)
                 SearchView()
                     .opacity(selectedTab == .search ? 1 : 0)
                     .allowsHitTesting(selectedTab == .search)
+                HomeView(mode: .explore)
+                    .opacity(selectedTab == .explore ? 1 : 0)
+                    .allowsHitTesting(selectedTab == .explore)
                 LibraryView(isSelected: selectedTab == .library)
                     .opacity(selectedTab == .library ? 1 : 0)
                     .allowsHitTesting(selectedTab == .library)
-                DownloadsView()
-                    .opacity(selectedTab == .downloads ? 1 : 0)
-                    .allowsHitTesting(selectedTab == .downloads)
                 SettingsView()
                     .opacity(selectedTab == .settings ? 1 : 0)
                     .allowsHitTesting(selectedTab == .settings)
@@ -66,11 +66,11 @@ private struct MobileTabBar: View {
             HStack(spacing: 0) {
                 tabButton(.home, icon: "house.fill", title: l10n.tabHome)
                 tabButton(.search, icon: "magnifyingglass", title: l10n.tabSearch)
-                tabButton(.library, icon: "books.vertical.fill", title: l10n.tabLibrary)
+                tabButton(.explore, icon: "safari.fill", title: l10n.tabExplore)
                 tabButton(
-                    .downloads,
-                    icon: "arrow.down.circle.fill",
-                    title: l10n.tabDownloads,
+                    .library,
+                    icon: "books.vertical.fill",
+                    title: l10n.tabLibrary,
                     badge: downloadsCount > 0 ? downloadsCount : nil
                 )
                 tabButton(.settings, icon: "gearshape.fill", title: l10n.tabSettings)

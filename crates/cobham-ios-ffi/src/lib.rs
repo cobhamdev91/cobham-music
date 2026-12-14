@@ -17,6 +17,7 @@ use cobham_core::eq;
 use cobham_core::hls_audio;
 use cobham_core::innertube_stream;
 use cobham_core::sponsorblock;
+use cobham_core::spotify;
 use cobham_core::stream::{self, AudioQuality};
 use cobham_core::translate;
 use serde::Serialize;
@@ -837,6 +838,69 @@ pub extern "C" fn cobham_audio_stream_close(handle: u64) {
     {
         slot.cancelled.store(true, Ordering::Relaxed);
     }
+}
+
+/// Fetches the connected Spotify account profile using an `sp_dc` cookie or Bearer token.
+///
+/// # Safety
+/// `cred` must be null or a valid NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_spotify_profile(cred: *const c_char) -> *mut c_char {
+    let c = unsafe { cstr_to_str(cred) };
+    to_c_json(spotify::fetch_profile(&API_HTTP, c))
+}
+
+/// Fetches the connected Spotify user's Liked Songs shortcut and personal playlists.
+///
+/// # Safety
+/// `cred` must be null or a valid NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_spotify_playlists(cred: *const c_char) -> *mut c_char {
+    let c = unsafe { cstr_to_str(cred) };
+    to_c_json(spotify::fetch_user_playlists(&API_HTTP, c))
+}
+
+/// Imports tracks from a Spotify playlist/album/track URL or `"liked"` collection.
+///
+/// # Safety
+/// All pointer arguments must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_spotify_import(
+    url_or_id: *const c_char,
+    cred: *const c_char,
+) -> *mut c_char {
+    let u = unsafe { cstr_to_str(url_or_id) };
+    let c = unsafe { cstr_to_str(cred) };
+    to_c_json(spotify::import_collection(&API_HTTP, u, c))
+}
+
+/// Matches Spotify tracks against YouTube Music and optionally saves them as a YTM playlist.
+///
+/// # Safety
+/// All pointer arguments must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_spotify_sync(
+    ytm_cookie: *const c_char,
+    lang: *const c_char,
+    playlist_title: *const c_char,
+    tracks_json: *const c_char,
+    save_to_playlist: i32,
+) -> *mut c_char {
+    let c = unsafe { cstr_to_str(ytm_cookie) };
+    let l = unsafe { cstr_to_str(lang) };
+    let t = unsafe { cstr_to_str(playlist_title) };
+    let tj = unsafe { cstr_to_str(tracks_json) };
+    let tracks: Vec<spotify::SpotifyTrack> = match serde_json::from_str(tj) {
+        Ok(v) => v,
+        Err(e) => return to_c_json::<spotify::SpotifySyncResult>(Err(e.to_string())),
+    };
+    let client = api_client(c, l);
+    to_c_json(spotify::sync_tracks_to_ytm(
+        &client,
+        t,
+        &tracks,
+        save_to_playlist != 0,
+    ))
 }
 
 #[cfg(test)]

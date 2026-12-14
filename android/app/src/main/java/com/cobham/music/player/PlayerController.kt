@@ -215,6 +215,9 @@ class PlayerController private constructor(private val appContext: Context) {
     private val _cookie = MutableStateFlow(prefs.getString(KEY_COOKIE, "") ?: "")
     val cookie: StateFlow<String> = _cookie.asStateFlow()
 
+    private val _spotifyCred = MutableStateFlow(prefs.getString(KEY_SPOTIFY_CRED, "") ?: "")
+    val spotifyCred: StateFlow<String> = _spotifyCred.asStateFlow()
+
     private val _account = MutableStateFlow<AccountInfo?>(null)
     val account: StateFlow<AccountInfo?> = _account.asStateFlow()
 
@@ -1058,6 +1061,12 @@ class PlayerController private constructor(private val appContext: Context) {
         setCookie("")
     }
 
+    fun setSpotifyCred(cred: String) {
+        val trimmed = cred.trim()
+        _spotifyCred.value = trimmed
+        prefs.edit().putString(KEY_SPOTIFY_CRED, trimmed).apply()
+    }
+
     fun refreshAccount() {
         val c = _cookie.value
         if (c.isBlank()) {
@@ -1155,6 +1164,7 @@ class PlayerController private constructor(private val appContext: Context) {
     companion object {
         private const val PREFS_NAME = "cobham_music_prefs"
         private const val KEY_COOKIE = "cookie"
+        private const val KEY_SPOTIFY_CRED = "spotify_cred"
         private const val KEY_LANG = "lang"
         private const val KEY_COUNTRY = "country"
         private const val KEY_QUALITY = "quality"

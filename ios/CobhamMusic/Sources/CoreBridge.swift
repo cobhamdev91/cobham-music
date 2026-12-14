@@ -267,4 +267,36 @@ enum CoreBridge {
     static func closeAudioStream(handle: UInt64) {
         cobham_audio_stream_close(handle)
     }
+
+    static func spotifyProfile(cred: String) async throws -> SpotifyProfile {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_spotify_profile(cred))
+        }.value
+    }
+
+    static func spotifyPlaylists(cred: String) async throws -> [SpotifyCollection] {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_spotify_playlists(cred))
+        }.value
+    }
+
+    static func spotifyImport(urlOrId: String, cred: String = "") async throws -> SpotifyPlaylistTracks {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_spotify_import(urlOrId, cred))
+        }.value
+    }
+
+    static func spotifySync(
+        ytmCookie: String,
+        lang: String,
+        playlistTitle: String,
+        tracks: [SpotifyTrack],
+        saveToPlaylist: Bool
+    ) async throws -> SpotifySyncResult {
+        let data = try JSONEncoder().encode(tracks)
+        let json = String(data: data, encoding: .utf8) ?? "[]"
+        return try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_spotify_sync(ytmCookie, lang, playlistTitle, json, saveToPlaylist ? 1 : 0))
+        }.value
+    }
 }

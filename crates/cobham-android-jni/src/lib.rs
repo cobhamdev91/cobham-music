@@ -10,6 +10,7 @@ use cobham_core::api::{Client, Filter, HttpClient, Item};
 use cobham_core::eq;
 use cobham_core::innertube_stream;
 use cobham_core::sponsorblock;
+use cobham_core::spotify;
 use cobham_core::stream::{self, AudioQuality};
 use cobham_core::translate;
 use jni::JNIEnv;
@@ -565,6 +566,66 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_eqPresets(
     _cls: JClass<'_>,
 ) -> jstring {
     guarded_jjson(&mut env, || Ok(eq::presets_payload()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_cobham_music_core_NativeCore_spotifyProfile(
+    mut env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+    cred: JString<'_>,
+) -> jstring {
+    let c = jstr(&mut env, cred);
+    guarded_jjson(&mut env, move || spotify::fetch_profile(&API_HTTP, &c))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_cobham_music_core_NativeCore_spotifyPlaylists(
+    mut env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+    cred: JString<'_>,
+) -> jstring {
+    let c = jstr(&mut env, cred);
+    guarded_jjson(&mut env, move || {
+        spotify::fetch_user_playlists(&API_HTTP, &c)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_cobham_music_core_NativeCore_spotifyImport(
+    mut env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+    url_or_id: JString<'_>,
+    cred: JString<'_>,
+) -> jstring {
+    let u = jstr(&mut env, url_or_id);
+    let c = jstr(&mut env, cred);
+    guarded_jjson(&mut env, move || {
+        spotify::import_collection(&API_HTTP, &u, &c)
+    })
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_cobham_music_core_NativeCore_spotifySync(
+    mut env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+    ytm_cookie: JString<'_>,
+    lang: JString<'_>,
+    playlist_title: JString<'_>,
+    tracks_json: JString<'_>,
+    save_to_playlist: jboolean,
+) -> jstring {
+    let c = jstr(&mut env, ytm_cookie);
+    let l = jstr(&mut env, lang);
+    let t = jstr(&mut env, playlist_title);
+    let tj = jstr(&mut env, tracks_json);
+    let save = save_to_playlist != 0;
+    guarded_jjson(&mut env, move || {
+        let tracks: Vec<spotify::SpotifyTrack> =
+            serde_json::from_str(&tj).map_err(|e| e.to_string())?;
+        let client = api_client(&c, &l);
+        spotify::sync_tracks_to_ytm(&client, &t, &tracks, save)
+    })
 }
 
 #[cfg(test)]

@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -56,6 +55,10 @@ import com.cobham.music.core.MusicItem
 import com.cobham.music.player.PlayerController
 import kotlinx.coroutines.launch
 
+/**
+ * Unified Library tab integrating Offline Downloads alongside Liked Songs, Playlists, Albums,
+ * Artists, and History (matching iOS LibraryView).
+ */
 @Composable
 fun LibraryScreen(
     controller: PlayerController,
@@ -67,22 +70,24 @@ fun LibraryScreen(
     val palette = LocalCobhamPalette.current
     val cookie by controller.cookie.collectAsState()
     val account by controller.account.collectAsState()
+    val downloads by controller.downloads.collectAsState()
     val currentItem by controller.currentItem.collectAsState()
     val scope = rememberCoroutineScope()
 
-    var section by remember { mutableIntStateOf(0) }
+    // 0 = Downloads (always available, even signed out), 1..5 = Liked, Playlists, Albums, Artists, History
+    var section by remember { mutableIntStateOf(if (cookie.isBlank()) 0 else 1) }
     var items by remember { mutableStateOf<List<MusicItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
 
     fun load() {
-        if (cookie.isBlank()) return
+        if (section == 0 || cookie.isBlank()) return
         scope.launch {
             loading = true
             val res = when (section) {
-                0 -> CoreBridge.likedSongs(cookie, controller.effectiveLangCode)
-                1 -> CoreBridge.libraryPlaylists(cookie, controller.effectiveLangCode)
-                2 -> CoreBridge.libraryAlbums(cookie, controller.effectiveLangCode)
-                3 -> CoreBridge.libraryArtists(cookie, controller.effectiveLangCode)
+                1 -> CoreBridge.likedSongs(cookie, controller.effectiveLangCode)
+                2 -> CoreBridge.libraryPlaylists(cookie, controller.effectiveLangCode)
+                3 -> CoreBridge.libraryAlbums(cookie, controller.effectiveLangCode)
+                4 -> CoreBridge.libraryArtists(cookie, controller.effectiveLangCode)
                 else -> CoreBridge.history(cookie, controller.effectiveLangCode)
             }
             res.onSuccess { items = it }
@@ -91,56 +96,16 @@ fun LibraryScreen(
     }
 
     LaunchedEffect(cookie, section, lang) {
-        if (cookie.isNotBlank()) load() else items = emptyList()
+        if (section > 0 && cookie.isNotBlank()) load() else items = emptyList()
     }
 
-    if (cookie.isBlank()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(palette.bg)
-                .padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.AccountCircle,
-                contentDescription = null,
-                tint = palette.accent,
-                modifier = Modifier.size(64.dp),
-            )
-            Spacer(Modifier.height(14.dp))
-            Text(
-                text = L10n.t("tab_library", lang),
-                color = palette.textPrimary,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = L10n.t("sign_in_prompt", lang),
-                color = palette.textSecondary,
-                fontSize = 14.sp,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(22.dp))
-            Button(
-                onClick = onRequestSignIn,
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text(
-                    L10n.t("sign_in_google", lang),
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-            }
-        }
-        return
+    val dlLabel = if (downloads.isNotEmpty()) {
+        "${L10n.t("tab_downloads", lang)} (${downloads.size})"
+    } else {
+        L10n.t("tab_downloads", lang)
     }
-
     val tabs = listOf(
+        dlLabel,
         L10n.t("liked_songs", lang),
         L10n.t("playlists", lang),
         L10n.t("albums", lang),
@@ -156,7 +121,7 @@ fun LibraryScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -166,8 +131,10 @@ fun LibraryScreen(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = { load() }) {
-                Icon(Icons.Rounded.Refresh, null, tint = palette.textSecondary)
+            if (section > 0 && cookie.isNotBlank()) {
+                IconButton(onClick = { load() }) {
+                    Icon(Icons.Rounded.Refresh, null, tint = palette.textSecondary)
+                }
             }
             if (!account?.avatar.isNullOrBlank()) {
                 CoverArtwork(url = account!!.avatar, size = 32.dp, cornerRadius = 16.dp, imagePx = 96)
@@ -184,16 +151,57 @@ fun LibraryScreen(
             }
         }
 
+        if (section == 0) {
+            Box(modifier = Modifier.weight(1f)) {
+                DownloadsScreen(controller = controller, lang = lang, showHeader = false)
+            }
+            return
+        }
+
+        if (cookie.isBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AccountCircle,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(58.dp),
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = L10n.t("sign_in_prompt", lang),
+                    color = palette.textSecondary,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(18.dp))
+                Button(
+                    onClick = onRequestSignIn,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text(L10n.t("sign_in_google", lang), color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            return
+        }
+
         val playable = items.filter { it.playable }
-        if (playable.isNotEmpty() && (section == 0 || section == 4)) {
+        if (playable.isNotEmpty() && (section == 1 || section == 5)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Button(
-                    onClick = { controller.playList(playable, 0) },
+                    onClick = { controller.playList(playable, 0, tabs[section]) },
                     colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),
@@ -208,7 +216,7 @@ fun LibraryScreen(
                         .height(40.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color.White.copy(alpha = 0.11f))
-                        .clickable { controller.playList(playable.shuffled(), 0) },
+                        .clickable { controller.playList(playable.shuffled(), 0, tabs[section]) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -219,7 +227,7 @@ fun LibraryScreen(
                 }
             }
         } else {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
         }
 
         if (loading) {
@@ -240,9 +248,9 @@ fun LibraryScreen(
                         onClick = {
                             if (item.playable) {
                                 val idx = playable.indexOfFirst { it.videoId == item.videoId }.coerceAtLeast(0)
-                                controller.playList(playable, idx)
+                                controller.playList(playable, idx, tabs[section])
                             } else if (item.browseId.isNotBlank()) {
-                                onOpenBrowse(item.title, item.browseId, item.kind.equals("Artist", true) || section == 3)
+                                onOpenBrowse(item.title, item.browseId, item.kind.equals("Artist", true) || section == 4)
                             } else if (item.artistId.isNotBlank()) {
                                 onOpenBrowse(item.title, item.artistId, true)
                             }

@@ -11,5 +11,6 @@ pub mod lyrics;
 pub mod queue;
 pub mod session;
 pub mod sponsorblock;
+pub mod spotify;
 pub mod stream;
 pub mod translate;

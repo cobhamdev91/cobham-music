@@ -37,7 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DownloadForOffline
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
@@ -79,7 +79,7 @@ import com.cobham.music.player.PlayerController
 import com.cobham.music.ui.AddToPlaylistDialog
 import com.cobham.music.ui.AudioEffectsSheet
 import com.cobham.music.ui.BrowseOverlayScreen
-import com.cobham.music.ui.DownloadsScreen
+import com.cobham.music.ui.ExploreScreen
 import com.cobham.music.ui.GoogleSignInDialog
 import com.cobham.music.ui.HomeScreen
 import com.cobham.music.ui.LibraryScreen
@@ -173,8 +173,8 @@ private fun CobhamRoot(controller: PlayerController) {
         listOf(
             NavTab("tab_home", Icons.Rounded.Home),
             NavTab("tab_search", Icons.Rounded.Search),
+            NavTab("explore", Icons.Rounded.Explore),
             NavTab("tab_library", Icons.Rounded.LibraryMusic),
-            NavTab("tab_downloads", Icons.Rounded.DownloadForOffline),
             NavTab("tab_settings", Icons.Rounded.Settings),
         )
     }
@@ -252,16 +252,18 @@ private fun CobhamRoot(controller: PlayerController) {
                                     onOpenBrowse = openBrowse,
                                     onAddToPlaylist = { playlistTarget = it },
                                 )
-                                2 -> LibraryScreen(
+                                2 -> ExploreScreen(
+                                    controller = controller,
+                                    lang = lang,
+                                    onOpenBrowse = openBrowse,
+                                    onAddToPlaylist = { playlistTarget = it },
+                                )
+                                3 -> LibraryScreen(
                                     controller = controller,
                                     lang = lang,
                                     onRequestSignIn = { showSignIn = true },
                                     onOpenBrowse = openBrowse,
                                     onAddToPlaylist = { playlistTarget = it },
-                                )
-                                3 -> DownloadsScreen(
-                                    controller = controller,
-                                    lang = lang,
                                 )
                                 else -> SettingsScreen(
                                     controller = controller,

@@ -7,7 +7,7 @@ struct HomeView: View {
     enum Mode { case home, explore }
     enum Route: Hashable { case moods }
 
-    @State private var mode: Mode = .home
+    let mode: Mode
     @State private var homeFeed: MusicFeed?
     @State private var exploreFeed: MusicFeed?
     @State private var loading = false
@@ -24,27 +24,24 @@ struct HomeView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         HStack(spacing: 10) {
-                            HStack(spacing: 8) {
-                                ZStack {
-                                    Circle().fill(player.accent).frame(width: 28, height: 28)
-                                    Image(systemName: "music.note")
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundStyle(.white)
+                            if mode == .home {
+                                HStack(spacing: 9) {
+                                    ZStack {
+                                        Circle().fill(player.accent).frame(width: 28, height: 28)
+                                        Image(systemName: "music.note")
+                                            .font(.system(size: 13, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+                                    Text(l10n.appTitle)
+                                        .font(.title2.bold())
+                                        .lineLimit(1)
                                 }
-                                Text(l10n.appTitle)
-                                    .font(.title3.bold())
+                            } else {
+                                Text(l10n.tabExplore)
+                                    .font(.largeTitle.bold())
                                     .lineLimit(1)
                             }
-                            .layoutPriority(1)
-
-                            Spacer(minLength: 8)
-
-                            Picker("", selection: $mode) {
-                                Text(l10n.tabHome).tag(Mode.home)
-                                Text(l10n.tabExplore).tag(Mode.explore)
-                            }
-                            .pickerStyle(.segmented)
-                            .frame(maxWidth: 186)
+                            Spacer()
                         }
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
@@ -138,9 +135,6 @@ struct HomeView: View {
             }
         }
         .task { await loadActive(force: false) }
-        .onChange(of: mode) { _ in
-            Task { await loadActive(force: false) }
-        }
         .onChange(of: player.language) { _ in
             Task { await loadActive(force: true) }
         }

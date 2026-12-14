@@ -279,6 +279,51 @@ data class DownloadedItem(
     val videoId: String get() = item.videoId
 }
 
+@Serializable
+data class SpotifyProfile(
+    val id: String = "",
+    val name: String = "",
+    val email: String = "",
+    val avatar: String = "",
+)
+
+@Serializable
+data class SpotifyCollection(
+    val id: String = "",
+    val kind: String = "playlist",
+    val title: String = "",
+    val owner: String = "",
+    val cover: String = "",
+    @SerialName("track_count") val trackCount: Int = 0,
+)
+
+@Serializable
+data class SpotifyTrack(
+    val title: String = "",
+    val artists: String = "",
+    val album: String = "",
+    @SerialName("duration_ms") val durationMs: Long = 0L,
+    val cover: String = "",
+)
+
+@Serializable
+data class SpotifyPlaylistTracks(
+    val id: String = "",
+    val kind: String = "playlist",
+    val title: String = "",
+    val cover: String = "",
+    val tracks: List<SpotifyTrack> = emptyList(),
+)
+
+@Serializable
+data class SpotifySyncResult(
+    @SerialName("playlist_id") val playlistId: String = "",
+    @SerialName("playlist_title") val playlistTitle: String = "",
+    @SerialName("matched_count") val matchedCount: Int = 0,
+    @SerialName("total_count") val totalCount: Int = 0,
+    val items: List<MusicItem> = emptyList(),
+)
+
 data class ActiveDownload(
     val item: MusicItem,
     val bytesReceived: Long = 0L,

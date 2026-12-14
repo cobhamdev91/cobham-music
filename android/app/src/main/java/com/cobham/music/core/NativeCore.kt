@@ -52,6 +52,16 @@ object NativeCore {
     @JvmStatic external fun resolveStream(cookie: String, videoId: String, quality: String): String
     @JvmStatic external fun sponsorBlock(videoId: String): String
     @JvmStatic external fun eqPresets(): String
+    @JvmStatic external fun spotifyProfile(cred: String): String
+    @JvmStatic external fun spotifyPlaylists(cred: String): String
+    @JvmStatic external fun spotifyImport(urlOrId: String, cred: String): String
+    @JvmStatic external fun spotifySync(
+        ytmCookie: String,
+        lang: String,
+        playlistTitle: String,
+        tracksJson: String,
+        saveToPlaylist: Boolean,
+    ): String
 }
 
 object CoreBridge {
@@ -221,4 +231,34 @@ object CoreBridge {
         return decodeEnvelope(NativeCore.eqPresets(), EqPresetsPayload.serializer())
             .getOrElse { EqPresetsPayload() }
     }
+
+    suspend fun spotifyProfile(cred: String): Result<SpotifyProfile> =
+        withContext(Dispatchers.IO) {
+            decodeEnvelope(NativeCore.spotifyProfile(cred), SpotifyProfile.serializer())
+        }
+
+    suspend fun spotifyPlaylists(cred: String): Result<List<SpotifyCollection>> =
+        withContext(Dispatchers.IO) {
+            decodeEnvelope(NativeCore.spotifyPlaylists(cred), ListSerializer(SpotifyCollection.serializer()))
+        }
+
+    suspend fun spotifyImport(urlOrId: String, cred: String = ""): Result<SpotifyPlaylistTracks> =
+        withContext(Dispatchers.IO) {
+            decodeEnvelope(NativeCore.spotifyImport(urlOrId, cred), SpotifyPlaylistTracks.serializer())
+        }
+
+    suspend fun spotifySync(
+        ytmCookie: String,
+        lang: String,
+        playlistTitle: String,
+        tracks: List<SpotifyTrack>,
+        saveToPlaylist: Boolean,
+    ): Result<SpotifySyncResult> =
+        withContext(Dispatchers.IO) {
+            val encoded = json.encodeToString(ListSerializer(SpotifyTrack.serializer()), tracks)
+            decodeEnvelope(
+                NativeCore.spotifySync(ytmCookie, lang, playlistTitle, encoded, saveToPlaylist),
+                SpotifySyncResult.serializer(),
+            )
+        }
 }

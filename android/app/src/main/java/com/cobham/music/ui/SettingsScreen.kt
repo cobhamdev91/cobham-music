@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,7 +28,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -42,11 +45,14 @@ import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,7 +66,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobham.music.BuildConfig
 import com.cobham.music.core.AccentPreset
+import com.cobham.music.core.AppIconChoice
 import com.cobham.music.core.AppLanguage
 import com.cobham.music.core.AppUpdater
 import com.cobham.music.core.AudioQualityOption
@@ -112,6 +121,7 @@ fun SettingsScreen(
     val downloads by controller.downloads.collectAsState()
     val eq by controller.eqConfig.collectAsState()
     val space by controller.spaceConfig.collectAsState()
+    val spotifyCred by controller.spotifyCred.collectAsState()
     val updateState by AppUpdater.state.collectAsState()
 
     val pm = remember { context.getSystemService(Context.POWER_SERVICE) as? PowerManager }
@@ -120,6 +130,9 @@ fun SettingsScreen(
     }
     var crashLog by remember { mutableStateOf(CrashLogger.readLastCrash(context)) }
     var activePicker by remember { mutableStateOf(PickerDialog.NONE) }
+    var currentIcon by remember { mutableStateOf(AppIconChoice.current(context)) }
+    var showIconPicker by remember { mutableStateOf(false) }
+    var showSpotifySheet by remember { mutableStateOf(false) }
 
     val eqBadge = remember(eq, space, lang) {
         when {
@@ -218,6 +231,15 @@ fun SettingsScreen(
                         onClick = { controller.signOut() },
                     )
                 }
+                IosRowDivider()
+                IosNavRow(
+                    icon = Icons.Rounded.Sync,
+                    title = L10n.t("spotify_sync", lang),
+                    value = if (spotifyCred.isNotBlank()) L10n.t("spotify_connected", lang) else null,
+                    valueColor = Color(0xFF1DB954),
+                    iconTint = Color(0xFF1DB954),
+                    onClick = { showSpotifySheet = true },
+                )
             }
         }
 
@@ -289,6 +311,13 @@ fun SettingsScreen(
                         title = L10n.t("background_style", lang),
                         value = bgStyle.label,
                         onClick = { activePicker = PickerDialog.BACKGROUND },
+                    )
+                    IosRowDivider()
+                    IosNavRow(
+                        icon = Icons.Rounded.Apps,
+                        title = L10n.t("app_icon", lang),
+                        value = currentIcon.label,
+                        onClick = { showIconPicker = true },
                     )
                     IosRowDivider()
                     Row(
@@ -514,5 +543,119 @@ fun SettingsScreen(
             onDismiss = { activePicker = PickerDialog.NONE },
         )
         PickerDialog.NONE -> {}
+    }
+
+    if (showIconPicker) {
+        AppIconPickerSheet(
+            selected = currentIcon,
+            lang = lang,
+            onSelect = { choice ->
+                currentIcon = choice
+                AppIconChoice.apply(context, choice)
+                controller.showToast("${L10n.t("app_icon_applied", lang)}: ${choice.label}")
+                showIconPicker = false
+            },
+            onDismiss = { showIconPicker = false },
+        )
+    }
+
+    if (showSpotifySheet) {
+        SpotifySyncSheet(
+            controller = controller,
+            lang = lang,
+            onDismiss = { showSpotifySheet = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AppIconPickerSheet(
+    selected: AppIconChoice,
+    lang: AppLanguage,
+    onSelect: (AppIconChoice) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalCobhamPalette.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = palette.bg,
+        contentColor = palette.textPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 30.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                text = L10n.t("app_icon", lang),
+                color = palette.textPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            IosGroupedCard {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AppIconChoice.entries.chunked(3).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            rowItems.forEach { choice ->
+                                val active = choice == selected
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(if (active) palette.accentSoft else Color.White.copy(alpha = 0.04f))
+                                        .border(
+                                            width = if (active) 1.5.dp else 0.5.dp,
+                                            color = if (active) palette.accent else palette.border,
+                                            shape = RoundedCornerShape(14.dp),
+                                        )
+                                        .clickable { onSelect(choice) }
+                                        .padding(vertical = 12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Box(contentAlignment = Alignment.BottomEnd) {
+                                        Image(
+                                            painter = painterResource(choice.previewRes),
+                                            contentDescription = choice.label,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(58.dp)
+                                                .clip(RoundedCornerShape(14.dp)),
+                                        )
+                                        if (active) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = palette.accent,
+                                                modifier = Modifier
+                                                    .size(20.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black),
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(7.dp))
+                                    Text(
+                                        text = choice.label,
+                                        color = if (active) palette.accent else palette.textPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            repeat(3 - rowItems.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

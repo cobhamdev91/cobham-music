@@ -81,11 +81,8 @@ fun HomeScreen(
     val currentItem by controller.currentItem.collectAsState()
     val scope = rememberCoroutineScope()
 
-    var section by remember { mutableIntStateOf(0) } // 0 = Home, 1 = Explore
     var selectedMoodParams by remember { mutableStateOf("") }
     var feed by remember { mutableStateOf<MusicFeed?>(null) }
-    var exploreShelves by remember { mutableStateOf<List<MusicShelf>>(emptyList()) }
-    var moodGroups by remember { mutableStateOf<List<MoodGroup>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -100,21 +97,8 @@ fun HomeScreen(
         }
     }
 
-    fun loadExplore() {
-        scope.launch {
-            loading = true
-            error = null
-            CoreBridge.explore(cookie, controller.effectiveLangCode, country.code)
-                .onSuccess { exploreShelves = it }
-                .onFailure { error = it.message }
-            CoreBridge.moods(cookie, controller.effectiveLangCode, country.code)
-                .onSuccess { moodGroups = it }
-            loading = false
-        }
-    }
-
-    LaunchedEffect(section, cookie, lang, country) {
-        if (section == 0) loadHome() else loadExplore()
+    LaunchedEffect(cookie, lang, country) {
+        loadHome()
     }
 
     Box(
@@ -131,59 +115,42 @@ fun HomeScreen(
             ),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Responsive iOS-style top header: hide app name when width is tight so Segmented Control never truncates
-            BoxWithConstraints(
+            // Clean iOS-style Home header (no segmented tabs; Explore now lives in the bottom bar)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                val showAppName = maxWidth >= 400.dp
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(palette.accent),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(17.dp),
-                            )
-                        }
-                        if (showAppName) {
-                            Spacer(Modifier.width(9.dp))
-                            Text(
-                                text = "Cobham Music",
-                                color = palette.textPrimary,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-
-                    IosSegmentedControl(
-                        options = listOf(L10n.t("home", lang), L10n.t("explore", lang)),
-                        selectedIndex = section,
-                        onSelect = { section = it },
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(17.dp),
                     )
                 }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "Cobham Music",
+                    color = palette.textPrimary,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
             }
 
-            if (loading && (section == 0 && feed == null || section == 1 && exploreShelves.isEmpty())) {
+            if (loading && feed == null) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
                 }
-            } else if (error != null && (section == 0 && feed == null || section == 1 && exploreShelves.isEmpty())) {
+            } else if (error != null && feed == null) {
                 Column(
                     modifier = Modifier.fillMaxSize().padding(28.dp),
                     verticalArrangement = Arrangement.Center,
@@ -192,14 +159,14 @@ fun HomeScreen(
                     Text(error ?: "", color = palette.textSecondary, fontSize = 14.sp, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(14.dp))
                     Button(
-                        onClick = { if (section == 0) loadHome() else loadExplore() },
+                        onClick = { loadHome() },
                         colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         Text(L10n.t("retry", lang), color = Color.White, fontWeight = FontWeight.SemiBold)
                     }
                 }
-            } else if (section == 0) {
+            } else {
                 val data = feed
                 if (data != null && data.chips.isNotEmpty()) {
                     IosHorizontalPillRow(modifier = Modifier.padding(bottom = 6.dp)) {
@@ -233,6 +200,88 @@ fun HomeScreen(
                             onOpenBrowse = onOpenBrowse,
                             onAddToPlaylist = onAddToPlaylist,
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ExploreScreen(
+    controller: PlayerController,
+    lang: AppLanguage,
+    onOpenBrowse: (title: String, browseId: String, isArtist: Boolean) -> Unit,
+    onAddToPlaylist: (MusicItem) -> Unit,
+) {
+    val palette = LocalCobhamPalette.current
+    val cookie by controller.cookie.collectAsState()
+    val country by controller.country.collectAsState()
+    val currentItem by controller.currentItem.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    var exploreShelves by remember { mutableStateOf<List<MusicShelf>>(emptyList()) }
+    var moodGroups by remember { mutableStateOf<List<MoodGroup>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun loadExplore() {
+        scope.launch {
+            loading = true
+            error = null
+            CoreBridge.explore(cookie, controller.effectiveLangCode, country.code)
+                .onSuccess { exploreShelves = it }
+                .onFailure { error = it.message }
+            CoreBridge.moods(cookie, controller.effectiveLangCode, country.code)
+                .onSuccess { moodGroups = it }
+            loading = false
+        }
+    }
+
+    LaunchedEffect(cookie, lang, country) {
+        loadExplore()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to palette.accent.copy(alpha = 0.14f),
+                        0.28f to palette.bg,
+                        1.0f to palette.bg,
+                    ),
+                ),
+            ),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Text(
+                text = L10n.t("explore", lang),
+                color = palette.textPrimary,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+
+            if (loading && exploreShelves.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = palette.accent, strokeWidth = 2.5.dp)
+                }
+            } else if (error != null && exploreShelves.isEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(28.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(error ?: "", color = palette.textSecondary, fontSize = 14.sp, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = { loadExplore() },
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(L10n.t("retry", lang), color = Color.White, fontWeight = FontWeight.SemiBold)
                     }
                 }
             } else {
@@ -290,7 +339,7 @@ fun HomeScreen(
                                                         ).onSuccess { shelves ->
                                                             val playable = shelves.flatMap { it.items }.filter { it.playable }
                                                             if (playable.isNotEmpty()) {
-                                                                controller.playList(playable, 0)
+                                                                controller.playList(playable, 0, tile.title)
                                                             } else {
                                                                 val firstColl = shelves.flatMap { it.items }.firstOrNull { it.browseId.isNotBlank() }
                                                                 if (firstColl != null) {

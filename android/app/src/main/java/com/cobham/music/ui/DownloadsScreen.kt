@@ -52,6 +52,7 @@ import com.cobham.music.player.PlayerController
 fun DownloadsScreen(
     controller: PlayerController,
     lang: AppLanguage,
+    showHeader: Boolean = true,
 ) {
     val palette = LocalCobhamPalette.current
     val downloads by controller.downloads.collectAsState()
@@ -63,26 +64,28 @@ fun DownloadsScreen(
             .fillMaxSize()
             .background(palette.bg),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = L10n.t("tab_downloads", lang),
-                color = palette.textPrimary,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            if (downloads.isNotEmpty()) {
+        if (showHeader) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
                 Text(
-                    text = "${downloads.size} • ${formatBytes(controller.totalDownloadsBytes())}",
-                    color = palette.textSecondary,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(bottom = 4.dp),
+                    text = L10n.t("tab_downloads", lang),
+                    color = palette.textPrimary,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
                 )
+                if (downloads.isNotEmpty()) {
+                    Text(
+                        text = "${downloads.size} • ${formatBytes(controller.totalDownloadsBytes())}",
+                        color = palette.textSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
             }
         }
 
