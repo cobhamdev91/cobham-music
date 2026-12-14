@@ -226,6 +226,9 @@ fun NowPlayingScreen(
                                 view.player = controller.player
                             }
                         },
+                        onRelease = { view ->
+                            view.player = null
+                        },
                     )
                 }
                 else -> {

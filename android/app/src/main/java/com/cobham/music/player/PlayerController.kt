@@ -1,10 +1,10 @@
 package com.cobham.music.player
 
+import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -18,6 +18,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import com.cobham.music.core.AccentPreset
 import com.cobham.music.core.AccountInfo
 import com.cobham.music.core.AcousticSpaceConfig
@@ -40,6 +42,8 @@ import com.cobham.music.core.RepeatOption
 import com.cobham.music.core.ResolvedStream
 import com.cobham.music.core.SleepTimerState
 import com.cobham.music.core.SponsorSegment
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,7 +66,11 @@ import kotlin.math.pow
 @OptIn(UnstableApi::class)
 class PlayerController private constructor(private val appContext: Context) {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        _isLoading.value = false
+        _errorMessage.value = throwable.localizedMessage ?: "Unexpected playback error"
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val dsp = AudioDspController()
     private val loadGeneration = AtomicLong(0L)
@@ -79,6 +87,21 @@ class PlayerController private constructor(private val appContext: Context) {
         .setHandleAudioBecomingNoisy(true)
         .setWakeMode(C.WAKE_MODE_NETWORK)
         .build()
+
+    // Bound MediaController keeping PlaybackService attached and promoted to Foreground cleanly
+    private var mediaControllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
+
+    @Volatile
+    var isTransitioningTrack: Boolean = false
+        private set
+
+    fun shouldKeepForegroundAlive(): Boolean {
+        return isTransitioningTrack || player.isPlaying || player.playWhenReady
+    }
+
+    val isTransitioningOrPlaying: Boolean
+        get() = shouldKeepForegroundAlive()
 
     // Playback state
     private val _currentItem = MutableStateFlow<MusicItem?>(null)
@@ -208,7 +231,7 @@ class PlayerController private constructor(private val appContext: Context) {
     private var detailsJob: Job? = null
     private var sleepJob: Job? = null
     private var toastJob: Job? = null
-    private var serviceStarted = false
+    private var streamRetryCount = 0
 
     val isSignedIn: Boolean get() = _cookie.value.isNotBlank()
     val effectiveLangCode: String get() = _language.value.resolvedCode()
@@ -216,9 +239,39 @@ class PlayerController private constructor(private val appContext: Context) {
     init {
         dsp.update(_eqConfig.value, _spaceConfig.value)
         attachPlayerListener()
+        ensureMediaSessionConnected()
         startProgressLoop()
         if (_cookie.value.isNotBlank()) {
             refreshAccount()
+        }
+    }
+
+    /**
+     * Binds a Media3 MediaController to PlaybackService.
+     * MediaSessionService automatically promotes itself to Foreground Service with rich media
+     * notification as soon as ExoPlayer starts playing — avoiding Android 12–15
+     * ForegroundServiceDidNotStartInTimeException and ForegroundServiceStartNotAllowedException.
+     */
+    fun ensureMediaSessionConnected() {
+        val current = mediaController
+        if (current != null && current.isConnected) return
+        val existingFuture = mediaControllerFuture
+        if (existingFuture != null && !existingFuture.isDone) return
+
+        runCatching {
+            val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
+            val future = MediaController.Builder(appContext, token).buildAsync()
+            mediaControllerFuture = future
+            future.addListener(
+                {
+                    runCatching {
+                        mediaController = future.get()
+                    }.onFailure {
+                        mediaControllerFuture = null
+                    }
+                },
+                ContextCompat.getMainExecutor(appContext),
+            )
         }
     }
 
@@ -226,6 +279,10 @@ class PlayerController private constructor(private val appContext: Context) {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 _isPlaying.value = playing
+                if (playing) {
+                    isTransitioningTrack = false
+                    streamRetryCount = 0
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -233,6 +290,8 @@ class PlayerController private constructor(private val appContext: Context) {
                     Player.STATE_BUFFERING -> _isLoading.value = true
                     Player.STATE_READY -> {
                         _isLoading.value = false
+                        isTransitioningTrack = false
+                        streamRetryCount = 0
                         val durMs = player.duration
                         if (durMs > 0 && durMs != C.TIME_UNSET) {
                             _durationSecs.value = durMs / 1000.0
@@ -259,40 +318,62 @@ class PlayerController private constructor(private val appContext: Context) {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val item = _currentItem.value
+                // Automatically re-resolve expired YouTube stream URLs or recover from network switch once
+                if (item != null && streamRetryCount < 1 && !offlineFileFor(item.videoId).exists()) {
+                    streamRetryCount += 1
+                    val resumeMs = player.currentPosition.coerceAtLeast(0L)
+                    recoverCurrentStream(item, resumeMs)
+                    return
+                }
                 _isLoading.value = false
+                isTransitioningTrack = false
                 _errorMessage.value = error.localizedMessage ?: "Playback failed"
             }
         })
     }
 
-    private fun startProgressLoop() {
-        scope.launch {
-            while (isActive) {
-                if (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING) {
-                    val pos = (player.currentPosition.coerceAtLeast(0L)) / 1000.0
-                    _positionSecs.value = pos
-                    val durMs = player.duration
-                    if (durMs > 0 && durMs != C.TIME_UNSET) {
-                        _durationSecs.value = durMs / 1000.0
-                    }
-                    if (_isPlaying.value && _sponsorBlockEnabled.value) {
-                        checkSponsorBlock(pos)
-                    }
-                }
-                delay(250L)
+    private fun recoverCurrentStream(item: MusicItem, resumeMs: Long) {
+        val gen = loadGeneration.get()
+        isTransitioningTrack = true
+        _isLoading.value = true
+        activeLoadJob?.cancel()
+        activeLoadJob = scope.launch {
+            delay(500L)
+            if (loadGeneration.get() != gen) return@launch
+            val res = CoreBridge.resolveStream(_cookie.value, item.videoId, _quality.value)
+            if (loadGeneration.get() != gen) return@launch
+            res.onSuccess { stream ->
+                currentResolved = stream
+                _canPlayVideo.value = !stream.videoHlsUrl.isNullOrBlank()
+                applyLoudness(stream.loudnessDb)
+                prepareExoSource(item, stream, forceVideo = _videoMode.value, startPositionMs = resumeMs, autoPlay = true)
+            }.onFailure { err ->
+                _isLoading.value = false
+                isTransitioningTrack = false
+                _errorMessage.value = err.message ?: "Stream recovery failed"
             }
         }
     }
 
-    private fun ensureServiceStarted() {
-        if (serviceStarted) return
-        serviceStarted = true
-        runCatching {
-            val intent = Intent(appContext, PlaybackService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                appContext.startForegroundService(intent)
-            } else {
-                appContext.startService(intent)
+    private fun startProgressLoop() {
+        scope.launch {
+            while (isActive) {
+                runCatching {
+                    val st = player.playbackState
+                    if (st == Player.STATE_READY || st == Player.STATE_BUFFERING) {
+                        val pos = (player.currentPosition.coerceAtLeast(0L)) / 1000.0
+                        _positionSecs.value = pos
+                        val durMs = player.duration
+                        if (durMs > 0 && durMs != C.TIME_UNSET) {
+                            _durationSecs.value = durMs / 1000.0
+                        }
+                        if (_isPlaying.value && _sponsorBlockEnabled.value) {
+                            checkSponsorBlock(pos)
+                        }
+                    }
+                }
+                delay(250L)
             }
         }
     }
@@ -353,6 +434,7 @@ class PlayerController private constructor(private val appContext: Context) {
             list.isEmpty() -> {
                 _currentIndex.value = -1
                 _currentItem.value = null
+                isTransitioningTrack = false
                 player.stop()
                 player.clearMediaItems()
             }
@@ -383,11 +465,15 @@ class PlayerController private constructor(private val appContext: Context) {
 
     fun togglePlayPause() {
         if (_currentItem.value == null) return
+        ensureMediaSessionConnected()
         if (player.isPlaying) {
             player.pause()
         } else {
-            ensureServiceStarted()
-            player.play()
+            if (player.playbackState == Player.STATE_IDLE && _currentIndex.value in _queue.value.indices) {
+                loadTrackAt(_currentIndex.value)
+            } else {
+                player.play()
+            }
         }
     }
 
@@ -425,8 +511,8 @@ class PlayerController private constructor(private val appContext: Context) {
             _currentIndex.value = 0
             loadTrackAt(0)
         } else {
-            // Autoplay radio when finishing queue
             val seed = _currentItem.value ?: return
+            isTransitioningTrack = true
             scope.launch {
                 val res = CoreBridge.radio(_cookie.value, effectiveLangCode, seed.videoId)
                 val existing = _queue.value.map { it.videoId }.toSet()
@@ -436,6 +522,8 @@ class PlayerController private constructor(private val appContext: Context) {
                     _queue.value = _queue.value + more
                     _currentIndex.value = newIdx
                     loadTrackAt(newIdx)
+                } else {
+                    isTransitioningTrack = false
                 }
             }
         }
@@ -487,6 +575,7 @@ class PlayerController private constructor(private val appContext: Context) {
     private fun handleTrackEnded() {
         if (_sleepTimer.value is SleepTimerState.EndOfTrack) {
             _sleepTimer.value = SleepTimerState.Off
+            isTransitioningTrack = false
             player.pause()
             return
         }
@@ -499,9 +588,11 @@ class PlayerController private constructor(private val appContext: Context) {
         activeLoadJob?.cancel()
         detailsJob?.cancel()
 
-        // Immediately stop current playback to guarantee single-active-audio invariant
-        player.stop()
-        player.clearMediaItems()
+        // Pause rather than clearing MediaItems so PlaybackService stays foreground during network resolve
+        isTransitioningTrack = true
+        streamRetryCount = 0
+        player.pause()
+        ensureMediaSessionConnected()
 
         _currentItem.value = item
         _isLoading.value = true
@@ -518,9 +609,6 @@ class PlayerController private constructor(private val appContext: Context) {
         sponsorSegments = emptyList()
         skippedSegmentIds.clear()
 
-        ensureServiceStarted()
-
-        // Fetch metadata (lyrics, liked status) and SponsorBlock in parallel
         detailsJob = scope.launch {
             launch {
                 CoreBridge.trackDetails(_cookie.value, effectiveLangCode, item).onSuccess { details ->
@@ -540,7 +628,6 @@ class PlayerController private constructor(private val appContext: Context) {
         }
 
         activeLoadJob = scope.launch {
-            // Check offline cache first
             val localFile = offlineFileFor(item.videoId)
             if (localFile.exists() && localFile.length() > 1024L) {
                 if (loadGeneration.get() != gen) return@launch
@@ -561,6 +648,7 @@ class PlayerController private constructor(private val appContext: Context) {
                 prepareExoSource(item, stream, forceVideo = _videoMode.value, startPositionMs = 0L, autoPlay = true)
             }.onFailure { err ->
                 _isLoading.value = false
+                isTransitioningTrack = false
                 _errorMessage.value = err.message ?: "Failed to resolve audio stream"
             }
         }

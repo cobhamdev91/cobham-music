@@ -2,6 +2,7 @@
 //!
 //! Every JSON method returns a UTF-8 `java.lang.String` with envelope shape
 //! `{"ok": <payload>}` or `{"error": "<message>"}`, matching `cobham-ios-ffi`.
+//! All entrypoints are shielded with `catch_unwind` so a Rust panic never aborts the Android JVM.
 
 use std::sync::LazyLock;
 
@@ -40,6 +41,25 @@ fn to_jjson<T: Serialize>(env: &mut JNIEnv<'_>, res: Result<T, String>) -> jstri
     env.new_string(json)
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
+}
+
+fn guarded_jjson<T, F>(env: &mut JNIEnv<'_>, f: F) -> jstring
+where
+    T: Serialize,
+    F: FnOnce() -> Result<T, String>,
+{
+    let res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("unknown panic");
+            Err(format!("core panic: {msg}"))
+        }
+    };
+    to_jjson(env, res)
 }
 
 fn jstr(env: &mut JNIEnv<'_>, s: JString<'_>) -> String {
@@ -105,9 +125,12 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_home(
     let l = jstr(&mut env, lang);
     let g = jstr(&mut env, gl);
     let m = jstr(&mut env, mood_params);
-    let mood_opt = (!m.is_empty()).then_some(m.as_str());
-    let client = api_client_gl(&c, &l, &g);
-    to_jjson(&mut env, client.home(mood_opt).map_err(|e| e.to_string()))
+    guarded_jjson(&mut env, move || {
+        let mood_opt = (!m.is_empty()).then_some(m.as_str());
+        api_client_gl(&c, &l, &g)
+            .home(mood_opt)
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -121,8 +144,11 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_explore(
     let c = jstr(&mut env, cookie);
     let l = jstr(&mut env, lang);
     let g = jstr(&mut env, gl);
-    let client = api_client_gl(&c, &l, &g);
-    to_jjson(&mut env, client.explore().map_err(|e| e.to_string()))
+    guarded_jjson(&mut env, move || {
+        api_client_gl(&c, &l, &g)
+            .explore()
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -136,8 +162,9 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_moods(
     let c = jstr(&mut env, cookie);
     let l = jstr(&mut env, lang);
     let g = jstr(&mut env, gl);
-    let client = api_client_gl(&c, &l, &g);
-    to_jjson(&mut env, client.moods().map_err(|e| e.to_string()))
+    guarded_jjson(&mut env, move || {
+        api_client_gl(&c, &l, &g).moods().map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -153,11 +180,11 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_moodCategory(
     let l = jstr(&mut env, lang);
     let g = jstr(&mut env, gl);
     let p = jstr(&mut env, params);
-    let client = api_client_gl(&c, &l, &g);
-    to_jjson(
-        &mut env,
-        client.mood_category(&p).map_err(|e| e.to_string()),
-    )
+    guarded_jjson(&mut env, move || {
+        api_client_gl(&c, &l, &g)
+            .mood_category(&p)
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -173,8 +200,9 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_search(
     let l = jstr(&mut env, lang);
     let q = jstr(&mut env, query);
     let f = parse_filter(&jstr(&mut env, filter));
-    let client = api_client(&c, &l);
-    to_jjson(&mut env, client.search(&q, f).map_err(|e| e.to_string()))
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l).search(&q, f).map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -188,11 +216,11 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_searchSuggestions(
     let c = jstr(&mut env, cookie);
     let l = jstr(&mut env, lang);
     let q = jstr(&mut env, query);
-    let client = api_client(&c, &l);
-    to_jjson(
-        &mut env,
-        client.search_suggestions(&q).map_err(|e| e.to_string()),
-    )
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l)
+            .search_suggestions(&q)
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -206,8 +234,9 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_browse(
     let c = jstr(&mut env, cookie);
     let l = jstr(&mut env, lang);
     let b = jstr(&mut env, browse_id);
-    let client = api_client(&c, &l);
-    to_jjson(&mut env, client.browse(&b).map_err(|e| e.to_string()))
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l).browse(&b).map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -221,8 +250,9 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_radio(
     let c = jstr(&mut env, cookie);
     let l = jstr(&mut env, lang);
     let v = jstr(&mut env, video_id);
-    let client = api_client(&c, &l);
-    to_jjson(&mut env, client.radio(&v).map_err(|e| e.to_string()))
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l).radio(&v).map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -234,8 +264,9 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_likedSongs(
 ) -> jstring {
     let c = jstr(&mut env, cookie);
     let l = jstr(&mut env, lang);
-    let client = api_client(&c, &l);
-    to_jjson(&mut env, client.liked_songs().map_err(|e| e.to_string()))
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l).liked_songs().map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -247,11 +278,11 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_libraryPlaylists(
 ) -> jstring {
     let c = jstr(&mut env, cookie);
     let l = jstr(&mut env, lang);
-    let client = api_client(&c, &l);
-    to_jjson(
-        &mut env,
-        client.library_playlists().map_err(|e| e.to_string()),
-    )
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l)
+            .library_playlists()
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -263,8 +294,11 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_libraryAlbums(
 ) -> jstring {
     let c = jstr(&mut env, cookie);
     let l = jstr(&mut env, lang);
-    let client = api_client(&c, &l);
-    to_jjson(&mut env, client.library_albums().map_err(|e| e.to_string()))
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l)
+            .library_albums()
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -276,11 +310,11 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_libraryArtists(
 ) -> jstring {
     let c = jstr(&mut env, cookie);
     let l = jstr(&mut env, lang);
-    let client = api_client(&c, &l);
-    to_jjson(
-        &mut env,
-        client.library_artists().map_err(|e| e.to_string()),
-    )
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l)
+            .library_artists()
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -292,8 +326,9 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_history(
 ) -> jstring {
     let c = jstr(&mut env, cookie);
     let l = jstr(&mut env, lang);
-    let client = api_client(&c, &l);
-    to_jjson(&mut env, client.history().map_err(|e| e.to_string()))
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l).history().map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -305,8 +340,9 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_account(
 ) -> jstring {
     let c = jstr(&mut env, cookie);
     let l = jstr(&mut env, lang);
-    let client = api_client(&c, &l);
-    to_jjson(&mut env, client.account().map_err(|e| e.to_string()))
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l).account().map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -322,14 +358,12 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_setLike(
     let l = jstr(&mut env, lang);
     let v = jstr(&mut env, video_id);
     let liked = like != 0;
-    let client = api_client(&c, &l);
-    to_jjson(
-        &mut env,
-        client
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l)
             .set_like(&v, liked)
             .map(|()| liked)
-            .map_err(|e| e.to_string()),
-    )
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -345,14 +379,12 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_createPlaylist(
     let l = jstr(&mut env, lang);
     let t = jstr(&mut env, title);
     let v = jstr(&mut env, video_id);
-    let vid_opt = (!v.is_empty()).then_some(v.as_str());
-    let client = api_client(&c, &l);
-    to_jjson(
-        &mut env,
-        client
+    guarded_jjson(&mut env, move || {
+        let vid_opt = (!v.is_empty()).then_some(v.as_str());
+        api_client(&c, &l)
             .create_playlist(&t, vid_opt)
-            .map_err(|e| e.to_string()),
-    )
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -368,14 +400,12 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_addToPlaylist(
     let l = jstr(&mut env, lang);
     let p = jstr(&mut env, playlist_id);
     let v = jstr(&mut env, video_id);
-    let client = api_client(&c, &l);
-    to_jjson(
-        &mut env,
-        client
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l)
             .add_to_playlist(&p, &v)
             .map(|()| true)
-            .map_err(|e| e.to_string()),
-    )
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -393,14 +423,12 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_removeFromPlaylist(
     let p = jstr(&mut env, playlist_id);
     let v = jstr(&mut env, video_id);
     let sv = jstr(&mut env, set_video_id);
-    let client = api_client(&c, &l);
-    to_jjson(
-        &mut env,
-        client
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l)
             .remove_from_playlist(&p, &v, &sv)
             .map(|()| true)
-            .map_err(|e| e.to_string()),
-    )
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -414,11 +442,11 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_playlistsWithVideo(
     let c = jstr(&mut env, cookie);
     let l = jstr(&mut env, lang);
     let v = jstr(&mut env, video_id);
-    let client = api_client(&c, &l);
-    to_jjson(
-        &mut env,
-        client.playlists_with_video(&v).map_err(|e| e.to_string()),
-    )
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l)
+            .playlists_with_video(&v)
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -444,8 +472,10 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_trackDetails(
         duration: jstr(&mut env, duration),
         ..Item::default()
     };
-    let client = api_client(&c, &l);
-    to_jjson(&mut env, Ok(client.track_details(&item)))
+    guarded_jjson(
+        &mut env,
+        move || Ok(api_client(&c, &l).track_details(&item)),
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -459,8 +489,11 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_artistPage(
     let c = jstr(&mut env, cookie);
     let l = jstr(&mut env, lang);
     let a = jstr(&mut env, artist_id);
-    let client = api_client(&c, &l);
-    to_jjson(&mut env, client.artist_page(&a).map_err(|e| e.to_string()))
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l)
+            .artist_page(&a)
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -474,8 +507,9 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_related(
     let c = jstr(&mut env, cookie);
     let l = jstr(&mut env, lang);
     let v = jstr(&mut env, video_id);
-    let client = api_client(&c, &l);
-    to_jjson(&mut env, client.related(&v).map_err(|e| e.to_string()))
+    guarded_jjson(&mut env, move || {
+        api_client(&c, &l).related(&v).map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -489,13 +523,11 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_translateLyrics(
     let v = jstr(&mut env, video_id);
     let lj = jstr(&mut env, lines_json);
     let tl = jstr(&mut env, target_lang);
-    let lines: Vec<String> = match serde_json::from_str(&lj) {
-        Ok(val) => val,
-        Err(e) => return to_jjson::<translate::LyricsExtras>(&mut env, Err(e.to_string())),
-    };
-    let res = translate::fetch_extras(&API_HTTP, &v, &lines, &tl)
-        .ok_or_else(|| "translation unavailable".to_owned());
-    to_jjson(&mut env, res)
+    guarded_jjson(&mut env, move || {
+        let lines: Vec<String> = serde_json::from_str(&lj).map_err(|e| e.to_string())?;
+        translate::fetch_extras(&API_HTTP, &v, &lines, &tl)
+            .ok_or_else(|| "translation unavailable".to_owned())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -509,11 +541,10 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_resolveStream(
     let c = jstr(&mut env, cookie);
     let v = jstr(&mut env, video_id);
     let q = parse_quality(&jstr(&mut env, quality));
-    to_jjson(
-        &mut env,
+    guarded_jjson(&mut env, move || {
         innertube_stream::resolve_ios_stream_with_cookie(&STREAM_HTTP, &c, &v, q)
-            .map_err(|e| e.to_string()),
-    )
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -523,10 +554,9 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_sponsorBlock(
     video_id: JString<'_>,
 ) -> jstring {
     let v = jstr(&mut env, video_id);
-    to_jjson(
-        &mut env,
-        sponsorblock::fetch_segments(&API_HTTP, &v).map_err(|e| e.to_string()),
-    )
+    guarded_jjson(&mut env, move || {
+        sponsorblock::fetch_segments(&API_HTTP, &v).map_err(|e| e.to_string())
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -534,7 +564,7 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_eqPresets(
     mut env: JNIEnv<'_>,
     _cls: JClass<'_>,
 ) -> jstring {
-    to_jjson::<eq::EqPresetsPayload>(&mut env, Ok(eq::presets_payload()))
+    guarded_jjson(&mut env, || Ok(eq::presets_payload()))
 }
 
 #[cfg(test)]

@@ -13,12 +13,10 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Hardware-accelerated Android audio DSP controller bound directly to ExoPlayer's `audioSessionId`.
+ * Lazy, crash-safe hardware Android audio DSP controller bound to ExoPlayer's `audioSessionId`.
  *
- * - API 28+: `DynamicsProcessing` (true 10-band Post-EQ + anti-clipping input headroom + Limiter).
- * - API 26–27 (or OEM fallback): `Equalizer` mapped smoothly from the 10-band target curve.
- * - Acoustic Spaces: `EnvironmentalReverb` (with `PresetReverb` fallback) driven by the 10 shared
- *   `cobham-core` acoustic room/hall presets.
+ * AudioEffects are allocated ONLY when EQ or Acoustic Space is actively enabled and released
+ * immediately when bypassed — preventing OEM AudioFlinger session stalls during background playback.
  */
 class AudioDspController {
 
@@ -40,49 +38,10 @@ class AudioDspController {
             status = DspStatus.INACTIVE
             return status
         }
-        if (sessionId == attachedSessionId && (dynamicsProcessing != null || legacyEqualizer != null)) {
-            applyCurrent()
-            return status
+        if (sessionId != attachedSessionId) {
+            release()
+            attachedSessionId = sessionId
         }
-
-        release()
-        attachedSessionId = sessionId
-
-        var eqAttached = false
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            runCatching {
-                val cfg = DynamicsProcessing.Config.Builder(
-                    DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                    1,
-                    false, 0,
-                    false, 0,
-                    true, 10,
-                    true,
-                ).build()
-                dynamicsProcessing = DynamicsProcessing(0, sessionId, cfg)
-                eqAttached = true
-            }
-        }
-
-        if (!eqAttached) {
-            runCatching {
-                legacyEqualizer = Equalizer(0, sessionId)
-                eqAttached = true
-            }
-        }
-
-        // Attach Acoustic Space reverb effect (EnvironmentalReverb preferred, PresetReverb fallback)
-        var reverbAttached = false
-        runCatching {
-            environmentalReverb = EnvironmentalReverb(0, sessionId)
-            reverbAttached = true
-        }
-        if (!reverbAttached) {
-            runCatching {
-                presetReverb = PresetReverb(0, sessionId)
-            }
-        }
-
         applyCurrent()
         return status
     }
@@ -94,16 +53,82 @@ class AudioDspController {
         return status
     }
 
+    private fun ensureEqEffect(): Boolean {
+        if (attachedSessionId <= 0) return false
+        if (dynamicsProcessing != null || legacyEqualizer != null) return true
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                val cfg = DynamicsProcessing.Config.Builder(
+                    DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                    1,
+                    false, 0,
+                    false, 0,
+                    true, 10,
+                    true,
+                ).build()
+                dynamicsProcessing = DynamicsProcessing(0, attachedSessionId, cfg)
+                return true
+            } catch (_: Throwable) {
+                releaseEqEffects()
+            }
+        }
+
+        return try {
+            legacyEqualizer = Equalizer(0, attachedSessionId)
+            true
+        } catch (_: Throwable) {
+            releaseEqEffects()
+            false
+        }
+    }
+
+    private fun ensureReverbEffect(): Boolean {
+        if (attachedSessionId <= 0) return false
+        if (environmentalReverb != null || presetReverb != null) return true
+
+        try {
+            environmentalReverb = EnvironmentalReverb(0, attachedSessionId)
+            return true
+        } catch (_: Throwable) {
+            releaseReverbEffects()
+        }
+
+        return try {
+            presetReverb = PresetReverb(0, attachedSessionId)
+            true
+        } catch (_: Throwable) {
+            releaseReverbEffects()
+            false
+        }
+    }
+
     private fun applyCurrent() {
         val wantEq = eqConfig.enabled
         val wantSpace = spaceConfig.isActive
+
+        if (!wantEq) {
+            releaseEqEffects()
+        }
+        if (!wantSpace) {
+            releaseReverbEffects()
+        }
+        if (!wantEq && !wantSpace) {
+            status = DspStatus.INACTIVE
+            return
+        }
+        if (attachedSessionId <= 0) {
+            status = DspStatus.INACTIVE
+            return
+        }
+
         var eqOk = false
         var isDynamics = false
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null) {
-            val dp = dynamicsProcessing!!
-            runCatching {
-                if (wantEq) {
+        if (wantEq && ensureEqEffect()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynamicsProcessing != null) {
+                val dp = dynamicsProcessing!!
+                try {
                     val eq = DynamicsProcessing.Eq(true, true, 10)
                     for (i in 0 until 10) {
                         val gain = eqConfig.bands.getOrElse(i) { 0f }.coerceIn(-12f, 12f)
@@ -131,17 +156,14 @@ class AudioDspController {
                     )
                     dp.setLimiterAllChannelsTo(limiter)
                     dp.enabled = true
-                } else {
-                    dp.setInputGainAllChannelsTo(0f)
-                    dp.enabled = false
+                    eqOk = true
+                    isDynamics = true
+                } catch (_: Throwable) {
+                    releaseEqEffects()
                 }
-                eqOk = true
-                isDynamics = true
-            }
-        } else if (legacyEqualizer != null) {
-            val eq = legacyEqualizer!!
-            runCatching {
-                if (wantEq) {
+            } else if (legacyEqualizer != null) {
+                val eq = legacyEqualizer!!
+                try {
                     val numBands = eq.numberOfBands.toInt().coerceAtLeast(1)
                     val range = eq.bandLevelRange
                     val minMb = range[0].toInt()
@@ -156,21 +178,20 @@ class AudioDspController {
                         eq.setBandLevel(b.toShort(), mb.toShort())
                     }
                     eq.enabled = true
-                } else {
-                    eq.enabled = false
+                    eqOk = true
+                } catch (_: Throwable) {
+                    releaseEqEffects()
                 }
-                eqOk = true
             }
         }
 
         var reverbOk = false
-        val env = environmentalReverb
-        if (env != null) {
-            runCatching {
-                if (wantSpace) {
+        if (wantSpace && ensureReverbEffect()) {
+            val env = environmentalReverb
+            if (env != null) {
+                try {
                     val profile = SPACE_PROFILES[spaceConfig.spaceId] ?: SPACE_PROFILES["hall"]!!
                     val mix = (spaceConfig.reverbMix / 100f).coerceIn(0f, 1f)
-                    // Scale room/reverb levels logarithmically for audible, smooth wet mix
                     val wetBoostMb = ((mix - 0.5f) * 1400f).roundToInt()
                     val roomLevel = (profile.roomLevel + wetBoostMb).coerceIn(-9000, 0).toShort()
                     val reverbLevel = (profile.reverbLevel + wetBoostMb).coerceIn(-9000, 2000).toShort()
@@ -188,42 +209,46 @@ class AudioDspController {
                     env.diffusion = profile.diffusion
                     env.density = profile.density
                     env.enabled = true
-                } else {
-                    env.enabled = false
+                    reverbOk = true
+                } catch (_: Throwable) {
+                    releaseReverbEffects()
                 }
-                reverbOk = true
-            }
-        } else if (presetReverb != null) {
-            val pr = presetReverb!!
-            runCatching {
-                if (wantSpace) {
+            } else if (presetReverb != null) {
+                val pr = presetReverb!!
+                try {
                     pr.preset = presetForSpace(spaceConfig.spaceId)
                     pr.enabled = true
-                } else {
-                    pr.preset = PresetReverb.PRESET_NONE
-                    pr.enabled = false
+                    reverbOk = true
+                } catch (_: Throwable) {
+                    releaseReverbEffects()
                 }
-                reverbOk = true
             }
         }
 
         status = when {
-            !wantEq && !wantSpace -> DspStatus.INACTIVE
             !eqOk && !reverbOk -> DspStatus.UNAVAILABLE
             isDynamics -> DspStatus.ACTIVE_DYNAMICS
             else -> DspStatus.ACTIVE_LEGACY
         }
     }
 
-    fun release() {
-        runCatching { dynamicsProcessing?.release() }
-        runCatching { legacyEqualizer?.release() }
-        runCatching { environmentalReverb?.release() }
-        runCatching { presetReverb?.release() }
+    private fun releaseEqEffects() {
+        try { dynamicsProcessing?.release() } catch (_: Throwable) {}
+        try { legacyEqualizer?.release() } catch (_: Throwable) {}
         dynamicsProcessing = null
         legacyEqualizer = null
+    }
+
+    private fun releaseReverbEffects() {
+        try { environmentalReverb?.release() } catch (_: Throwable) {}
+        try { presetReverb?.release() } catch (_: Throwable) {}
         environmentalReverb = null
         presetReverb = null
+    }
+
+    fun release() {
+        releaseEqEffects()
+        releaseReverbEffects()
         attachedSessionId = 0
     }
 
@@ -268,7 +293,6 @@ class AudioDspController {
     )
 
     companion object {
-        // Upper cutoff frequencies for 10-band octave EQ centered at 31..16k Hz
         private val BAND_CUTOFF_HZ = floatArrayOf(
             44f, 88f, 177f, 354f, 707f, 1414f, 2828f, 5657f, 11314f, 20000f,
         )

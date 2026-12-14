@@ -131,9 +131,19 @@ jobs:
             --no-daemon
           cd ..
           cp android/app/build/outputs/apk/release/app-release.apk CobhamMusic-Android.apk
-          sha256sum CobhamMusic-Android.apk > CobhamMusic-Android.apk.sha256
-          ls -lh CobhamMusic-Android.apk CobhamMusic-Android.apk.sha256
-          cat CobhamMusic-Android.apk.sha256
+          SHA=$(sha256sum CobhamMusic-Android.apk | awk '{print $1}')
+          echo "${SHA}  CobhamMusic-Android.apk" > CobhamMusic-Android.apk.sha256
+          cat > android-version.json <<EOF
+          {
+            "version_name": "${{ steps.meta.outputs.version }}",
+            "version_code": ${{ steps.meta.outputs.version_code }},
+            "apk_url": "https://github.com/cobhamdev91/cobham-music/releases/download/android-latest/CobhamMusic-Android.apk",
+            "sha256": "${SHA}",
+            "notes": "Cobham Music Android v${{ steps.meta.outputs.version }} (build ${{ steps.meta.outputs.version_code }})"
+          }
+          EOF
+          ls -lh CobhamMusic-Android.apk CobhamMusic-Android.apk.sha256 android-version.json
+          cat android-version.json
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
@@ -142,6 +152,7 @@ jobs:
           path: |
             CobhamMusic-Android.apk
             CobhamMusic-Android.apk.sha256
+            android-version.json
           retention-days: 30
 
       - name: Publish APK to GitHub Release
@@ -151,16 +162,16 @@ jobs:
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
-            gh release upload "${TAG}" CobhamMusic-Android.apk CobhamMusic-Android.apk.sha256 --clobber \
-              || gh release create "${TAG}" CobhamMusic-Android.apk CobhamMusic-Android.apk.sha256 \
+            gh release upload "${TAG}" CobhamMusic-Android.apk CobhamMusic-Android.apk.sha256 android-version.json --clobber \
+              || gh release create "${TAG}" CobhamMusic-Android.apk CobhamMusic-Android.apk.sha256 android-version.json \
                    --title "Cobham Music ${TAG}" \
                    --notes "Android APK (arm64-v8a + armeabi-v7a) built from ${GITHUB_SHA}."
           else
             gh release delete android-latest --yes 2>/dev/null || true
             git push origin :refs/tags/android-latest 2>/dev/null || true
             gh release create android-latest \
-              CobhamMusic-Android.apk CobhamMusic-Android.apk.sha256 \
-              --title "Cobham Music Android (v${{ steps.meta.outputs.version }})" \
-              --notes "Signed Android APK (arm64-v8a + armeabi-v7a) with Native 10-Band EQ + 10 Acoustic Spaces DSP, Media3 ExoPlayer, Audio/Video MV toggle, Synced Lyrics, SponsorBlock, and Offline Downloads." \
+              CobhamMusic-Android.apk CobhamMusic-Android.apk.sha256 android-version.json \
+              --title "Cobham Music Android (v${{ steps.meta.outputs.version }} build ${{ steps.meta.outputs.version_code }})" \
+              --notes "Signed Android APK (arm64-v8a + armeabi-v7a) with background Media3 playback, 10-Band EQ + 10 Acoustic Spaces DSP, In-App Self-Updater, Audio/Video MV toggle, Synced Lyrics, SponsorBlock, and Offline Downloads." \
               --prerelease
           fi
