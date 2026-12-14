@@ -25,6 +25,7 @@ import com.cobham.music.core.AccountInfo
 import com.cobham.music.core.AcousticSpaceConfig
 import com.cobham.music.core.ActiveDownload
 import com.cobham.music.core.AppLanguage
+import com.cobham.music.core.ArtistInfo
 import com.cobham.music.core.AudioQualityOption
 import com.cobham.music.core.BackgroundStyle
 import com.cobham.music.core.ContentCountry
@@ -38,6 +39,7 @@ import com.cobham.music.core.L10n
 import com.cobham.music.core.LyricsData
 import com.cobham.music.core.LyricsExtras
 import com.cobham.music.core.MusicItem
+import com.cobham.music.core.MusicShelf
 import com.cobham.music.core.RepeatOption
 import com.cobham.music.core.ResolvedStream
 import com.cobham.music.core.SleepTimerState
@@ -124,6 +126,21 @@ class PlayerController private constructor(private val appContext: Context) {
 
     private val _currentIndex = MutableStateFlow(-1)
     val currentIndex: StateFlow<Int> = _currentIndex.asStateFlow()
+
+    private val _contextTitle = MutableStateFlow("")
+    val contextTitle: StateFlow<String> = _contextTitle.asStateFlow()
+
+    private val _artistInfo = MutableStateFlow<ArtistInfo?>(null)
+    val artistInfo: StateFlow<ArtistInfo?> = _artistInfo.asStateFlow()
+
+    private val _relatedShelves = MutableStateFlow<List<MusicShelf>>(emptyList())
+    val relatedShelves: StateFlow<List<MusicShelf>> = _relatedShelves.asStateFlow()
+
+    private val _lyricsFontScale = MutableStateFlow(prefs.getInt(KEY_LYRICS_FONT, 1))
+    val lyricsFontScale: StateFlow<Int> = _lyricsFontScale.asStateFlow()
+
+    private val _lyricsCentered = MutableStateFlow(prefs.getBoolean(KEY_LYRICS_CENTER, false))
+    val lyricsCentered: StateFlow<Boolean> = _lyricsCentered.asStateFlow()
 
     private val _shuffleEnabled = MutableStateFlow(false)
     val shuffleEnabled: StateFlow<Boolean> = _shuffleEnabled.asStateFlow()
@@ -378,19 +395,20 @@ class PlayerController private constructor(private val appContext: Context) {
         }
     }
 
-    fun playList(items: List<MusicItem>, startIndex: Int = 0) {
+    fun playList(items: List<MusicItem>, startIndex: Int = 0, context: String = "") {
         val playable = items.filter { it.playable }
         if (playable.isEmpty()) return
         val safeIdx = startIndex.coerceIn(0, playable.lastIndex)
         shuffleHistory.clear()
+        _contextTitle.value = context
         _queue.value = playable
         _currentIndex.value = safeIdx
         loadTrackAt(safeIdx)
     }
 
-    fun playSingle(item: MusicItem) {
+    fun playSingle(item: MusicItem, context: String = "") {
         if (!item.playable) return
-        playList(listOf(item), 0)
+        playList(listOf(item), 0, context)
     }
 
     fun playNext(item: MusicItem) {
@@ -603,6 +621,8 @@ class PlayerController private constructor(private val appContext: Context) {
         _lyrics.value = null
         _lyricsExtras.value = null
         _lyricsOffsetMs.value = 0
+        _artistInfo.value = null
+        _relatedShelves.value = emptyList()
         _canPlayVideo.value = false
         _videoMode.value = false
         currentResolved = null
@@ -615,6 +635,13 @@ class PlayerController private constructor(private val appContext: Context) {
                     if (loadGeneration.get() != gen) return@onSuccess
                     _liked.value = details.liked
                     _lyrics.value = details.lyrics
+                    _artistInfo.value = details.artist
+                }
+            }
+            launch {
+                CoreBridge.related(_cookie.value, effectiveLangCode, item.videoId).onSuccess { shelves ->
+                    if (loadGeneration.get() != gen) return@onSuccess
+                    _relatedShelves.value = shelves
                 }
             }
             if (_sponsorBlockEnabled.value) {
@@ -849,6 +876,29 @@ class PlayerController private constructor(private val appContext: Context) {
 
     fun adjustLyricsOffset(deltaMs: Int) {
         _lyricsOffsetMs.value = (_lyricsOffsetMs.value + deltaMs).coerceIn(-5000, 5000)
+    }
+
+    fun resetLyricsOffset() {
+        _lyricsOffsetMs.value = 0
+    }
+
+    fun setLyricsFontScale(scale: Int) {
+        val clamped = scale.coerceIn(0, 2)
+        _lyricsFontScale.value = clamped
+        prefs.edit().putInt(KEY_LYRICS_FONT, clamped).apply()
+    }
+
+    fun setLyricsCentered(centered: Boolean) {
+        _lyricsCentered.value = centered
+        prefs.edit().putBoolean(KEY_LYRICS_CENTER, centered).apply()
+    }
+
+    fun toggleDownload(item: MusicItem) {
+        if (isDownloaded(item.videoId)) {
+            deleteDownload(item.videoId)
+        } else {
+            downloadTrack(item)
+        }
     }
 
     fun toggleTranslation() {
@@ -1116,6 +1166,8 @@ class PlayerController private constructor(private val appContext: Context) {
         private const val KEY_EQ = "eq_config"
         private const val KEY_SPACE = "space_config"
         private const val KEY_DOWNLOADS = "downloads_index"
+        private const val KEY_LYRICS_FONT = "lyrics_font_scale"
+        private const val KEY_LYRICS_CENTER = "lyrics_centered"
 
         @Volatile
         private var instance: PlayerController? = null

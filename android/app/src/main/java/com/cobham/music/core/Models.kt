@@ -359,16 +359,38 @@ sealed class SleepTimerState {
 }
 
 object ImageUrl {
-    private val googleSizeRegex = Regex("=w\\d+-h\\d+[^?&#]*")
-    private val googleSquareRegex = Regex("=s\\d+[^?&#]*")
+    private val googleWhRegex = Regex("=w(\\d+)-h(\\d+)([^?&#]*)")
+    private val googleSquareRegex = Regex("=s(\\d+)([^?&#]*)")
+    private val ytLowResRegex = Regex("/(default|mqdefault)\\.(jpg|webp)", RegexOption.IGNORE_CASE)
+
+    fun bucketedPx(dp: Float): Int {
+        val px = kotlin.math.ceil(dp * 3.0f).toInt()
+        for (bucket in intArrayOf(240, 480, 720, 1080)) {
+            if (px <= bucket) return bucket
+        }
+        return 1200
+    }
 
     fun sized(url: String, size: Int = 544): String {
         if (url.isBlank()) return ""
-        if (url.contains("lh3.googleusercontent.com") || url.contains("yt3.ggpht.com")) {
-            val replaced = googleSizeRegex.replace(url, "=w$size-h$size-l90-rj")
-            if (replaced != url) return replaced
-            val sq = googleSquareRegex.replace(url, "=s$size-c-k-c0x00ffffff-no-rj")
-            if (sq != url) return sq
+        // Upgrade low-res YouTube video thumbnails (default/mqdefault -> hqdefault/sddefault)
+        if (url.contains("ytimg.com") || url.contains("img.youtube.com")) {
+            val target = if (size >= 540) "sddefault" else "hqdefault"
+            val upgraded = ytLowResRegex.replace(url) { m -> "/$target.${m.groupValues[2]}" }
+            if (upgraded != url) return upgraded
+            return url
+        }
+        // Mirror iOS ImageURL.sized(): match all googleusercontent.com & ggpht.com hosts and preserve suffix flags
+        if (url.contains("googleusercontent.com") || url.contains("ggpht.com")) {
+            val whMatch = googleWhRegex.find(url)
+            if (whMatch != null) {
+                val suffix = whMatch.groupValues[3]
+                return url.replaceRange(whMatch.range, "=w$size-h$size$suffix")
+            }
+            val sqMatch = googleSquareRegex.find(url)
+            if (sqMatch != null) {
+                return url.replaceRange(sqMatch.range, "=w$size-h$size-p-l90-rj")
+            }
         }
         return url
     }

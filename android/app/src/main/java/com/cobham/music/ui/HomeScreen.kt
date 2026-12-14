@@ -369,7 +369,7 @@ fun ShelfBlock(
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.11f))
                             .clickable {
-                                controller.playList(shelf.items.filter { it.playable }, 0)
+                                controller.playList(shelf.items.filter { it.playable }, 0, shelf.title)
                             }
                             .padding(horizontal = 12.dp, vertical = 5.dp),
                     ) {
@@ -408,7 +408,7 @@ fun ShelfBlock(
                                 onClick = {
                                     val targetIdx = playable.indexOfFirst { it.videoId == item.videoId }
                                         .takeIf { it >= 0 } ?: globalIdx.coerceAtMost(playable.lastIndex.coerceAtLeast(0))
-                                    controller.playList(playable, targetIdx)
+                                    controller.playList(playable, targetIdx, shelf.title)
                                 },
                                 onAddToPlaylist = onAddToPlaylist,
                             )
@@ -430,7 +430,7 @@ fun ShelfBlock(
                                 if (item.playable) {
                                     val playable = shelf.items.filter { it.playable }
                                     val idx = playable.indexOfFirst { it.videoId == item.videoId }.coerceAtLeast(0)
-                                    controller.playList(playable, idx)
+                                    controller.playList(playable, idx, shelf.title)
                                 } else if (item.browseId.isNotBlank()) {
                                     onOpenBrowse(item.title, item.browseId, isArtist)
                                 } else if (item.artistId.isNotBlank()) {

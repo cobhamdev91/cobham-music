@@ -59,8 +59,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -70,6 +72,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Size as CoilSize
 import com.cobham.music.core.AppLanguage
 import com.cobham.music.core.CoreBridge
 import com.cobham.music.core.ImageUrl
@@ -84,11 +88,22 @@ fun CoverArtwork(
     url: String,
     size: Dp,
     cornerRadius: Dp = 10.dp,
-    imagePx: Int = 360,
+    imagePx: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalCobhamPalette.current
-    val resolved = remember(url, imagePx) { ImageUrl.sized(url, imagePx) }
+    val context = LocalContext.current
+    val targetPx = remember(size, imagePx) {
+        maxOf(imagePx, ImageUrl.bucketedPx(size.value))
+    }
+    val resolved = remember(url, targetPx) { ImageUrl.sized(url, targetPx) }
+    val request = remember(resolved, url, context) {
+        ImageRequest.Builder(context)
+            .data(resolved)
+            .size(CoilSize.ORIGINAL)
+            .crossfade(180)
+            .build()
+    }
     Box(
         modifier = modifier
             .size(size)
@@ -104,9 +119,10 @@ fun CoverArtwork(
         )
         if (resolved.isNotBlank()) {
             AsyncImage(
-                model = resolved,
+                model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.High,
                 modifier = Modifier.fillMaxSize(),
             )
         }
