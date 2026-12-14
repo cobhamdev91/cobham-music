@@ -166,12 +166,12 @@ jobs:
               || gh release create "${TAG}" CobhamMusic-Android.apk CobhamMusic-Android.apk.sha256 android-version.json \
                    --title "Cobham Music ${TAG}" \
                    --notes "Android APK (arm64-v8a + armeabi-v7a) built from ${GITHUB_SHA}."
-          else
-            gh release delete android-latest --yes 2>/dev/null || true
-            git push origin :refs/tags/android-latest 2>/dev/null || true
-            gh release create android-latest \
-              CobhamMusic-Android.apk CobhamMusic-Android.apk.sha256 android-version.json \
-              --title "Cobham Music Android (v${{ steps.meta.outputs.version }} build ${{ steps.meta.outputs.version_code }})" \
-              --notes "Signed Android APK (arm64-v8a + armeabi-v7a) with background Media3 playback, 10-Band EQ + 10 Acoustic Spaces DSP, In-App Self-Updater, Audio/Video MV toggle, Synced Lyrics, SponsorBlock, and Offline Downloads." \
-              --prerelease
           fi
+          # Always refresh android-latest so in-app self-updater immediately sees both main and v* tag releases
+          gh release delete android-latest --yes 2>/dev/null || true
+          git push origin :refs/tags/android-latest 2>/dev/null || true
+          gh release create android-latest \
+            CobhamMusic-Android.apk CobhamMusic-Android.apk.sha256 android-version.json \
+            --title "Cobham Music Android (v${{ steps.meta.outputs.version }} build ${{ steps.meta.outputs.version_code }})" \
+            --notes "Signed Android APK (arm64-v8a + armeabi-v7a) with background Media3 playback, 10-Band EQ + 10 Acoustic Spaces DSP, In-App Self-Updater, Audio/Video MV toggle, Synced Lyrics, SponsorBlock, and Offline Downloads." \
+            --prerelease

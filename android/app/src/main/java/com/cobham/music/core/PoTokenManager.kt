@@ -55,7 +55,7 @@ object PoTokenManager {
             webView.settings.javaScriptEnabled = true
             webView.settings.domStorageEnabled = true
 
-            val cleanup = {
+            val cleanup: () -> Unit = {
                 mainHandler.post {
                     runCatching {
                         webView.removeJavascriptInterface("CobhamPot")
