@@ -2840,6 +2840,21 @@ impl Backend {
             if source == Source::VisionOs && !hls.swap(true, Ordering::Relaxed) {
                 log::warn!("visionOS file streams are refused here past 1 MiB; playing HLS from now on");
             }
+            match source {
+                Source::VisionOs | Source::VisionOsHls => innertube::record_client_failure(
+                    cobham_core::innertube_protocol::InnerTubeClientId::VisionOs,
+                    cobham_core::innertube_protocol::FailureKind::Cutoff1MiB,
+                ),
+                Source::AndroidVr => innertube::record_client_failure(
+                    cobham_core::innertube_protocol::InnerTubeClientId::AndroidVr,
+                    cobham_core::innertube_protocol::FailureKind::Http403,
+                ),
+                Source::IosProducer => innertube::record_client_failure(
+                    cobham_core::innertube_protocol::InnerTubeClientId::IosProducer,
+                    cobham_core::innertube_protocol::FailureKind::Http403,
+                ),
+                _ => {}
+            }
             refusals.add(&id, source, std::time::Instant::now());
         });
     }
@@ -3170,9 +3185,17 @@ impl Backend {
                 Err(e) => log::warn!("HLS stream failed for {video_id} ({e:#}); trying the file stream"),
             }
         }
-        // visionOS refused this song's stream lately, or its files here for a download: the
-        // players after it take it.
+        // visionOS refused this song's stream lately, or its files here for a download: try
+        // Android VR (unciphered, no PO-Token needed) before falling back to signed-in/yt-dlp.
         if visionos_out() {
+            if !self.refused(video_id, Source::AndroidVr)
+                && innertube::is_client_healthy(cobham_core::innertube_protocol::InnerTubeClientId::AndroidVr)
+            {
+                match self.resolve_from(Source::AndroidVr, video_id, want).await {
+                    Ok(s) => return Ok((Source::AndroidVr, s)),
+                    Err(e) => log::info!("{video_id}: Android VR fallback failed ({e:#}); continuing waterfall"),
+                }
+            }
             if let Some(session) = self.api.account() {
                 match self.signed_in(&session, video_id, want, false).await {
                     Ok(found) => return Ok(found),
@@ -3207,6 +3230,13 @@ impl Backend {
                         }
                         Err(web) => log::warn!("{video_id}: signed-in retry failed: {web:#}"),
                     }
+                }
+                if !self.refused(video_id, Source::AndroidVr)
+                    && innertube::is_client_healthy(cobham_core::innertube_protocol::InnerTubeClientId::AndroidVr)
+                    && let Ok(s) = self.resolve_from(Source::AndroidVr, video_id, want).await
+                {
+                    log::info!("{video_id}: visionOS said {e}; Android VR plays it");
+                    return Ok((Source::AndroidVr, s));
                 }
                 if self.refused(video_id, Source::IosProducer) {
                     return Err(anyhow::anyhow!("{}", crate::tr!("backend-stream-refused")));
@@ -3244,7 +3274,7 @@ impl Backend {
     /// A song visionOS can't play, from the signed-in players in turn (`signed_in_order`).
     /// `blocked`: visionOS ran into YouTube's bot check.
     async fn signed_in(&self, session: &webmusic::Session, video_id: &str, want: Want, blocked: bool) -> anyhow::Result<(Source, ResolvedStream)> {
-        let premium = self.is_premium(session).await;
+        let premium = self.is_premium(session).await || crate::pot::has_active_token();
         // Downloads stay on the file stream: they're saved as the file it is.
         let safari = want == Want::Play && self.backup_stream.load(Ordering::Relaxed);
         let mut last = None;
@@ -3303,6 +3333,10 @@ impl Backend {
         };
         Ok(match source {
             Source::VisionOs => plain(self.visionos_stream(video_id, want).await?, innertube::UA),
+            Source::AndroidVr => {
+                let vd = self.api.visitor_data(false).await?;
+                plain(innertube::android_vr_audio_stream(&self.http(), video_id, &vd, want).await?, innertube::ANDROID_VR_UA)
+            }
             Source::IosProducer => {
                 let vd = self.api.visitor_data(false).await?;
                 plain(innertube::ios_producer_audio_stream(&self.http(), video_id, &vd).await?, innertube::IOS_PRODUCER_UA)
@@ -3531,6 +3565,8 @@ enum Source {
     VisionOs,
     /// The visionOS player's HLS segments: where its file URLs are cut off at 1 MiB.
     VisionOsHls,
+    /// Android VR unciphered Opus/AAC client requiring no PO-Token or JS signature solver.
+    AndroidVr,
     /// iOS Producer's file, for a Made for Kids song visionOS refuses (#497).
     IosProducer,
     WebMusic,

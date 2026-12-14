@@ -9,13 +9,14 @@ description = "Lightweight native YouTube Music client by Cobham"
 publish = false
 
 [workspace]
-members = [".", "crates/cobham-core", "crates/cobham-ios-ffi", "crates/cobham-android-jni"]
+members = [".", "crates/cobham-core", "crates/cobham-ios-ffi", "crates/cobham-android-jni", "crates/cobham-mobile-ffi"]
 
 [[bin]]
 name = "cobham-music"
 path = "src/main.rs"
 
 [dependencies]
+cobham-core = { path = "crates/cobham-core" }
 anyhow = "1.0.104"
 base64 = "0.22.1"
 bytes = "1.12.1"

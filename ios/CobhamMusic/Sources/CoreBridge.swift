@@ -252,6 +252,39 @@ enum CoreBridge {
         }.value
     }
 
+    static func openAudioStreamWithRefresh(
+        hlsURL: String,
+        userAgent: String,
+        startSecs: Double,
+        videoId: String,
+        cookie: String,
+        quality: AudioQualityOption
+    ) async throws -> OpenAudioStreamInfo {
+        try await Task.detached(priority: .userInitiated) {
+            try decode(cobham_audio_stream_open_v2(hlsURL, userAgent, startSecs, videoId, cookie, quality.rawValue))
+        }.value
+    }
+
+    @discardableResult
+    static func setPoToken(poToken: String, visitorData: String = "", ttlSecs: UInt64 = 21_600) async throws -> PoTokenStatus {
+        try await Task.detached(priority: .utility) {
+            try decode(cobham_set_po_token(poToken, visitorData, ttlSecs))
+        }.value
+    }
+
+    @discardableResult
+    static func clearPoToken() async -> PoTokenStatus? {
+        try? await Task.detached(priority: .utility) {
+            try decode(cobham_clear_po_token())
+        }.value
+    }
+
+    static func streamHealth() async -> StreamHealthReport? {
+        try? await Task.detached(priority: .utility) {
+            try decode(cobham_stream_health())
+        }.value
+    }
+
     static func readAudioStream(handle: UInt64, buffer: inout [Float]) -> Int32 {
         let count = UInt32(buffer.count)
         return buffer.withUnsafeMutableBufferPointer { ptr in

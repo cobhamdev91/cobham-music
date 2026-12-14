@@ -4,22 +4,19 @@
 //! `{"ok": <payload>}` or `{"error": "<message>"}`, matching `cobham-ios-ffi`.
 //! All entrypoints are shielded with `catch_unwind` so a Rust panic never aborts the Android JVM.
 
-use std::sync::LazyLock;
-
-use cobham_core::api::{Client, Filter, HttpClient, Item};
+use cobham_core::api::Item;
 use cobham_core::eq;
 use cobham_core::innertube_stream;
+use cobham_core::mobile_facade::{
+    self, API_HTTP, STREAM_HTTP, api_client, api_client_gl, parse_filter, parse_quality,
+};
 use cobham_core::sponsorblock;
 use cobham_core::spotify;
-use cobham_core::stream::{self, AudioQuality};
 use cobham_core::translate;
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jstring};
+use jni::sys::{jboolean, jlong, jstring};
 use serde::Serialize;
-
-static API_HTTP: LazyLock<HttpClient> = LazyLock::new(Client::build_http_client);
-static STREAM_HTTP: LazyLock<HttpClient> = LazyLock::new(stream::http_client);
 
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -68,49 +65,6 @@ fn jstr(env: &mut JNIEnv<'_>, s: JString<'_>) -> String {
         return String::new();
     }
     env.get_string(&s).map(|js| js.into()).unwrap_or_default()
-}
-
-fn normalize_hl(lang: &str) -> &'static str {
-    let lower = lang.trim().to_ascii_lowercase();
-    if lower == "vi" || lower.starts_with("vi-") {
-        "vi"
-    } else if lower == "zh-tw" || lower == "zh-hant" {
-        "zh-TW"
-    } else if lower == "zh-cn" || lower == "zh-hans" || lower == "zh" {
-        "zh-CN"
-    } else if lower == "ja" || lower.starts_with("ja-") {
-        "ja"
-    } else if lower == "ko" || lower.starts_with("ko-") {
-        "ko"
-    } else {
-        "en"
-    }
-}
-
-fn api_client(cookie: &str, lang: &str) -> Client {
-    Client::with_http_locale(API_HTTP.clone(), cookie, normalize_hl(lang), "")
-}
-
-fn api_client_gl(cookie: &str, lang: &str, gl: &str) -> Client {
-    Client::with_http_locale(API_HTTP.clone(), cookie, normalize_hl(lang), gl)
-}
-
-fn parse_filter(raw: &str) -> Filter {
-    match raw.to_ascii_lowercase().as_str() {
-        "videos" => Filter::Videos,
-        "albums" => Filter::Albums,
-        "artists" => Filter::Artists,
-        "playlists" => Filter::Playlists,
-        _ => Filter::Songs,
-    }
-}
-
-fn parse_quality(raw: &str) -> AudioQuality {
-    match raw.to_ascii_lowercase().as_str() {
-        "low" => AudioQuality::Low,
-        "medium" => AudioQuality::Medium,
-        _ => AudioQuality::High,
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -628,9 +582,42 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_spotifySync(
     })
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_cobham_music_core_NativeCore_setPoToken(
+    mut env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+    po_token: JString<'_>,
+    visitor_data: JString<'_>,
+    ttl_secs: jlong,
+) -> jstring {
+    let tok = jstr(&mut env, po_token);
+    let vd = jstr(&mut env, visitor_data);
+    let ttl = ttl_secs.max(0) as u64;
+    guarded_jjson(&mut env, move || {
+        mobile_facade::set_webview_po_token(&tok, &vd, ttl)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_cobham_music_core_NativeCore_clearPoToken(
+    mut env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+) -> jstring {
+    guarded_jjson(&mut env, || Ok(mobile_facade::clear_po_token()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_cobham_music_core_NativeCore_streamHealth(
+    mut env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+) -> jstring {
+    guarded_jjson(&mut env, || Ok(mobile_facade::stream_health_report()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cobham_core::mobile_facade::normalize_hl;
 
     #[test]
     fn encodes_eq_catalog_and_normalizes_locales() {
@@ -648,5 +635,18 @@ mod tests {
     fn encodes_error_envelopes() {
         let err = encode_json::<bool>(Err("unauthorized".to_owned()));
         assert_eq!(err, r#"{"error":"unauthorized"}"#);
+    }
+
+    #[test]
+    fn encodes_stream_health_and_po_token_lifecycle() {
+        let _ = mobile_facade::clear_po_token();
+        let st = mobile_facade::set_webview_po_token("MnS-android_jni_test", "Cgt2aXNpdG9y", 300)
+            .unwrap();
+        let st_json = encode_json(Ok(st));
+        assert!(st_json.contains(r#""active":true"#));
+        let health_json = encode_json(Ok(mobile_facade::stream_health_report()));
+        assert!(health_json.contains("vision_os"));
+        assert!(health_json.contains("android_vr"));
+        let _ = mobile_facade::clear_po_token();
     }
 }

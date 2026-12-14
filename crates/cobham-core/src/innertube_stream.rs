@@ -1,11 +1,11 @@
-//! Pure-Rust YouTube InnerTube `VISIONOS` stream resolver.
+//! Pure-Rust multi-client YouTube InnerTube stream resolver.
 //!
-//! Calls `youtubei/v1/visitor_id` + `youtubei/v1/player` directly over HTTPS
-//! without spawning `yt-dlp` or a JavaScript runtime. Returns both:
-//! - an audio-only Apple HLS `.m3u8` playlist URL (`hls_url`) that plays
-//!   natively in iOS `AVPlayer` with instant startup and zero video overhead, and
-//! - a direct full-file AAC/MP4 URL (`url`, itag 140/139) for offline downloads
-//!   and desktop fallback.
+//! Uses [`crate::innertube_protocol`] and [`crate::po_token`] as a single source of
+//! truth shared with Desktop, iOS, and Android:
+//! - Multi-client waterfall: `VISIONOS` -> `ANDROID_VR` -> `IOS_PRODUCER` -> `TV_EMBEDDED`
+//! - Session circuit breaker ([`ClientHealthTracker`]) demoting 403 / 1 MiB cutoff clients
+//! - Optional PO-Token (`serviceIntegrityDimensions.poToken` + `&pot=` URL parameter)
+//! - Original-track preference via `acont=original` xtags (avoiding auto-dubbed tracks)
 
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -15,56 +15,22 @@ use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 
 use crate::error::StreamError;
+use crate::innertube_protocol::{
+    self, ClientHealthTracker, FailureKind, InnerTubeClientId, InnerTubeClientProfile, ORIGIN,
+    VISIONOS_PROFILE, VISIONOS_USER_AGENT, VISITOR_URL, append_po_token_to_url,
+    build_player_request, extract_loudness_db, is_original_audio_xtags,
+};
+use crate::po_token::{self, PoTokenStore};
 use crate::stream::{AudioQuality, is_valid_video_id};
-
-const ORIGIN: &str = "https://www.youtube.com";
-const VISITOR_URL: &str = "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false";
-const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
-const VISIONOS_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) \
-    AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
-const IOS_PRODUCER_USER_AGENT: &str = "com.google.ios.youtubeproducer/0.147.945 \
-    (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
-
-#[derive(Clone, Copy)]
-struct InnerTubeClientProfile {
-    name: &'static str,
-    id: &'static str,
-    version: &'static str,
-    ua: &'static str,
-    model: &'static str,
-    os: &'static str,
-    os_version: &'static str,
-}
-
-const VISIONOS_PROFILE: InnerTubeClientProfile = InnerTubeClientProfile {
-    name: "VISIONOS",
-    id: "101",
-    version: "1.02",
-    ua: VISIONOS_USER_AGENT,
-    model: "RealityDevice17,1",
-    os: "visionOS",
-    os_version: "26.5.23O471",
-};
-
-/// Fallback client for Made for Kids tracks refused by `VISIONOS`.
-const IOS_PRODUCER_PROFILE: InnerTubeClientProfile = InnerTubeClientProfile {
-    name: "IOS_PRODUCER",
-    id: "92",
-    version: "0.147.945",
-    ua: IOS_PRODUCER_USER_AGENT,
-    model: "iPhone16,2",
-    os: "iPhone",
-    os_version: "18.3.2.22D82",
-};
 
 static CACHED_VISITOR: Mutex<Option<String>> = Mutex::new(None);
 
 /// Resolved audio stream descriptor returned by the pure-Rust resolver.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ResolvedStream {
-    /// Direct AAC/MP4 file URL (used for offline downloads and desktop fallback).
+    /// Direct AAC/MP4 (or Opus/WebM) file URL.
     pub url: String,
-    /// Native audio-only Apple HLS `.m3u8` playlist URL (preferred by iOS `AVPlayer`).
+    /// Native audio-only Apple HLS `.m3u8` playlist URL (preferred by iOS `AVPlayer` / DSP).
     pub hls_url: Option<String>,
     /// Master video+audio Apple HLS `.m3u8` playlist URL when a music video stream exists.
     #[serde(default)]
@@ -77,6 +43,9 @@ pub struct ResolvedStream {
     /// YouTube's loudness offset relative to -14 LUFS (positive = louder than target).
     #[serde(default)]
     pub loudness_db: Option<f32>,
+    /// Which InnerTube client produced this stream (diagnostic metadata).
+    #[serde(default)]
+    pub client_id: Option<InnerTubeClientId>,
 }
 
 /// Converts YouTube's `loudnessDb` (relative to -14 LUFS) into a linear volume gain.
@@ -143,7 +112,7 @@ fn fetch_visitor_data(http: &reqwest::blocking::Client, force_refresh: bool) -> 
     Some(vd)
 }
 
-/// Resolves playable audio stream URLs (audio-only HLS + direct AAC/MP4) for `video_id`.
+/// Resolves playable audio stream URLs (audio-only HLS + direct AAC/MP4) anonymously.
 pub fn resolve_ios_stream(
     http: &reqwest::blocking::Client,
     video_id: &str,
@@ -152,101 +121,165 @@ pub fn resolve_ios_stream(
     resolve_ios_stream_with_cookie(http, "", video_id, quality)
 }
 
-/// Resolves playable audio stream URLs, attempting authenticated playback first when
-/// `cookie` carries a valid YouTube session and falling back to anonymous `VISIONOS`.
+/// Resolves playable audio stream URLs using the unified multi-client waterfall,
+/// session circuit breaker, and cached PO-Token (when available).
 pub fn resolve_ios_stream_with_cookie(
     http: &reqwest::blocking::Client,
     cookie: &str,
     video_id: &str,
     quality: AudioQuality,
 ) -> Result<ResolvedStream, StreamError> {
+    resolve_with_resilience(
+        http,
+        cookie,
+        video_id,
+        quality,
+        innertube_protocol::global_health(),
+        po_token::global_store(),
+    )
+}
+
+/// Dependency-injected stream resolution entrypoint for deterministic testing.
+pub fn resolve_with_resilience(
+    http: &reqwest::blocking::Client,
+    cookie: &str,
+    video_id: &str,
+    quality: AudioQuality,
+    health: &ClientHealthTracker,
+    pot_store: &PoTokenStore,
+) -> Result<ResolvedStream, StreamError> {
     if !is_valid_video_id(video_id) {
         return Err(StreamError::InvalidVideoId);
     }
 
+    // Opportunistically hydrate from optional COBHAM_POT_PROVIDER_URL if empty.
+    let active_pot = pot_store
+        .get()
+        .or_else(|| po_token::try_hydrate_from_local_provider_blocking(http, None));
+    let pot_str = active_pot.as_ref().map(|e| e.po_token.as_str());
+    let paired_visitor = active_pot
+        .as_ref()
+        .map(|e| e.visitor_data.as_str())
+        .filter(|s| !s.is_empty());
+
     let trimmed_cookie = cookie.trim();
     let has_auth = !trimmed_cookie.is_empty() && sapisid_auth_header(trimmed_cookie).is_some();
-    if has_auth {
-        if let Ok(resolved) = resolve_once(
+
+    // Try authenticated VISIONOS first when signed in and healthy.
+    if has_auth && health.is_healthy(InnerTubeClientId::VisionOs) {
+        match resolve_once(
             http,
             &VISIONOS_PROFILE,
             Some(trimmed_cookie),
+            paired_visitor,
+            pot_str,
             false,
             video_id,
             quality,
         ) {
-            return Ok(resolved);
-        }
-        log::info!(
-            "authenticated VISIONOS resolve failed for {video_id}, falling back to anonymous"
-        );
-    }
-
-    let mut last_err = None;
-    for attempt in 0..2 {
-        match resolve_once(
-            http,
-            &VISIONOS_PROFILE,
-            None,
-            attempt > 0,
-            video_id,
-            quality,
-        ) {
-            Ok(resolved) => return Ok(resolved),
+            Ok(resolved) => {
+                health.record_success(InnerTubeClientId::VisionOs);
+                return Ok(resolved);
+            }
             Err(e) => {
-                log::info!("VISIONOS resolve attempt {} failed: {e}", attempt + 1);
-                last_err = Some(e);
+                log::info!(
+                    "authenticated VISIONOS resolve failed for {video_id}: {e}; trying waterfall"
+                );
             }
         }
     }
 
-    // Fallback to IOS_PRODUCER (handles Made for Kids or regional VISIONOS refusals).
-    if let Ok(resolved) = resolve_once(http, &IOS_PRODUCER_PROFILE, None, false, video_id, quality)
-    {
-        return Ok(resolved);
+    let ordered = health.ordered_candidates(&InnerTubeClientId::WATERFALL_ORDER);
+    let mut last_err = None;
+
+    for client_id in ordered {
+        let profile = client_id.profile();
+        let max_attempts = if client_id == InnerTubeClientId::VisionOs {
+            2
+        } else {
+            1
+        };
+
+        for attempt in 0..max_attempts {
+            match resolve_once(
+                http,
+                profile,
+                None,
+                if attempt == 0 { paired_visitor } else { None },
+                pot_str,
+                attempt > 0,
+                video_id,
+                quality,
+            ) {
+                Ok(resolved) => {
+                    health.record_success(client_id);
+                    return Ok(resolved);
+                }
+                Err(e) => {
+                    let kind = classify_error(&e);
+                    log::info!(
+                        "{} resolve attempt {} failed for {video_id}: {e}",
+                        client_id.label(),
+                        attempt + 1
+                    );
+                    if attempt + 1 == max_attempts || kind == FailureKind::Http403 {
+                        health.record_failure(client_id, kind);
+                    }
+                    last_err = Some(e);
+                    if kind == FailureKind::VideoRefused {
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     Err(last_err.unwrap_or(StreamError::EmptyStream))
 }
 
+fn classify_error(err: &StreamError) -> FailureKind {
+    match err {
+        StreamError::Download {
+            status: Some(403 | 410 | 429),
+            ..
+        } => FailureKind::Http403,
+        StreamError::YtdlpFailed(reason) => {
+            let lower = reason.to_ascii_lowercase();
+            if lower.contains("bot") || lower.contains("confirm you") {
+                FailureKind::Http403
+            } else {
+                FailureKind::VideoRefused
+            }
+        }
+        StreamError::Download { .. } | StreamError::UnexpectedOutput(_) => FailureKind::Transient,
+        StreamError::EmptyStream | StreamError::InvalidVideoId | StreamError::Cancelled => {
+            FailureKind::VideoRefused
+        }
+        StreamError::YtdlpNotFound => FailureKind::Transient,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_once(
     http: &reqwest::blocking::Client,
     profile: &InnerTubeClientProfile,
     cookie: Option<&str>,
+    paired_visitor: Option<&str>,
+    po_token: Option<&str>,
     force_refresh_visitor: bool,
     video_id: &str,
     quality: AudioQuality,
 ) -> Result<ResolvedStream, StreamError> {
-    let visitor = fetch_visitor_data(http, force_refresh_visitor).unwrap_or_default();
-    let mut client_ctx = json!({
-        "clientName": profile.name,
-        "clientVersion": profile.version,
-        "deviceMake": "Apple",
-        "deviceModel": profile.model,
-        "userAgent": profile.ua,
-        "osName": profile.os,
-        "osVersion": profile.os_version,
-        "hl": "en",
-        "gl": "US"
-    });
-    if !visitor.is_empty() {
-        client_ctx["visitorData"] = Value::String(visitor.clone());
-    }
-    let body = json!({
-        "videoId": video_id,
-        "contentCheckOk": true,
-        "racyCheckOk": true,
-        "context": { "client": client_ctx }
-    });
+    let visitor = if let Some(v) = paired_visitor.filter(|_| !force_refresh_visitor) {
+        v.to_owned()
+    } else {
+        fetch_visitor_data(http, force_refresh_visitor).unwrap_or_default()
+    };
 
-    let mut req = http
-        .post(PLAYER_URL)
-        .timeout(Duration::from_secs(12))
-        .header("User-Agent", profile.ua)
-        .header("X-YouTube-Client-Name", profile.id)
-        .header("X-YouTube-Client-Version", profile.version);
-    if !visitor.is_empty() {
-        req = req.header("X-Goog-Visitor-Id", &visitor);
+    let spec = build_player_request(profile, video_id, &visitor, po_token, "en", "US");
+    let mut req = http.post(spec.url).timeout(Duration::from_secs(12));
+    for (k, v) in &spec.headers {
+        req = req.header(*k, v);
     }
     if let Some(c) = cookie
         && let Some(auth) = sapisid_auth_header(c)
@@ -254,11 +287,11 @@ fn resolve_once(
         req = req
             .header("Cookie", c)
             .header("Authorization", auth)
-            .header("Origin", ORIGIN)
             .header("X-Origin", ORIGIN)
             .header("X-Goog-AuthUser", "0");
     }
-    let resp = req.json(&body).send().map_err(|e| StreamError::Download {
+
+    let resp = req.json(&spec.body).send().map_err(|e| StreamError::Download {
         status: e.status().map(|s| s.as_u16()),
         detail: e.to_string(),
     })?;
@@ -266,14 +299,14 @@ fn resolve_once(
     if !status.is_success() {
         return Err(StreamError::Download {
             status: Some(status.as_u16()),
-            detail: format!("InnerTube player returned HTTP {}", status.as_u16()),
+            detail: format!("InnerTube {} returned HTTP {}", profile.name, status.as_u16()),
         });
     }
     let json: Value = resp
         .json()
         .map_err(|e| StreamError::UnexpectedOutput(e.to_string()))?;
 
-    let mut resolved = select_audio_stream_with_ua(&json, quality, profile.ua)?;
+    let mut resolved = select_audio_stream_for_profile(&json, quality, profile, po_token)?;
     if let Some(master_url) = resolved.hls_url.clone()
         && let Ok(master_resp) = http
             .get(&master_url)
@@ -322,13 +355,14 @@ pub fn select_audio_stream(
     root: &Value,
     quality: AudioQuality,
 ) -> Result<ResolvedStream, StreamError> {
-    select_audio_stream_with_ua(root, quality, VISIONOS_USER_AGENT)
+    select_audio_stream_for_profile(root, quality, &VISIONOS_PROFILE, None)
 }
 
-fn select_audio_stream_with_ua(
+fn select_audio_stream_for_profile(
     root: &Value,
     quality: AudioQuality,
-    user_agent: &str,
+    profile: &InnerTubeClientProfile,
+    po_token: Option<&str>,
 ) -> Result<ResolvedStream, StreamError> {
     let status = root
         .pointer("/playabilityStatus/status")
@@ -348,23 +382,7 @@ fn select_audio_stream_with_ua(
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or(0.0);
 
-    let track_loudness_db = root
-        .pointer("/playerConfig/audioConfig/loudnessDb")
-        .and_then(Value::as_f64)
-        .or_else(|| {
-            let ac = root.pointer("/playerConfig/audioConfig")?;
-            let track = ac
-                .get("trackAbsoluteLoudnessLkfs")
-                .or_else(|| ac.get("perceptualLoudnessDb"))
-                .and_then(Value::as_f64)?;
-            let target = ac
-                .get("loudnessTargetLkfs")
-                .and_then(Value::as_f64)
-                .unwrap_or(-14.0);
-            Some(track - target)
-        })
-        .map(|v| v as f32)
-        .filter(|v| v.is_finite());
+    let track_loudness_db = extract_loudness_db(root, &Value::Null);
 
     let hls_manifest = root
         .pointer("/streamingData/hlsManifestUrl")
@@ -373,20 +391,27 @@ fn select_audio_stream_with_ua(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
-    let mut mp4_audio: Vec<(bool, ResolvedStream)> = root
+    let effective_pot = profile.supports_po_token.then_some(po_token).flatten();
+
+    // Rank tuple: (is_original_xtags, is_default_audio_track, ResolvedStream)
+    let mut mp4_audio: Vec<(bool, bool, ResolvedStream)> = root
         .pointer("/streamingData/adaptiveFormats")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|f| {
-            let url = f.get("url")?.as_str()?.trim();
-            if url.is_empty() {
+            let raw_url = f.get("url")?.as_str()?.trim();
+            if raw_url.is_empty() {
                 return None;
             }
             let mime = f.get("mimeType")?.as_str()?;
             if !mime.starts_with("audio/mp4") {
                 return None;
             }
+            let is_original = f
+                .get("xtags")
+                .and_then(Value::as_str)
+                .is_some_and(is_original_audio_xtags);
             let is_default = f
                 .pointer("/audioTrack/audioIsDefault")
                 .and_then(Value::as_bool)
@@ -403,34 +428,34 @@ fn select_audio_stream_with_ua(
                 .get("contentLength")
                 .and_then(Value::as_str)
                 .and_then(|s| s.parse::<u64>().ok());
-            let fmt_loudness = f
-                .get("loudnessDb")
-                .and_then(Value::as_f64)
-                .map(|v| v as f32)
-                .filter(|v| v.is_finite())
-                .or(track_loudness_db);
+            let fmt_loudness = extract_loudness_db(root, f).or(track_loudness_db);
+            let url = append_po_token_to_url(raw_url, effective_pot);
             Some((
+                is_original,
                 is_default,
                 ResolvedStream {
-                    url: url.to_owned(),
+                    url,
                     hls_url: hls_manifest.clone(),
                     video_hls_url: None,
                     mime_type: mime.to_owned(),
                     bitrate,
                     duration_secs: approx_dur,
                     content_length,
-                    user_agent: user_agent.to_owned(),
+                    user_agent: profile.ua.to_owned(),
                     loudness_db: fmt_loudness,
+                    client_id: Some(profile.kind),
                 },
             ))
         })
         .collect();
 
-    // Prefer default/original audio tracks when dubbed tracks are present.
-    if mp4_audio.iter().any(|(def, _)| *def) {
-        mp4_audio.retain(|(def, _)| *def);
+    // Prefer `acont=original` tracks first, then `audioIsDefault`, to never select auto-dubs.
+    if mp4_audio.iter().any(|(orig, _, _)| *orig) {
+        mp4_audio.retain(|(orig, _, _)| *orig);
+    } else if mp4_audio.iter().any(|(_, def, _)| *def) {
+        mp4_audio.retain(|(_, def, _)| *def);
     }
-    let mut mp4_audio: Vec<ResolvedStream> = mp4_audio.into_iter().map(|(_, s)| s).collect();
+    let mut mp4_audio: Vec<ResolvedStream> = mp4_audio.into_iter().map(|(_, _, s)| s).collect();
 
     if mp4_audio.is_empty() {
         if let Some(hls) = hls_manifest {
@@ -442,8 +467,9 @@ fn select_audio_stream_with_ua(
                 bitrate: 128_000,
                 duration_secs,
                 content_length: None,
-                user_agent: user_agent.to_owned(),
+                user_agent: profile.ua.to_owned(),
                 loudness_db: track_loudness_db,
+                client_id: Some(profile.kind),
             });
         }
         return Err(StreamError::EmptyStream);
@@ -467,9 +493,15 @@ impl ResolvedStream {
     }
 }
 
+/// Re-export canonical `VISIONOS_USER_AGENT` for compatibility with callers.
+pub fn default_user_agent() -> &'static str {
+    VISIONOS_USER_AGENT
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::innertube_protocol::ANDROID_VR_PROFILE;
 
     #[test]
     fn selects_aac_mp4_stream_by_quality() {
@@ -489,6 +521,7 @@ mod tests {
 
         let low = select_audio_stream(&payload, AudioQuality::Low).unwrap();
         assert_eq!(low.url, "https://example.test/low");
+        assert_eq!(low.client_id, Some(InnerTubeClientId::VisionOs));
         assert_eq!(
             low.hls_url.as_deref(),
             Some("https://manifest.example.test/master.m3u8")
@@ -505,6 +538,56 @@ mod tests {
                 .url,
             "https://example.test/high"
         );
+    }
+
+    #[test]
+    fn prefers_original_xtags_over_dubbed_default_track() {
+        let dub = "Cg8KBWFjb250EgZkdWJiZWQKCgoEbGFuZxICYXI";
+        let orig = "ChEKBWFjb250EghvcmlnaW5hbAoNCgRsYW5nEgVlbi1VUw";
+        let payload = json!({
+            "playabilityStatus": { "status": "OK" },
+            "streamingData": {
+                "adaptiveFormats": [
+                    {
+                        "itag": 140,
+                        "mimeType": "audio/mp4",
+                        "bitrate": 130000,
+                        "xtags": dub,
+                        "audioTrack": { "audioIsDefault": true },
+                        "url": "https://rr1.googlevideo.com/videoplayback?id=dub"
+                    },
+                    {
+                        "itag": 140,
+                        "mimeType": "audio/mp4",
+                        "bitrate": 128000,
+                        "xtags": orig,
+                        "audioTrack": { "audioIsDefault": false },
+                        "url": "https://rr1.googlevideo.com/videoplayback?id=orig"
+                    }
+                ]
+            }
+        });
+        let chosen = select_audio_stream_for_profile(
+            &payload,
+            AudioQuality::High,
+            &VISIONOS_PROFILE,
+            Some("POT_TOKEN_XYZ"),
+        )
+        .unwrap();
+        assert!(chosen.url.contains("id=orig"));
+        assert!(chosen.url.contains("pot=POT_TOKEN_XYZ"));
+
+        // ANDROID_VR should NOT append pot=
+        let vr_chosen = select_audio_stream_for_profile(
+            &payload,
+            AudioQuality::High,
+            &ANDROID_VR_PROFILE,
+            Some("POT_TOKEN_XYZ"),
+        )
+        .unwrap();
+        assert!(vr_chosen.url.contains("id=orig"));
+        assert!(!vr_chosen.url.contains("pot="));
+        assert_eq!(vr_chosen.client_id, Some(InnerTubeClientId::AndroidVr));
     }
 
     #[test]

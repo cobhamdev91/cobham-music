@@ -654,3 +654,46 @@ struct SpotifySyncResult: Codable {
         case totalCount = "total_count"
     }
 }
+
+struct PoTokenStatus: Codable, Equatable {
+    let active: Bool
+    let hasVisitorData: Bool
+    let source: String?
+    let expiresInSecs: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case active, source
+        case hasVisitorData = "has_visitor_data"
+        case expiresInSecs = "expires_in_secs"
+    }
+}
+
+struct ClientHealthStatus: Codable, Equatable, Identifiable {
+    let client: String
+    let label: String
+    let healthy: Bool
+    let cooldownRemainingSecs: UInt64
+    let consecutiveFailures: UInt32
+    let successes: UInt64
+    let failures: UInt64
+    let lastFailure: String?
+
+    var id: String { client }
+
+    enum CodingKeys: String, CodingKey {
+        case client, label, healthy, successes, failures
+        case cooldownRemainingSecs = "cooldown_remaining_secs"
+        case consecutiveFailures = "consecutive_failures"
+        case lastFailure = "last_failure"
+    }
+}
+
+struct StreamHealthReport: Codable, Equatable {
+    let poToken: PoTokenStatus
+    let clients: [ClientHealthStatus]
+
+    enum CodingKeys: String, CodingKey {
+        case clients
+        case poToken = "po_token"
+    }
+}

@@ -462,3 +462,29 @@ fun formatBytes(bytes: Long): String {
     if (mb < 1024.0) return "%.1f MB".format(mb)
     return "%.2f GB".format(mb / 1024.0)
 }
+
+@Serializable
+data class PoTokenStatus(
+    val active: Boolean = false,
+    @SerialName("has_visitor_data") val hasVisitorData: Boolean = false,
+    val source: String? = null,
+    @SerialName("expires_in_secs") val expiresInSecs: Long = 0L,
+)
+
+@Serializable
+data class ClientHealthStatus(
+    val client: String = "",
+    val label: String = "",
+    val healthy: Boolean = true,
+    @SerialName("cooldown_remaining_secs") val cooldownRemainingSecs: Long = 0L,
+    @SerialName("consecutive_failures") val consecutiveFailures: Int = 0,
+    val successes: Long = 0L,
+    val failures: Long = 0L,
+    @SerialName("last_failure") val lastFailure: String? = null,
+)
+
+@Serializable
+data class StreamHealthReport(
+    @SerialName("po_token") val poToken: PoTokenStatus = PoTokenStatus(),
+    val clients: List<ClientHealthStatus> = emptyList(),
+)

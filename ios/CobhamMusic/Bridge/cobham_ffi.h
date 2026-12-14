@@ -127,6 +127,25 @@ char *cobham_eq_presets(void);
 /// Returns JSON `{"ok": {"handle", "sample_rate", "channels", "duration_secs", "actual_start_secs"}}`.
 char *cobham_audio_stream_open(const char *hls_url, const char *user_agent, double start_secs);
 
+/// Opens a gapless HLS AAC streaming PCM decoder with mid-stream HTTP 403/410 auto-refresh.
+char *cobham_audio_stream_open_v2(
+    const char *hls_url,
+    const char *user_agent,
+    double start_secs,
+    const char *video_id,
+    const char *cookie,
+    const char *quality
+);
+
+/// Stores a WebView-minted Proof-of-Origin (PO) token in the shared core cache.
+char *cobham_set_po_token(const char *po_token, const char *visitor_data, uint64_t ttl_secs);
+
+/// Clears any cached PO-Token in the shared core store.
+char *cobham_clear_po_token(void);
+
+/// Returns current PO-Token + InnerTube client circuit breaker health diagnostics.
+char *cobham_stream_health(void);
+
 /// Reads interleaved f32 PCM samples into `out_pcm` (capacity `max_samples` floats).
 /// Returns frames written (> 0), 0 at EOF, or -1 on error/cancellation.
 int32_t cobham_audio_stream_read(uint64_t handle, float *out_pcm, uint32_t max_samples);

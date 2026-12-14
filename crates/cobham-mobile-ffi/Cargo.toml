@@ -1,0 +1,16 @@
+[package]
+name = "cobham-mobile-ffi"
+version = "0.6.0"
+edition = "2024"
+description = "Unified zero-copy BoltFFI bridge exposing Cobham Music core to native Swift (iOS) and Kotlin (Android)"
+publish = false
+
+[lib]
+name = "cobham_mobile_ffi"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+boltffi = "0.32.1"
+cobham-core = { path = "../cobham-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

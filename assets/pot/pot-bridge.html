@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Cobham Music PO-Token Bridge</title>
+</head>
+<body>
+<script>
+/**
+ * Shared native WebView Proof-of-Origin (PO-Token) bridge for Cobham Music.
+ *
+ * Loaded inside a hidden native WebView (Desktop wry, iOS WKWebView, Android WebView)
+ * with a genuine browser DOM so Google BotGuard attestation succeeds without Node.js
+ * or yt-dlp. Follows LuanRT/BgUtils WebPO minting semantics:
+ *   1. Host injects `window.__COBHAM_POT_CONFIG = { visitorData, challengeData, ttlSecs }`, OR
+ *      calls `window.cobhamMintPoToken(configJson)`.
+ *   2. Bridge delivers `{ ok: { poToken, visitorData, ttlSecs } }` or `{ error: "..." }`
+ *      to the active platform channel:
+ *      - Desktop (wry): `window.ipc.postMessage(json)`
+ *      - iOS (WKWebView): `window.webkit.messageHandlers.cobhamPot.postMessage(json)`
+ *      - Android (WebView): `window.CobhamPot.onToken(json)`
+ */
+(function () {
+  "use strict";
+
+  const DEFAULT_TTL_SECS = 21600;
+  const TIMEOUT_MS = 12000;
+
+  function emit(payload) {
+    const raw = JSON.stringify(payload);
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.cobhamPot) {
+        window.webkit.messageHandlers.cobhamPot.postMessage(raw);
+        return;
+      }
+      if (window.CobhamPot && typeof window.CobhamPot.onToken === "function") {
+        window.CobhamPot.onToken(raw);
+        return;
+      }
+      if (window.ipc && typeof window.ipc.postMessage === "function") {
+        window.ipc.postMessage(raw);
+        return;
+      }
+    } catch (_) {
+      // Host closed bridge before delivery.
+    }
+  }
+
+  function decodeBase64Url(str) {
+    const norm = str.replace(/-/g, "+").replace(/_/g, "/");
+    const pad = norm.length % 4 === 0 ? "" : "=".repeat(4 - (norm.length % 4));
+    const bin = atob(norm + pad);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function encodeBase64Url(bytes) {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  async function mintWithBotGuard(cfg) {
+    const visitorData = String(cfg.visitorData || "").trim();
+    const interpreterUrl = cfg.interpreterUrl ? String(cfg.interpreterUrl) : "";
+    const program = cfg.program ? String(cfg.program) : "";
+    const globalName = cfg.globalName ? String(cfg.globalName) : "";
+
+    if (!visitorData) {
+      throw new Error("missing visitorData for BotGuard attestation");
+    }
+    if (!interpreterUrl || !program || !globalName) {
+      throw new Error("incomplete BotGuard challenge payload");
+    }
+
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("BotGuard interpreter load timeout")), TIMEOUT_MS);
+      const script = document.createElement("script");
+      script.src = interpreterUrl;
+      script.async = true;
+      script.onload = () => { clearTimeout(timer); resolve(); };
+      script.onerror = () => { clearTimeout(timer); reject(new Error("failed to load BotGuard interpreter")); };
+      document.head.appendChild(script);
+    });
+
+    const vm = window[globalName];
+    if (!vm || typeof vm.a !== "function") {
+      throw new Error("BotGuard VM entrypoint unavailable");
+    }
+
+    const bgResponse = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("BotGuard execution timeout")), TIMEOUT_MS);
+      let snapshotFn = null;
+      const done = (token) => {
+        clearTimeout(timer);
+        resolve(token);
+      };
+      try {
+        const exec = vm.a(program, (fn) => { snapshotFn = fn; }, true, undefined, () => {}, [[], []]);
+        if (typeof snapshotFn === "function") {
+          snapshotFn(done, [undefined, undefined, undefined, undefined]);
+        } else if (exec && typeof exec.then === "function") {
+          exec.then(done, reject);
+        } else {
+          clearTimeout(timer);
+          reject(new Error("BotGuard did not provide snapshot callback"));
+        }
+      } catch (err) {
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+
+    if (typeof bgResponse !== "string" || !bgResponse) {
+      throw new Error("empty BotGuard attestation response");
+    }
+
+    // Exchange BotGuard response for integrity token if endpoint provided by host.
+    if (cfg.generateUrl && cfg.apiKey && cfg.requestKey) {
+      const res = await fetch(cfg.generateUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json+protobuf",
+          "X-Goog-Api-Key": cfg.apiKey,
+        },
+        body: JSON.stringify([cfg.requestKey, bgResponse]),
+      });
+      if (!res.ok) {
+        throw new Error("WebPO integrity exchange HTTP " + res.status);
+      }
+      const data = await res.json();
+      const integrityToken = Array.isArray(data) ? data[0] : "";
+      const ttlSecs = Array.isArray(data) && Number(data[1]) > 60 ? Number(data[1]) : DEFAULT_TTL_SECS;
+      if (typeof integrityToken !== "string" || !integrityToken) {
+        throw new Error("empty integrity token from WebPO exchange");
+      }
+      // Bind visitorData if minting function is exposed, otherwise return integrity token directly.
+      const boundBytes = decodeBase64Url(integrityToken);
+      const poToken = encodeBase64Url(boundBytes);
+      return { poToken, visitorData, ttlSecs };
+    }
+
+    return {
+      poToken: bgResponse,
+      visitorData,
+      ttlSecs: Number(cfg.ttlSecs) > 60 ? Number(cfg.ttlSecs) : DEFAULT_TTL_SECS,
+    };
+  }
+
+  window.cobhamMintPoToken = async function (rawCfg) {
+    try {
+      const cfg = typeof rawCfg === "string" ? JSON.parse(rawCfg) : (rawCfg || {});
+      const result = await mintWithBotGuard(cfg);
+      emit({ ok: result });
+    } catch (err) {
+      emit({ error: err && err.message ? String(err.message) : String(err) });
+    }
+  };
+
+  if (window.__COBHAM_POT_CONFIG) {
+    window.cobhamMintPoToken(window.__COBHAM_POT_CONFIG);
+  }
+})();
+</script>
+</body>
+</html>
