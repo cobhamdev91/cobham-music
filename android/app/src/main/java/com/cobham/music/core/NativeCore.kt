@@ -88,7 +88,7 @@ object CoreBridge {
 
     suspend fun explore(cookie: String, lang: String, gl: String): Result<List<MusicShelf>> =
         withContext(Dispatchers.IO) {
-            decodeEnvelope(NativeCore.explore(cookie, lang, gl), ListSerializer(MusicShelf.serializer()))
+            decodeEnvelope(NativeCore.explore(cookie, lang, gl), MusicFeed.serializer()).map { it.shelves }
         }
 
     suspend fun moods(cookie: String, lang: String, gl: String): Result<List<MoodGroup>> =
@@ -98,7 +98,7 @@ object CoreBridge {
 
     suspend fun moodCategory(cookie: String, lang: String, gl: String, params: String): Result<List<MusicShelf>> =
         withContext(Dispatchers.IO) {
-            decodeEnvelope(NativeCore.moodCategory(cookie, lang, gl, params), ListSerializer(MusicShelf.serializer()))
+            decodeEnvelope(NativeCore.moodCategory(cookie, lang, gl, params), MusicFeed.serializer()).map { it.shelves }
         }
 
     suspend fun search(cookie: String, lang: String, query: String, filter: SearchFilterOption): Result<List<MusicItem>> =
@@ -123,7 +123,7 @@ object CoreBridge {
 
     suspend fun likedSongs(cookie: String, lang: String): Result<List<MusicItem>> =
         withContext(Dispatchers.IO) {
-            decodeEnvelope(NativeCore.likedSongs(cookie, lang), ListSerializer(MusicItem.serializer()))
+            decodeEnvelope(NativeCore.likedSongs(cookie, lang), BrowsePage.serializer()).map { it.items }
         }
 
     suspend fun libraryPlaylists(cookie: String, lang: String): Result<List<MusicItem>> =
