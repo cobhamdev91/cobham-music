@@ -496,7 +496,9 @@ impl HlsAudioStream {
                     let fresh_playlist =
                         fetch_media_playlist(&self.http, &fresh_hls_url, &fresh_ua)?;
                     if k >= fresh_playlist.segments.len() {
-                        return Err("refreshed HLS playlist shorter than current position".to_owned());
+                        return Err(
+                            "refreshed HLS playlist shorter than current position".to_owned()
+                        );
                     }
                     self.segments = fresh_playlist.segments;
                     self.duration_secs = fresh_playlist.duration;

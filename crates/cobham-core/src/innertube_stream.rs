@@ -291,15 +291,22 @@ fn resolve_once(
             .header("X-Goog-AuthUser", "0");
     }
 
-    let resp = req.json(&spec.body).send().map_err(|e| StreamError::Download {
-        status: e.status().map(|s| s.as_u16()),
-        detail: e.to_string(),
-    })?;
+    let resp = req
+        .json(&spec.body)
+        .send()
+        .map_err(|e| StreamError::Download {
+            status: e.status().map(|s| s.as_u16()),
+            detail: e.to_string(),
+        })?;
     let status = resp.status();
     if !status.is_success() {
         return Err(StreamError::Download {
             status: Some(status.as_u16()),
-            detail: format!("InnerTube {} returned HTTP {}", profile.name, status.as_u16()),
+            detail: format!(
+                "InnerTube {} returned HTTP {}",
+                profile.name,
+                status.as_u16()
+            ),
         });
     }
     let json: Value = resp

@@ -717,9 +717,7 @@ pub unsafe extern "C" fn cobham_audio_stream_open_v2(
     let vid = unsafe { cstr_to_str(video_id) }.to_owned();
     let c = unsafe { cstr_to_str(cookie) }.to_owned();
     let q = parse_quality(unsafe { cstr_to_str(quality) });
-    guarded_c_json(move || {
-        audio_streams().open_with_refresh(&url, &ua, start_secs, vid, c, q)
-    })
+    guarded_c_json(move || audio_streams().open_with_refresh(&url, &ua, start_secs, vid, c, q))
 }
 
 /// Stores a WebView-minted Proof-of-Origin (PO) token in the shared core cache.
@@ -937,19 +935,34 @@ mod tests {
         let tok = CString::new("MnS-ios_ffi_test_token").unwrap();
         let vd = CString::new("Cgt2aXNpdG9y").unwrap();
         let set_ptr = unsafe { cobham_set_po_token(tok.as_ptr(), vd.as_ptr(), 300) };
-        let set_json = unsafe { CStr::from_ptr(set_ptr) }.to_str().unwrap().to_owned();
+        let set_json = unsafe { CStr::from_ptr(set_ptr) }
+            .to_str()
+            .unwrap()
+            .to_owned();
         unsafe { cobham_free_string(set_ptr) };
-        assert!(set_json.contains(r#""active":true"#), "unexpected: {set_json}");
+        assert!(
+            set_json.contains(r#""active":true"#),
+            "unexpected: {set_json}"
+        );
 
         let health_ptr = cobham_stream_health();
-        let health_json = unsafe { CStr::from_ptr(health_ptr) }.to_str().unwrap().to_owned();
+        let health_json = unsafe { CStr::from_ptr(health_ptr) }
+            .to_str()
+            .unwrap()
+            .to_owned();
         unsafe { cobham_free_string(health_ptr) };
         assert!(health_json.contains("vision_os"));
         assert!(health_json.contains("android_vr"));
 
         let clr_ptr = cobham_clear_po_token();
-        let clr_json = unsafe { CStr::from_ptr(clr_ptr) }.to_str().unwrap().to_owned();
+        let clr_json = unsafe { CStr::from_ptr(clr_ptr) }
+            .to_str()
+            .unwrap()
+            .to_owned();
         unsafe { cobham_free_string(clr_ptr) };
-        assert!(clr_json.contains(r#""active":false"#), "unexpected: {clr_json}");
+        assert!(
+            clr_json.contains(r#""active":false"#),
+            "unexpected: {clr_json}"
+        );
     }
 }

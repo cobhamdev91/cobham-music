@@ -78,15 +78,17 @@ pub fn is_valid_po_token(raw: &str) -> bool {
     let s = raw.trim();
     !s.is_empty()
         && s.len() <= MAX_TOKEN_BYTES
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'+' | b'/' | b'='))
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'+' | b'/' | b'=')
+        })
 }
 
 /// Validates an optional `visitorData` string (empty is allowed when unpaired).
 pub fn is_valid_visitor_data(raw: &str) -> bool {
     let s = raw.trim();
     s.len() <= MAX_TOKEN_BYTES
-        && s.bytes().all(|b| !b.is_ascii_control() && !b.is_ascii_whitespace())
+        && s.bytes()
+            .all(|b| !b.is_ascii_control() && !b.is_ascii_whitespace())
 }
 
 fn unix_now() -> u64 {
@@ -210,7 +212,8 @@ impl PoTokenStore {
 /// the normalized `/get_pot` endpoint URL.
 pub fn normalize_pot_provider_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches('/');
-    let parsed = reqwest::Url::parse(trimmed).map_err(|e| format!("invalid POT provider URL: {e}"))?;
+    let parsed =
+        reqwest::Url::parse(trimmed).map_err(|e| format!("invalid POT provider URL: {e}"))?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("POT provider URL must use http or https".to_owned());
     }
@@ -268,7 +271,12 @@ pub fn try_hydrate_from_local_provider_blocking(
     let payload: Value = resp.json().ok()?;
     let (token, vd) = parse_bgutil_response(&payload).ok()?;
     global_store()
-        .set(&token, &vd, DEFAULT_PO_TOKEN_TTL_SECS, PoTokenSource::LocalProvider)
+        .set(
+            &token,
+            &vd,
+            DEFAULT_PO_TOKEN_TTL_SECS,
+            PoTokenSource::LocalProvider,
+        )
         .ok()
 }
 
@@ -306,7 +314,11 @@ mod tests {
     #[test]
     fn rejects_invalid_tokens_and_clamps_ttl() {
         let store = PoTokenStore::new();
-        assert!(store.set_at("", "", 600, PoTokenSource::WebView, 10).is_err());
+        assert!(
+            store
+                .set_at("", "", 600, PoTokenSource::WebView, 10)
+                .is_err()
+        );
         assert!(
             store
                 .set_at("bad token with spaces", "", 600, PoTokenSource::WebView, 10)
@@ -314,7 +326,13 @@ mod tests {
         );
         assert!(
             store
-                .set_at("valid_token", "bad\nvisitor", 600, PoTokenSource::WebView, 10)
+                .set_at(
+                    "valid_token",
+                    "bad\nvisitor",
+                    600,
+                    PoTokenSource::WebView,
+                    10
+                )
                 .is_err()
         );
 

@@ -24,10 +24,8 @@ pub const ANDROID_VR_USER_AGENT: &str =
     "com.google.android.apps.youtube.vr.pico/1.73.21 (Linux; U; Android 10; A8110 Build/QKQ1) gzip";
 pub const IOS_PRODUCER_USER_AGENT: &str = "com.google.ios.youtubeproducer/0.147.945 \
     (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
-pub const TV_EMBEDDED_USER_AGENT: &str =
-    "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version";
-pub const WEB_REMIX_USER_AGENT: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+pub const TV_EMBEDDED_USER_AGENT: &str = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version";
+pub const WEB_REMIX_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
 /// Cooldown after HTTP 403 or 1 MiB stream cutoff (15 minutes).
 pub const HARD_FAILURE_COOLDOWN_SECS: u64 = 15 * 60;
@@ -290,7 +288,7 @@ pub fn extract_loudness_db(root: &Value, format: &Value) -> Option<f32> {
 
 /// Picks the audio format matching `itag`, preferring original (`acont=original`) over
 /// default (`audioIsDefault`) over first match.
-pub fn select_audio_format_by_itag<'a>(formats: &'a [Value], itag: u64) -> Option<&'a Value> {
+pub fn select_audio_format_by_itag(formats: &[Value], itag: u64) -> Option<&Value> {
     let same = || formats.iter().filter(move |f| f["itag"] == itag);
     same()
         .find(|f| f["xtags"].as_str().is_some_and(is_original_audio_xtags))
@@ -558,7 +556,10 @@ mod tests {
             spec.body["serviceIntegrityDimensions"]["poToken"],
             "MnS-testPot123"
         );
-        assert_eq!(spec.body["context"]["client"]["visitorData"], "Cgt2aXNpdG9y");
+        assert_eq!(
+            spec.body["context"]["client"]["visitorData"],
+            "Cgt2aXNpdG9y"
+        );
 
         // ANDROID_VR does not attach PO-Token and carries androidSdkVersion = 29.
         let vr = build_player_request(
@@ -582,7 +583,10 @@ mod tests {
         assert_eq!(append_po_token_to_url(&with_pot, Some("OTHER")), with_pot);
         // Never leaks PO-Token to third-party podcast hosts
         let third_party = "https://cdn.podcast.example/ep1.mp3";
-        assert_eq!(append_po_token_to_url(third_party, Some("POT_123")), third_party);
+        assert_eq!(
+            append_po_token_to_url(third_party, Some("POT_123")),
+            third_party
+        );
     }
 
     #[test]
@@ -590,7 +594,10 @@ mod tests {
         let tracker = ClientHealthTracker::new();
         let base = &InnerTubeClientId::WATERFALL_ORDER;
 
-        assert_eq!(tracker.ordered_candidates_at(base, 1_000)[0], InnerTubeClientId::VisionOs);
+        assert_eq!(
+            tracker.ordered_candidates_at(base, 1_000)[0],
+            InnerTubeClientId::VisionOs
+        );
 
         // Hard 403 demotes VisionOs to tail immediately while keeping it as last resort.
         tracker.record_failure_at(InnerTubeClientId::VisionOs, FailureKind::Http403, 1_000);

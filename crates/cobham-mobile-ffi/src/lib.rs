@@ -320,7 +320,11 @@ pub fn eq_catalog() -> MobileEqCatalog {
     let payload = eq::presets_payload();
     MobileEqCatalog {
         band_freqs: payload.band_freqs.to_vec(),
-        band_labels: payload.band_labels.iter().map(|s| (*s).to_owned()).collect(),
+        band_labels: payload
+            .band_labels
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
         min_db: payload.min_db,
         max_db: payload.max_db,
         presets: payload
@@ -480,8 +484,12 @@ mod tests {
     #[test]
     fn po_token_roundtrip_and_stream_health_diagnostics() {
         let _ = clear_po_token();
-        let status = set_po_token("MnS-boltffi_test_token_123".into(), "Cgt2aXNpdG9y".into(), 600)
-            .unwrap();
+        let status = set_po_token(
+            "MnS-boltffi_test_token_123".into(),
+            "Cgt2aXNpdG9y".into(),
+            600,
+        )
+        .unwrap();
         assert!(status.active);
         assert!(status.has_visitor_data);
         assert_eq!(status.source.as_deref(), Some("web_view"));
