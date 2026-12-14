@@ -18,13 +18,13 @@
       "category": "entertainment",
       "versions": [
         {
-          "version": "0.6.0",
-          "buildVersion": "42",
-          "date": "2026-12-14T13:49:58Z",
-          "localizedDescription": "Build 42 (bf7c062) — full-screen mobile UI, audio-only HLS playback, synced lyrics, offline downloads, and SideStore auto-updates.",
-          "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/ios-latest/CobhamMusic-iOS.ipa",
-          "size": 4924766,
-          "sha256": "6e0ce8347277d19e767e788c82f3a4fa9461cac037c0e28e0c3b420aedd563bc",
+          "version": "0.6.1",
+          "buildVersion": "44",
+          "date": "2026-12-14T14:04:33Z",
+          "localizedDescription": "Build 44 (a428c60) — unified 5-tab navigation (Explore + Library/Downloads), 5 alternate app icons, Spotify playlist sync, synced lyrics, offline downloads, and SideStore auto-updates.",
+          "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/ios-v0.6.1/CobhamMusic-iOS.ipa",
+          "size": 4924771,
+          "sha256": "4d5ffa60e82ea9852eabf390c72e324bb4308fe07476b78fddb44e04386ec73e",
           "minOSVersion": "16.0"
         },
         {
