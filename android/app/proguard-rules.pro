@@ -1,0 +1,2 @@
+-keep class com.cobham.music.core.NativeCore { *; }
+-keep class com.cobham.music.core.** { *; }

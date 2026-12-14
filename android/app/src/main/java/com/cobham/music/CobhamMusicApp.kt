@@ -1,0 +1,11 @@
+package com.cobham.music
+
+import android.app.Application
+import com.cobham.music.player.PlayerController
+
+class CobhamMusicApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        PlayerController.getInstance(this)
+    }
+}
