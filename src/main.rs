@@ -54,6 +54,7 @@ mod pot;
 mod preset;
 mod recognize;
 mod remote;
+mod seasonal;
 mod shader;
 mod sponsorblock;
 mod stream;

@@ -35,7 +35,33 @@ struct NowPlayingSheet: View {
         GeometryReader { geo in
             let isLandscape = geo.size.width > geo.size.height
             ZStack {
-                AmbientBackdrop(palette: player.ambientPalette, immersive: true, showGlow: player.ambientGlowEnabled)
+                if player.nowPlayingStyle == .fullbleed, let item = player.current, !item.thumbnail.isEmpty {
+                    let fullUrl = ImageURL.sized(item.thumbnail, width: 900, height: 900)
+                    if let url = URL(string: fullUrl) {
+                        AsyncImage(url: url) { phase in
+                            if case .success(let img) = phase {
+                                img.resizable()
+                                    .scaledToFill()
+                                    .frame(width: geo.size.width, height: geo.size.height)
+                                    .blur(radius: 26)
+                                    .overlay(Color.black.opacity(0.54))
+                            } else {
+                                AmbientBackdrop(palette: player.ambientPalette, immersive: true, showGlow: player.ambientGlowEnabled)
+                            }
+                        }
+                        .ignoresSafeArea()
+                    } else {
+                        AmbientBackdrop(palette: player.ambientPalette, immersive: true, showGlow: player.ambientGlowEnabled)
+                    }
+                } else {
+                    AmbientBackdrop(palette: player.ambientPalette, immersive: true, showGlow: player.ambientGlowEnabled)
+                }
+
+                SeasonalAtmosphereOverlay(
+                    occasion: player.activeOccasion,
+                    intensity: player.effectIntensity,
+                    subtleScale: 0.72
+                )
 
                 if let item = player.current {
                     if isLandscape {
@@ -84,7 +110,9 @@ struct NowPlayingSheet: View {
 
     private func portraitLayout(item: MusicItem, size: CGSize, l10n: L10n) -> some View {
         let compactHeight = size.height < 700
-        let artSize = min(size.width - 52, size.height * (compactHeight ? 0.34 : 0.40), 336)
+        let focusLyrics = player.nowPlayingStyle == .lyricsFocus
+        let artFactor: CGFloat = focusLyrics ? 0.26 : (compactHeight ? 0.34 : 0.40)
+        let artSize = min(size.width - 52, size.height * artFactor, focusLyrics ? 220 : 336)
 
         return VStack(spacing: 0) {
             topChrome(item: item, l10n: l10n)
@@ -263,6 +291,14 @@ struct NowPlayingSheet: View {
                     .frame(width: videoWidth, height: videoHeight)
                     .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                     .shadow(color: .black.opacity(0.5), radius: 22, y: 12)
+                } else if player.nowPlayingStyle == .vinyl {
+                    SpinningVinylDisc(
+                        urlString: item.thumbnail,
+                        size: artWidth,
+                        isPlaying: player.isPlaying,
+                        accent: player.accent
+                    )
+                    .shadow(color: .black.opacity(0.55), radius: 24, y: 12)
                 } else {
                     CoverArtwork(urlString: item.thumbnail, size: artWidth, cornerRadius: cornerRadius)
                         .shadow(color: .black.opacity(0.5), radius: 22, y: 12)
@@ -726,6 +762,10 @@ struct NowPlayingSheet: View {
                                                     weight: isActive ? .bold : .semibold
                                                 ))
                                                 .foregroundStyle(isActive ? .white : .white.opacity(0.45))
+                                                .shadow(
+                                                    color: (isActive && player.activeThemePreset.lyricGlow) ? player.accent.opacity(0.75) : .clear,
+                                                    radius: (isActive && player.activeThemePreset.lyricGlow) ? 10 : 0
+                                                )
                                                 .multilineTextAlignment(textAlign)
                                                 .frame(maxWidth: .infinity, alignment: player.lyricsCentered ? .center : .leading)
                                             if player.showLyricsRomanization,

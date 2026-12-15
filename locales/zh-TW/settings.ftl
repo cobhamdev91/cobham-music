@@ -605,3 +605,22 @@ settings-about-fonts-credit = Inter、DM Sans、Google Sans Flex、Figtree、Ins
 # { $shown } is { $count } written with its thousands separators.
 settings-downloads-and-counting = 已下載 { $shown } 首，還在計算。
 settings-counting-downloads = 正在數下載量…
+
+## 季節與節日氛圍
+
+settings-seasonal = 季節與節日效果
+settings-seasonal-desc = 為四季、農曆春節、中秋節、教師節、國際節日與你的生日呈現輕柔飄落氛圍。
+settings-seasonal-mode = 氛圍模式
+settings-seasonal-mode-auto = 自動
+settings-seasonal-mode-manual = 手動
+settings-seasonal-mode-off = 關閉
+settings-seasonal-occasion = 選擇 / 預覽季節與節日
+settings-seasonal-occasion-desc = 選擇任意季節或節日即時預覽並全年保持顯示。
+settings-seasonal-intensity = 粒子密度
+settings-seasonal-intensity-subtle = 輕柔
+settings-seasonal-intensity-medium = 適中
+settings-seasonal-intensity-vivid = 絢麗
+settings-seasonal-birthday = 我的生日
+settings-seasonal-birthday-desc = 僅儲存於本機。生日當天應用將飄落彩色紙屑為你慶祝。
+settings-seasonal-birthday-unset = 未設定
+settings-seasonal-lunar-today = 今日農曆

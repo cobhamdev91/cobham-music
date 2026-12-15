@@ -488,3 +488,91 @@ data class StreamHealthReport(
     @SerialName("po_token") val poToken: PoTokenStatus = PoTokenStatus(),
     val clients: List<ClientHealthStatus> = emptyList(),
 )
+
+// --- Unified Cross-Platform Themes & Seasonal Atmosphere ---
+
+@Serializable
+data class LocalizedText(
+    val en: String = "",
+    val vi: String = "",
+    @SerialName("zh_hans") val zhHans: String = "",
+    @SerialName("zh_hant") val zhHant: String = "",
+) {
+    fun localized(lang: AppLanguage): String = when (lang.resolvedCode()) {
+        "vi" -> vi.ifBlank { en }
+        "zh-CN" -> zhHans.ifBlank { en }
+        "zh-TW" -> zhHant.ifBlank { en }
+        else -> en
+    }
+}
+
+@Serializable
+data class ThemePresetSpec(
+    val id: String = "cobham_music",
+    val category: String = "signature",
+    @SerialName("is_light") val isLight: Boolean = false,
+    @SerialName("use_dynamic_cover_accent") val useDynamicCoverAccent: Boolean = false,
+    @SerialName("bg_hex") val bgHex: String = "#0E0E11",
+    @SerialName("surface_hex") val surfaceHex: String = "#1C1C21",
+    @SerialName("surface_elevated_hex") val surfaceElevatedHex: String = "#25252C",
+    @SerialName("accent_hex") val accentHex: String = "#FF4261",
+    @SerialName("gradient_start_hex") val gradientStartHex: String = "#2E1A26",
+    @SerialName("gradient_end_hex") val gradientEndHex: String = "#0E0E11",
+    @SerialName("now_playing_style") val nowPlayingStyle: String = "carousel",
+    @SerialName("glass_alpha") val glassAlpha: Float = 0.20f,
+    @SerialName("lyric_glow") val lyricGlow: Boolean = false,
+    @SerialName("card_radius") val cardRadius: Float = 14f,
+    val name: LocalizedText = LocalizedText("Cobham Music", "Cobham Music", "Cobham Music", "Cobham Music"),
+    val blurb: LocalizedText = LocalizedText(
+        "Signature dark obsidian with ambient album-art tint.",
+        "Nền đen Obsidian đặc trưng kèm ánh màu động theo bìa nhạc.",
+        "经典黑曜石深色与专辑封面氛围光。",
+        "經典黑曜石深色與專輯封面氛圍光。",
+    ),
+)
+
+@Serializable
+data class AccentPresetSpec(
+    val id: String = "crimson",
+    val hex: String = "#FF4261",
+    @SerialName("is_dynamic") val isDynamic: Boolean = false,
+    val name: LocalizedText = LocalizedText("Crimson", "Đỏ Hồng", "绯红", "緋紅"),
+)
+
+@Serializable
+data class ThemeCatalogPayload(
+    @SerialName("default_preset_id") val defaultPresetId: String = "cobham_music",
+    val presets: List<ThemePresetSpec> = listOf(ThemePresetSpec()),
+    val accents: List<AccentPresetSpec> = emptyList(),
+)
+
+@Serializable
+data class LunarDate(
+    val day: Int = 1,
+    val month: Int = 1,
+    val year: Int = 2025,
+    @SerialName("is_leap") val isLeap: Boolean = false,
+)
+
+@Serializable
+data class OccasionSpec(
+    val id: String = "",
+    val kind: String = "season",
+    @SerialName("particle_kind") val particleKind: String = "snowflakes",
+    val emoji: String = "",
+    @SerialName("colors_hex") val colorsHex: List<String> = emptyList(),
+    @SerialName("accent_tint_hex") val accentTintHex: String = "#FF4261",
+    @SerialName("banner_bg_hex") val bannerBgHex: String = "#1C1C24",
+    @SerialName("default_density") val defaultDensity: Float = 0.8f,
+    @SerialName("drift_speed") val driftSpeed: Float = 0.9f,
+    @SerialName("sway_amplitude") val swayAmplitude: Float = 0.6f,
+    @SerialName("show_greeting_banner") val showGreetingBanner: Boolean = false,
+    val name: LocalizedText = LocalizedText(),
+    val greeting: LocalizedText = LocalizedText(),
+)
+
+@Serializable
+data class ActiveOccasionResult(
+    val occasion: OccasionSpec? = null,
+    val lunar: LunarDate = LunarDate(),
+)

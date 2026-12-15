@@ -146,6 +146,23 @@ char *cobham_clear_po_token(void);
 /// Returns current PO-Token + InnerTube client circuit breaker health diagnostics.
 char *cobham_stream_health(void);
 
+/// Returns the shared catalog of 14 cross-platform theme presets and 8 accent presets.
+char *cobham_theme_catalog(void);
+
+/// Returns all 15 seasonal, holiday, and birthday atmosphere specifications.
+char *cobham_occasion_catalog(void);
+
+/// Resolves the active seasonal/holiday/birthday atmosphere for a local calendar date.
+char *cobham_active_occasion(
+    int32_t year,
+    uint8_t month,
+    uint8_t day,
+    const char *mode,
+    const char *manual_id,
+    uint8_t birthday_month,
+    uint8_t birthday_day
+);
+
 /// Reads interleaved f32 PCM samples into `out_pcm` (capacity `max_samples` floats).
 /// Returns frames written (> 0), 0 at EOF, or -1 on error/cancellation.
 int32_t cobham_audio_stream_read(uint64_t handle, float *out_pcm, uint32_t max_samples);

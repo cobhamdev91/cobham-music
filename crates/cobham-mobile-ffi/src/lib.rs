@@ -14,8 +14,12 @@ use cobham_core::mobile_facade::{
     self, API_HTTP, OpenAudioStreamHandle, STREAM_HTTP, api_client, audio_streams, parse_filter,
     parse_quality,
 };
+use cobham_core::occasions::{
+    ActiveOccasionResult, LunarDate, OccasionKind, OccasionSpec, ParticleKind,
+};
 use cobham_core::po_token::{PoTokenSource, PoTokenStatus};
 use cobham_core::sponsorblock;
+use cobham_core::themes::{AccentPresetSpec, LocalizedText, NowPlayingStyle, ThemePresetSpec};
 
 boltffi::scaffolding!();
 
@@ -197,6 +201,213 @@ pub struct MobileEqCatalog {
     pub max_db: f32,
     pub presets: Vec<MobileEqPreset>,
     pub spaces: Vec<MobileAcousticSpace>,
+}
+
+/// 4-locale localized text bundle (`en`, `vi`, `zh_hans`, `zh_hant`).
+#[data]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MobileLocalizedText {
+    pub en: String,
+    pub vi: String,
+    pub zh_hans: String,
+    pub zh_hant: String,
+}
+
+impl From<LocalizedText> for MobileLocalizedText {
+    fn from(t: LocalizedText) -> Self {
+        Self {
+            en: t.en,
+            vi: t.vi,
+            zh_hans: t.zh_hans,
+            zh_hant: t.zh_hant,
+        }
+    }
+}
+
+fn now_playing_style_str(style: NowPlayingStyle) -> &'static str {
+    match style {
+        NowPlayingStyle::Carousel => "carousel",
+        NowPlayingStyle::Vinyl => "vinyl",
+        NowPlayingStyle::Fullbleed => "fullbleed",
+        NowPlayingStyle::LyricsFocus => "lyrics_focus",
+    }
+}
+
+fn occasion_kind_str(kind: OccasionKind) -> &'static str {
+    match kind {
+        OccasionKind::Birthday => "birthday",
+        OccasionKind::Holiday => "holiday",
+        OccasionKind::Season => "season",
+    }
+}
+
+fn particle_kind_str(kind: ParticleKind) -> &'static str {
+    match kind {
+        ParticleKind::PetalsTet => "petals_tet",
+        ParticleKind::PetalsSakura => "petals_sakura",
+        ParticleKind::PetalsRose => "petals_rose",
+        ParticleKind::Sunbeams => "sunbeams",
+        ParticleKind::AutumnLeaves => "autumn_leaves",
+        ParticleKind::Snowflakes => "snowflakes",
+        ParticleKind::Hearts => "hearts",
+        ParticleKind::Lanterns => "lanterns",
+        ParticleKind::Confetti => "confetti",
+        ParticleKind::Fireworks => "fireworks",
+        ParticleKind::Sunflowers => "sunflowers",
+        ParticleKind::Fireflies => "fireflies",
+    }
+}
+
+/// Curated cross-platform theme preset record.
+#[data]
+#[derive(Clone, Debug, PartialEq)]
+pub struct MobileThemePreset {
+    pub id: String,
+    pub category: String,
+    pub is_light: bool,
+    pub use_dynamic_cover_accent: bool,
+    pub bg_hex: String,
+    pub surface_hex: String,
+    pub surface_elevated_hex: String,
+    pub accent_hex: String,
+    pub gradient_start_hex: String,
+    pub gradient_end_hex: String,
+    pub now_playing_style: String,
+    pub glass_alpha: f32,
+    pub lyric_glow: bool,
+    pub card_radius: f32,
+    pub name: MobileLocalizedText,
+    pub blurb: MobileLocalizedText,
+}
+
+impl From<ThemePresetSpec> for MobileThemePreset {
+    fn from(p: ThemePresetSpec) -> Self {
+        Self {
+            id: p.id,
+            category: p.category,
+            is_light: p.is_light,
+            use_dynamic_cover_accent: p.use_dynamic_cover_accent,
+            bg_hex: p.bg_hex,
+            surface_hex: p.surface_hex,
+            surface_elevated_hex: p.surface_elevated_hex,
+            accent_hex: p.accent_hex,
+            gradient_start_hex: p.gradient_start_hex,
+            gradient_end_hex: p.gradient_end_hex,
+            now_playing_style: now_playing_style_str(p.now_playing_style).to_owned(),
+            glass_alpha: p.glass_alpha,
+            lyric_glow: p.lyric_glow,
+            card_radius: p.card_radius,
+            name: p.name.into(),
+            blurb: p.blurb.into(),
+        }
+    }
+}
+
+/// Accent swatch preset record.
+#[data]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MobileAccentPreset {
+    pub id: String,
+    pub hex: String,
+    pub is_dynamic: bool,
+    pub name: MobileLocalizedText,
+}
+
+impl From<AccentPresetSpec> for MobileAccentPreset {
+    fn from(a: AccentPresetSpec) -> Self {
+        Self {
+            id: a.id,
+            hex: a.hex,
+            is_dynamic: a.is_dynamic,
+            name: a.name.into(),
+        }
+    }
+}
+
+/// Complete theme & accent catalog.
+#[data]
+#[derive(Clone, Debug, PartialEq)]
+pub struct MobileThemeCatalog {
+    pub default_preset_id: String,
+    pub presets: Vec<MobileThemePreset>,
+    pub accents: Vec<MobileAccentPreset>,
+}
+
+/// Vietnamese Lunar calendar date (UTC+7).
+#[data]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MobileLunarDate {
+    pub day: u8,
+    pub month: u8,
+    pub year: i32,
+    pub is_leap: bool,
+}
+
+impl From<LunarDate> for MobileLunarDate {
+    fn from(l: LunarDate) -> Self {
+        Self {
+            day: l.day,
+            month: l.month,
+            year: l.year,
+            is_leap: l.is_leap,
+        }
+    }
+}
+
+/// Seasonal, holiday, or birthday visual atmosphere specification.
+#[data]
+#[derive(Clone, Debug, PartialEq)]
+pub struct MobileOccasionSpec {
+    pub id: String,
+    pub kind: String,
+    pub particle_kind: String,
+    pub emoji: String,
+    pub colors_hex: Vec<String>,
+    pub accent_tint_hex: String,
+    pub banner_bg_hex: String,
+    pub default_density: f32,
+    pub drift_speed: f32,
+    pub sway_amplitude: f32,
+    pub show_greeting_banner: bool,
+    pub name: MobileLocalizedText,
+    pub greeting: MobileLocalizedText,
+}
+
+impl From<OccasionSpec> for MobileOccasionSpec {
+    fn from(o: OccasionSpec) -> Self {
+        Self {
+            id: o.id,
+            kind: occasion_kind_str(o.kind).to_owned(),
+            particle_kind: particle_kind_str(o.particle_kind).to_owned(),
+            emoji: o.emoji,
+            colors_hex: o.colors_hex,
+            accent_tint_hex: o.accent_tint_hex,
+            banner_bg_hex: o.banner_bg_hex,
+            default_density: o.default_density,
+            drift_speed: o.drift_speed,
+            sway_amplitude: o.sway_amplitude,
+            show_greeting_banner: o.show_greeting_banner,
+            name: o.name.into(),
+            greeting: o.greeting.into(),
+        }
+    }
+}
+
+/// Active seasonal/holiday occasion paired with the computed Vietnamese lunar date.
+#[data]
+#[derive(Clone, Debug, PartialEq)]
+pub struct MobileActiveOccasion {
+    pub occasion: Option<MobileOccasionSpec>,
+    pub lunar: MobileLunarDate,
+}
+
+impl From<ActiveOccasionResult> for MobileActiveOccasion {
+    fn from(r: ActiveOccasionResult) -> Self {
+        Self {
+            occasion: r.occasion.map(Into::into),
+            lunar: r.lunar.into(),
+        }
+    }
 }
 
 /// Metadata returned when opening a gapless HLS PCM audio stream handle.
@@ -467,6 +678,49 @@ pub fn radio_tracks(
         .map_err(|e| MobileError::Core(e.to_string()))
 }
 
+/// Returns the shared catalog of 14 cross-platform theme presets and 8 accent presets.
+#[export]
+pub fn theme_catalog() -> MobileThemeCatalog {
+    let payload = mobile_facade::theme_catalog();
+    MobileThemeCatalog {
+        default_preset_id: payload.default_preset_id,
+        presets: payload.presets.into_iter().map(Into::into).collect(),
+        accents: payload.accents.into_iter().map(Into::into).collect(),
+    }
+}
+
+/// Returns all 15 seasonal, holiday, and birthday atmosphere specifications.
+#[export]
+pub fn occasion_catalog() -> Vec<MobileOccasionSpec> {
+    mobile_facade::occasion_catalog()
+        .into_iter()
+        .map(Into::into)
+        .collect()
+}
+
+/// Resolves the active seasonal/holiday/birthday atmosphere for a local calendar date.
+#[export]
+pub fn active_occasion(
+    year: i32,
+    month: u8,
+    day: u8,
+    mode: String,
+    manual_id: String,
+    birthday_month: u8,
+    birthday_day: u8,
+) -> MobileActiveOccasion {
+    mobile_facade::resolve_active_occasion(
+        year,
+        month,
+        day,
+        &mode,
+        &manual_id,
+        birthday_month,
+        birthday_day,
+    )
+    .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -518,5 +772,21 @@ mod tests {
         assert_eq!(normalization_gain(None), 1.0);
         assert!(normalization_gain(Some(6.0)) < 0.6);
         assert!(normalization_gain(Some(-30.0)) <= 2.01);
+    }
+
+    #[test]
+    fn theme_and_occasion_boltffi_exports_work() {
+        let cat = theme_catalog();
+        assert_eq!(cat.presets.len(), 14);
+        assert_eq!(cat.accents.len(), 8);
+        assert!(cat.presets.iter().any(|p| p.id == "spinning_vinyl"));
+
+        let occs = occasion_catalog();
+        assert_eq!(occs.len(), 15);
+
+        let res = active_occasion(2025, 1, 29, "auto".into(), String::new(), 0, 0);
+        assert_eq!(res.occasion.as_ref().map(|o| o.id.as_str()), Some("tet"));
+        assert_eq!(res.lunar.day, 1);
+        assert_eq!(res.lunar.month, 1);
     }
 }

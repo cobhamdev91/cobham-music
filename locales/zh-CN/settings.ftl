@@ -605,3 +605,22 @@ settings-about-fonts-credit = Inter、DM Sans、Google Sans Flex、Figtree、Ins
 # { $shown } is { $count } written with its thousands separators.
 settings-downloads-and-counting = 截至目前已下载 { $shown } 次
 settings-counting-downloads = 正在计算下载量...
+
+## 季节与节日氛围
+
+settings-seasonal = 季节与节日效果
+settings-seasonal-desc = 为四季、农历春节、中秋节、教师节、国际节日与你的生日呈现轻柔飘落氛围。
+settings-seasonal-mode = 氛围模式
+settings-seasonal-mode-auto = 自动
+settings-seasonal-mode-manual = 手动
+settings-seasonal-mode-off = 关闭
+settings-seasonal-occasion = 选择 / 预览季节与节日
+settings-seasonal-occasion-desc = 选择任意季节或节日即时预览并全年保持显示。
+settings-seasonal-intensity = 粒子密度
+settings-seasonal-intensity-subtle = 轻柔
+settings-seasonal-intensity-medium = 适中
+settings-seasonal-intensity-vivid = 绚丽
+settings-seasonal-birthday = 我的生日
+settings-seasonal-birthday-desc = 仅保存在本机。生日当天应用将飘落彩色纸屑为你庆祝。
+settings-seasonal-birthday-unset = 未设置
+settings-seasonal-lunar-today = 今日农历

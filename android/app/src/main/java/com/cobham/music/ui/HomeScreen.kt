@@ -79,6 +79,8 @@ fun HomeScreen(
     val cookie by controller.cookie.collectAsState()
     val country by controller.country.collectAsState()
     val currentItem by controller.currentItem.collectAsState()
+    val activeOccasionResult by controller.activeOccasionResult.collectAsState()
+    val dismissedOccasionKey by controller.dismissedOccasionKey.collectAsState()
     val scope = rememberCoroutineScope()
 
     var selectedMoodParams by remember { mutableStateOf("") }
@@ -143,6 +145,17 @@ fun HomeScreen(
                     fontSize = 21.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
+                )
+            }
+
+            val occ = activeOccasionResult.occasion
+            if (occ != null && controller.shouldShowOccasionBanner(occ, dismissedOccasionKey)) {
+                SeasonalGreetingBanner(
+                    occasion = occ,
+                    lunar = activeOccasionResult.lunar,
+                    lang = lang,
+                    onDismiss = { controller.dismissOccasionBanner(occ.id) },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
 

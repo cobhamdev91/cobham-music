@@ -299,6 +299,60 @@ struct L10n {
         }
     }
 
+    // Unified Themes & Seasonal Atmosphere
+    var themePresetsSection: String { t("Theme presets", vi: "Bộ giao diện (14 mẫu)", zhHans: "主题预设 (14 款)", zhHant: "主題預設 (14 款)") }
+    var appearanceModeLabel: String { t("Appearance", vi: "Chế độ sáng / tối", zhHans: "外观模式", zhHant: "外觀模式") }
+    var appearanceSystem: String { t("System", vi: "Hệ thống", zhHans: "跟随系统", zhHant: "跟隨系統") }
+    var appearanceDark: String { t("Dark", vi: "Tối", zhHans: "深色", zhHant: "深色") }
+    var appearanceLight: String { t("Light", vi: "Sáng", zhHans: "浅色", zhHant: "淺色") }
+
+    func appearanceModeName(_ mode: AppearanceMode) -> String {
+        switch mode {
+        case .system: return appearanceSystem
+        case .dark: return appearanceDark
+        case .light: return appearanceLight
+        }
+    }
+
+    var dynamicCoverAccentLabel: String { t("Dynamic cover accent", vi: "Màu nhấn động theo bìa nhạc", zhHans: "跟随封面动态主题色", zhHant: "跟隨封面動態主題色") }
+    var nowPlayingStyleLabel: String { t("Now Playing style", vi: "Phong cách màn hình Đang phát", zhHans: "正在播放样式", zhHant: "正在播放樣式") }
+    func nowPlayingStyleName(_ style: NowPlayingStyleOption) -> String {
+        switch style {
+        case .carousel: return t("Carousel", vi: "Bìa lướt ngang", zhHans: "封面轮播", zhHant: "封面輪播")
+        case .vinyl: return t("Spinning Vinyl", vi: "Đĩa than xoay", zhHans: "旋转黑胶", zhHant: "旋轉黑膠")
+        case .fullbleed: return t("Fullbleed", vi: "Tràn viền", zhHans: "全屏封面", zhHant: "全螢幕封面")
+        case .lyricsFocus: return t("Lyrics Focus", vi: "Tập trung lời", zhHans: "歌词焦点", zhHant: "歌詞焦點")
+        }
+    }
+
+    var seasonalSectionTitle: String { t("Seasonal & Holiday Effects", vi: "Hiệu ứng Mùa & Lễ hội", zhHans: "季节与节日氛围", zhHant: "季節與節日氛圍") }
+    var seasonalModeLabel: String { t("Atmosphere mode", vi: "Chế độ hiệu ứng", zhHans: "氛围模式", zhHant: "氛圍模式") }
+    func seasonalModeName(_ mode: SeasonalModeOption) -> String {
+        switch mode {
+        case .auto: return t("Auto", vi: "Tự động", zhHans: "自动", zhHant: "自動")
+        case .manual: return t("Manual", vi: "Tự chọn", zhHans: "手动", zhHant: "手動")
+        case .off: return t("Off", vi: "Tắt", zhHans: "关闭", zhHant: "關閉")
+        }
+    }
+
+    var seasonalPreviewLabel: String { t("Live preview & pin occasion", vi: "Chọn / xem thử mùa & ngày lễ", zhHans: "选择/预览季节与节日", zhHant: "選擇/預覽季節與節日") }
+    var seasonalIntensityLabel: String { t("Effect intensity", vi: "Mật độ hiệu ứng", zhHans: "粒子密度", zhHant: "粒子密度") }
+    func effectIntensityName(_ intensity: EffectIntensityOption) -> String {
+        switch intensity {
+        case .subtle: return t("Subtle", vi: "Nhẹ nhàng", zhHans: "轻柔", zhHant: "輕柔")
+        case .medium: return t("Medium", vi: "Vừa phải", zhHans: "适中", zhHant: "適中")
+        case .vivid: return t("Vivid", vi: "Rực rỡ", zhHans: "绚丽", zhHant: "絢麗")
+        }
+    }
+
+    var birthdayToggleLabel: String { t("Celebrate my birthday", vi: "Hiệu ứng chúc mừng sinh nhật", zhHans: "开启生日庆祝效果", zhHant: "開啟生日慶祝效果") }
+    var birthdayMonthLabel: String { t("Month", vi: "Tháng", zhHans: "月", zhHant: "月") }
+    var birthdayDayLabel: String { t("Day", vi: "Ngày", zhHans: "日", zhHant: "日") }
+    var birthdayPrivacyHint: String {
+        t("Stored only on this device. On your birthday, Cobham Music greets you with confetti.", vi: "Chỉ lưu cục bộ trên máy, không gửi đi đâu. Đúng ngày sinh nhật app sẽ bung pháo giấy chúc mừng bạn.", zhHans: "仅保存在本机，不会上传。生日当天应用将为你飘落庆祝彩纸。", zhHant: "僅儲存於本機，絕不上傳。生日當天將為你飄落慶祝彩紙。")
+    }
+    var lunarTodayLabel: String { t("VN Lunar Calendar", vi: "Âm lịch hôm nay", zhHans: "今日农历", zhHant: "今日農曆") }
+
     func filterLabel(_ filter: SearchFilterOption) -> String {
         switch filter {
         case .songs: return filterSongs

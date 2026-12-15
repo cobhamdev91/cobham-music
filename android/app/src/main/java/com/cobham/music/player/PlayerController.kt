@@ -24,7 +24,9 @@ import com.cobham.music.core.AccentPreset
 import com.cobham.music.core.AccountInfo
 import com.cobham.music.core.AcousticSpaceConfig
 import com.cobham.music.core.ActiveDownload
+import com.cobham.music.core.ActiveOccasionResult
 import com.cobham.music.core.AppLanguage
+import com.cobham.music.core.AppearanceMode
 import com.cobham.music.core.ArtistInfo
 import com.cobham.music.core.AudioQualityOption
 import com.cobham.music.core.BackgroundStyle
@@ -32,6 +34,7 @@ import com.cobham.music.core.ContentCountry
 import com.cobham.music.core.CoreBridge
 import com.cobham.music.core.DownloadedItem
 import com.cobham.music.core.DspStatus
+import com.cobham.music.core.EffectIntensityOption
 import com.cobham.music.core.EqConfig
 import com.cobham.music.core.EqPresetsPayload
 import com.cobham.music.core.ImageUrl
@@ -40,10 +43,15 @@ import com.cobham.music.core.LyricsData
 import com.cobham.music.core.LyricsExtras
 import com.cobham.music.core.MusicItem
 import com.cobham.music.core.MusicShelf
+import com.cobham.music.core.NowPlayingStyleOption
+import com.cobham.music.core.OccasionSpec
 import com.cobham.music.core.RepeatOption
 import com.cobham.music.core.ResolvedStream
+import com.cobham.music.core.SeasonalModeOption
 import com.cobham.music.core.SleepTimerState
 import com.cobham.music.core.SponsorSegment
+import com.cobham.music.core.ThemeCatalogPayload
+import com.cobham.music.core.ThemePresetSpec
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -62,6 +70,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.pow
 
@@ -241,6 +250,49 @@ class PlayerController private constructor(private val appContext: Context) {
 
     private val _accentPreset = MutableStateFlow(AccentPreset.fromId(prefs.getString(KEY_ACCENT, null)))
     val accentPreset: StateFlow<AccentPreset> = _accentPreset.asStateFlow()
+
+    // Unified Cross-Platform Themes & Seasonal Atmosphere
+    val themeCatalog: ThemeCatalogPayload = runCatching { CoreBridge.themeCatalogSync() }
+        .getOrElse { ThemeCatalogPayload() }
+
+    val occasionCatalog: List<OccasionSpec> = runCatching { CoreBridge.occasionCatalogSync() }
+        .getOrElse { emptyList() }
+
+    private val _themePresetId = MutableStateFlow(prefs.getString(KEY_THEME_PRESET, null) ?: "cobham_music")
+    val themePresetId: StateFlow<String> = _themePresetId.asStateFlow()
+
+    private val _appearanceMode = MutableStateFlow(AppearanceMode.fromId(prefs.getString(KEY_APPEARANCE_MODE, null)))
+    val appearanceMode: StateFlow<AppearanceMode> = _appearanceMode.asStateFlow()
+
+    private val _dynamicCoverAccent = MutableStateFlow(prefs.getBoolean(KEY_DYNAMIC_COVER_ACCENT, false))
+    val dynamicCoverAccent: StateFlow<Boolean> = _dynamicCoverAccent.asStateFlow()
+
+    private val _dynamicAccentArgb = MutableStateFlow<Int?>(null)
+    val dynamicAccentArgb: StateFlow<Int?> = _dynamicAccentArgb.asStateFlow()
+
+    private val _nowPlayingStyle = MutableStateFlow(NowPlayingStyleOption.fromId(prefs.getString(KEY_NOW_PLAYING_STYLE, null)))
+    val nowPlayingStyle: StateFlow<NowPlayingStyleOption> = _nowPlayingStyle.asStateFlow()
+
+    private val _seasonalMode = MutableStateFlow(SeasonalModeOption.fromId(prefs.getString(KEY_SEASONAL_MODE, null)))
+    val seasonalMode: StateFlow<SeasonalModeOption> = _seasonalMode.asStateFlow()
+
+    private val _seasonalManualId = MutableStateFlow(prefs.getString(KEY_SEASONAL_MANUAL, null) ?: "tet")
+    val seasonalManualId: StateFlow<String> = _seasonalManualId.asStateFlow()
+
+    private val _effectIntensity = MutableStateFlow(EffectIntensityOption.fromId(prefs.getString(KEY_EFFECT_INTENSITY, null)))
+    val effectIntensity: StateFlow<EffectIntensityOption> = _effectIntensity.asStateFlow()
+
+    private val _birthdayMonth = MutableStateFlow(prefs.getInt(KEY_BIRTHDAY_MONTH, 0).coerceIn(0, 12))
+    val birthdayMonth: StateFlow<Int> = _birthdayMonth.asStateFlow()
+
+    private val _birthdayDay = MutableStateFlow(prefs.getInt(KEY_BIRTHDAY_DAY, 0).coerceIn(0, 31))
+    val birthdayDay: StateFlow<Int> = _birthdayDay.asStateFlow()
+
+    private val _dismissedOccasionKey = MutableStateFlow(prefs.getString(KEY_DISMISSED_OCCASION, null) ?: "")
+    val dismissedOccasionKey: StateFlow<String> = _dismissedOccasionKey.asStateFlow()
+
+    private val _activeOccasionResult = MutableStateFlow(computeActiveOccasion())
+    val activeOccasionResult: StateFlow<ActiveOccasionResult> = _activeOccasionResult.asStateFlow()
 
     // Internal playback bookkeeping
     private var currentResolved: ResolvedStream? = null
@@ -1150,8 +1202,133 @@ class PlayerController private constructor(private val appContext: Context) {
     }
 
     fun setAccentPreset(preset: AccentPreset) {
+        _dynamicCoverAccent.value = false
         _accentPreset.value = preset
-        prefs.edit().putString(KEY_ACCENT, preset.id).apply()
+        prefs.edit()
+            .putBoolean(KEY_DYNAMIC_COVER_ACCENT, false)
+            .putString(KEY_ACCENT, preset.id)
+            .apply()
+    }
+
+    fun activeThemePreset(id: String = _themePresetId.value): ThemePresetSpec {
+        return themeCatalog.presets.firstOrNull { it.id == id }
+            ?: themeCatalog.presets.firstOrNull()
+            ?: ThemePresetSpec()
+    }
+
+    fun applyThemePreset(preset: ThemePresetSpec) {
+        val nextAppearance = if (preset.isLight) AppearanceMode.LIGHT else AppearanceMode.DARK
+        val nextStyle = NowPlayingStyleOption.fromId(preset.nowPlayingStyle)
+        val mappedAccent = when (preset.accentHex.uppercase()) {
+            "#38BDF8", "#38B6FF", "#60A5FA", "#339EFF" -> AccentPreset.COBALT
+            "#1ED760", "#29CC85" -> AccentPreset.EMERALD
+            "#F59E0B", "#D97706", "#FFA82E" -> AccentPreset.AMBER
+            "#A870FF" -> AccentPreset.VIOLET
+            "#FF7EB6", "#EC4899" -> AccentPreset.SAKURA
+            "#FBBF24", "#FACC15" -> AccentPreset.GOLD
+            else -> AccentPreset.COBHAM_RED
+        }
+        _themePresetId.value = preset.id
+        _appearanceMode.value = nextAppearance
+        _dynamicCoverAccent.value = preset.useDynamicCoverAccent
+        _nowPlayingStyle.value = nextStyle
+        if (!preset.useDynamicCoverAccent) {
+            _accentPreset.value = mappedAccent
+        }
+        prefs.edit()
+            .putString(KEY_THEME_PRESET, preset.id)
+            .putString(KEY_APPEARANCE_MODE, nextAppearance.id)
+            .putBoolean(KEY_DYNAMIC_COVER_ACCENT, preset.useDynamicCoverAccent)
+            .putString(KEY_NOW_PLAYING_STYLE, nextStyle.id)
+            .putString(KEY_ACCENT, _accentPreset.value.id)
+            .apply()
+    }
+
+    fun setAppearanceMode(mode: AppearanceMode) {
+        _appearanceMode.value = mode
+        prefs.edit().putString(KEY_APPEARANCE_MODE, mode.id).apply()
+    }
+
+    fun setDynamicCoverAccent(enabled: Boolean) {
+        _dynamicCoverAccent.value = enabled
+        prefs.edit().putBoolean(KEY_DYNAMIC_COVER_ACCENT, enabled).apply()
+    }
+
+    fun updateDynamicAccentArgb(argb: Int?) {
+        _dynamicAccentArgb.value = argb
+    }
+
+    fun setNowPlayingStyle(style: NowPlayingStyleOption) {
+        _nowPlayingStyle.value = style
+        prefs.edit().putString(KEY_NOW_PLAYING_STYLE, style.id).apply()
+    }
+
+    fun setSeasonalMode(mode: SeasonalModeOption) {
+        _seasonalMode.value = mode
+        prefs.edit().putString(KEY_SEASONAL_MODE, mode.id).apply()
+        refreshActiveOccasion()
+    }
+
+    fun setSeasonalManualId(id: String) {
+        _seasonalMode.value = SeasonalModeOption.MANUAL
+        _seasonalManualId.value = id
+        prefs.edit()
+            .putString(KEY_SEASONAL_MODE, SeasonalModeOption.MANUAL.id)
+            .putString(KEY_SEASONAL_MANUAL, id)
+            .apply()
+        refreshActiveOccasion()
+    }
+
+    fun setEffectIntensity(intensity: EffectIntensityOption) {
+        _effectIntensity.value = intensity
+        prefs.edit().putString(KEY_EFFECT_INTENSITY, intensity.id).apply()
+    }
+
+    fun setBirthday(month: Int, day: Int) {
+        val m = month.coerceIn(0, 12)
+        val d = day.coerceIn(0, 31)
+        _birthdayMonth.value = m
+        _birthdayDay.value = d
+        prefs.edit()
+            .putInt(KEY_BIRTHDAY_MONTH, m)
+            .putInt(KEY_BIRTHDAY_DAY, d)
+            .apply()
+        refreshActiveOccasion()
+    }
+
+    fun refreshActiveOccasion() {
+        _activeOccasionResult.value = computeActiveOccasion()
+    }
+
+    fun dismissOccasionBanner(occasionId: String) {
+        val key = todayOccasionDismissKey(occasionId)
+        _dismissedOccasionKey.value = key
+        prefs.edit().putString(KEY_DISMISSED_OCCASION, key).apply()
+    }
+
+    fun shouldShowOccasionBanner(occasion: OccasionSpec?, dismissedKey: String): Boolean {
+        if (occasion == null || !occasion.showGreetingBanner) return false
+        return dismissedKey != todayOccasionDismissKey(occasion.id)
+    }
+
+    private fun todayOccasionDismissKey(id: String): String {
+        val now = LocalDate.now()
+        return "${now.year}-${now.monthValue}-${now.dayOfMonth}:$id"
+    }
+
+    private fun computeActiveOccasion(): ActiveOccasionResult {
+        val now = LocalDate.now()
+        return runCatching {
+            CoreBridge.activeOccasionSync(
+                year = now.year,
+                month = now.monthValue,
+                day = now.dayOfMonth,
+                mode = _seasonalMode.value.id,
+                manualId = _seasonalManualId.value,
+                birthdayMonth = _birthdayMonth.value,
+                birthdayDay = _birthdayDay.value,
+            )
+        }.getOrElse { ActiveOccasionResult() }
     }
 
     fun showToast(msg: String) {
@@ -1216,6 +1393,16 @@ class PlayerController private constructor(private val appContext: Context) {
         private const val KEY_DOWNLOADS = "downloads_index"
         private const val KEY_LYRICS_FONT = "lyrics_font_scale"
         private const val KEY_LYRICS_CENTER = "lyrics_centered"
+        private const val KEY_THEME_PRESET = "theme_preset_id"
+        private const val KEY_APPEARANCE_MODE = "appearance_mode"
+        private const val KEY_DYNAMIC_COVER_ACCENT = "dynamic_cover_accent"
+        private const val KEY_NOW_PLAYING_STYLE = "now_playing_style"
+        private const val KEY_SEASONAL_MODE = "seasonal_mode"
+        private const val KEY_SEASONAL_MANUAL = "seasonal_manual_id"
+        private const val KEY_EFFECT_INTENSITY = "effect_intensity"
+        private const val KEY_BIRTHDAY_MONTH = "birthday_month"
+        private const val KEY_BIRTHDAY_DAY = "birthday_day"
+        private const val KEY_DISMISSED_OCCASION = "dismissed_occasion_key"
 
         @Volatile
         private var instance: PlayerController? = null

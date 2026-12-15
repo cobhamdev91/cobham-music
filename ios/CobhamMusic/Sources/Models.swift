@@ -697,3 +697,154 @@ struct StreamHealthReport: Codable, Equatable {
         case poToken = "po_token"
     }
 }
+
+// MARK: - Unified Cross-Platform Themes & Seasonal Occasions
+
+struct LocalizedText: Codable, Equatable {
+    let en: String
+    let vi: String
+    let zhHans: String
+    let zhHant: String
+
+    enum CodingKeys: String, CodingKey {
+        case en, vi
+        case zhHans = "zh_hans"
+        case zhHant = "zh_hant"
+    }
+
+    func localized(for locale: ResolvedLocale) -> String {
+        switch locale {
+        case .en: return en
+        case .vi: return vi
+        case .zhHans: return zhHans
+        case .zhHant: return zhHant
+        }
+    }
+}
+
+struct ThemePresetSpec: Codable, Identifiable, Equatable {
+    let id: String
+    let category: String
+    let isLight: Bool
+    let useDynamicCoverAccent: Bool
+    let bgHex: String
+    let surfaceHex: String
+    let surfaceElevatedHex: String
+    let accentHex: String
+    let gradientStartHex: String
+    let gradientEndHex: String
+    let nowPlayingStyle: String
+    let glassAlpha: Double
+    let lyricGlow: Bool
+    let cardRadius: Double
+    let name: LocalizedText
+    let blurb: LocalizedText
+
+    enum CodingKeys: String, CodingKey {
+        case id, category, name, blurb
+        case isLight = "is_light"
+        case useDynamicCoverAccent = "use_dynamic_cover_accent"
+        case bgHex = "bg_hex"
+        case surfaceHex = "surface_hex"
+        case surfaceElevatedHex = "surface_elevated_hex"
+        case accentHex = "accent_hex"
+        case gradientStartHex = "gradient_start_hex"
+        case gradientEndHex = "gradient_end_hex"
+        case nowPlayingStyle = "now_playing_style"
+        case glassAlpha = "glass_alpha"
+        case lyricGlow = "lyric_glow"
+        case cardRadius = "card_radius"
+    }
+
+    static let fallbackDefault = ThemePresetSpec(
+        id: "cobham_music",
+        category: "signature",
+        isLight: false,
+        useDynamicCoverAccent: false,
+        bgHex: "#0E0E11",
+        surfaceHex: "#1C1C21",
+        surfaceElevatedHex: "#25252C",
+        accentHex: "#FF4261",
+        gradientStartHex: "#2E1A26",
+        gradientEndHex: "#0E0E11",
+        nowPlayingStyle: "carousel",
+        glassAlpha: 0.20,
+        lyricGlow: false,
+        cardRadius: 14.0,
+        name: LocalizedText(en: "Cobham Music", vi: "Cobham Music", zhHans: "Cobham Music", zhHant: "Cobham Music"),
+        blurb: LocalizedText(
+            en: "Signature dark obsidian with ambient album-art tint.",
+            vi: "Nền đen Obsidian đặc trưng kèm ánh màu động theo bìa nhạc.",
+            zhHans: "经典黑曜石深色与专辑封面氛围光。",
+            zhHant: "經典黑曜石深色與專輯封面氛圍光。"
+        )
+    )
+}
+
+struct AccentPresetSpec: Codable, Identifiable, Equatable {
+    let id: String
+    let hex: String
+    let isDynamic: Bool
+    let name: LocalizedText
+
+    enum CodingKeys: String, CodingKey {
+        case id, hex, name
+        case isDynamic = "is_dynamic"
+    }
+}
+
+struct ThemeCatalogPayload: Codable, Equatable {
+    let defaultPresetId: String
+    let presets: [ThemePresetSpec]
+    let accents: [AccentPresetSpec]
+
+    enum CodingKeys: String, CodingKey {
+        case presets, accents
+        case defaultPresetId = "default_preset_id"
+    }
+}
+
+struct LunarDate: Codable, Equatable {
+    let day: UInt8
+    let month: UInt8
+    let year: Int32
+    let isLeap: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case day, month, year
+        case isLeap = "is_leap"
+    }
+}
+
+struct OccasionSpec: Codable, Identifiable, Equatable {
+    let id: String
+    let kind: String
+    let particleKind: String
+    let emoji: String
+    let colorsHex: [String]
+    let accentTintHex: String
+    let bannerBgHex: String
+    let defaultDensity: Double
+    let driftSpeed: Double
+    let swayAmplitude: Double
+    let showGreetingBanner: Bool
+    let name: LocalizedText
+    let greeting: LocalizedText
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, emoji, name, greeting
+        case particleKind = "particle_kind"
+        case colorsHex = "colors_hex"
+        case accentTintHex = "accent_tint_hex"
+        case bannerBgHex = "banner_bg_hex"
+        case defaultDensity = "default_density"
+        case driftSpeed = "drift_speed"
+        case swayAmplitude = "sway_amplitude"
+        case showGreetingBanner = "show_greeting_banner"
+    }
+}
+
+struct ActiveOccasionResult: Codable, Equatable {
+    let occasion: OccasionSpec?
+    let lunar: LunarDate
+}
