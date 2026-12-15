@@ -958,7 +958,7 @@ dependencies = [
 
 [[package]]
 name = "cobham-android-jni"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "cobham-core",
  "jni 0.21.1",
@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "cobham-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "directories",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "cobham-ios-ffi"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "cobham-core",
  "serde",
@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "cobham-mobile-ffi"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "boltffi",
  "cobham-core",
@@ -1004,7 +1004,7 @@ dependencies = [
 
 [[package]]
 name = "cobham-music"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

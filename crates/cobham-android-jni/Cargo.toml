@@ -1,6 +1,6 @@
 [package]
 name = "cobham-android-jni"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "JNI dynamic library bridge exposing Cobham Music core to native Kotlin/Compose on Android"
 publish = false
