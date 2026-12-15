@@ -662,3 +662,22 @@ settings-downloads-and-counting = { $count ->
    *[other] { $shown } downloads and counting
 }
 settings-counting-downloads = Counting downloads…
+
+## Seasonal & holiday atmosphere
+
+settings-seasonal = Seasonal & holiday effects
+settings-seasonal-desc = Gentle floating atmosphere for the four seasons, Vietnamese lunar & solar holidays, and your birthday.
+settings-seasonal-mode = Atmosphere mode
+settings-seasonal-mode-auto = Auto
+settings-seasonal-mode-manual = Manual
+settings-seasonal-mode-off = Off
+settings-seasonal-occasion = Active occasion / preview
+settings-seasonal-occasion-desc = Pick any season or holiday to preview and pin year-round.
+settings-seasonal-intensity = Effect intensity
+settings-seasonal-intensity-subtle = Subtle
+settings-seasonal-intensity-medium = Medium
+settings-seasonal-intensity-vivid = Vivid
+settings-seasonal-birthday = My birthday
+settings-seasonal-birthday-desc = Kept strictly on this device. Celebrates your birthday with floating confetti.
+settings-seasonal-birthday-unset = Off
+settings-seasonal-lunar-today = VN Lunar Calendar

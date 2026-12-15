@@ -15,8 +15,10 @@ use crate::api::{Client, Filter, HttpClient};
 use crate::hls_audio::{self, HlsAudioStream};
 use crate::innertube_protocol::{self, ClientHealthStatus};
 use crate::innertube_stream;
+use crate::occasions::{self, ActiveOccasionResult, OccasionSpec, SeasonalMode};
 use crate::po_token::{self, PoTokenSource, PoTokenStatus};
 use crate::stream::{self, AudioQuality};
+use crate::themes::{self, ThemeCatalogPayload};
 
 /// Shared pooled HTTP client for YouTube Music API requests (reuses TLS & HTTP/2).
 pub static API_HTTP: LazyLock<HttpClient> = LazyLock::new(Client::build_http_client);
@@ -101,6 +103,39 @@ pub fn stream_health_report() -> StreamHealthReport {
         po_token: po_token::global_store().status(),
         clients: innertube_protocol::global_health().snapshot(),
     }
+}
+
+/// Returns the shared catalog of 14 cross-platform theme presets and 8 accent options.
+pub fn theme_catalog() -> ThemeCatalogPayload {
+    themes::theme_catalog()
+}
+
+/// Returns all 15 seasonal, holiday, and birthday atmosphere definitions.
+pub fn occasion_catalog() -> Vec<OccasionSpec> {
+    occasions::occasion_catalog()
+}
+
+/// Resolves the active seasonal/holiday/birthday atmosphere for a local Gregorian date
+/// (`year`, `month`, `day`), user mode (`"auto" | "manual" | "off"`), optional `manual_id`,
+/// and optional local birthday (`birthday_month` / `birthday_day`, `0` = unset).
+pub fn resolve_active_occasion(
+    year: i32,
+    month: u8,
+    day: u8,
+    mode: &str,
+    manual_id: &str,
+    birthday_month: u8,
+    birthday_day: u8,
+) -> ActiveOccasionResult {
+    occasions::resolve_active_occasion(
+        year,
+        month,
+        day,
+        SeasonalMode::parse(mode),
+        manual_id.trim(),
+        birthday_month,
+        birthday_day,
+    )
 }
 
 /// Metadata returned when opening a gapless HLS PCM audio stream handle.
@@ -299,5 +334,27 @@ mod tests {
         assert!(audio_streams().read_into(999_999, &mut buf).is_err());
         assert!(audio_streams().seek(999_999, 10.0).is_err());
         audio_streams().close(999_999);
+    }
+
+    #[test]
+    fn theme_and_occasion_facade_exports_full_catalogs() {
+        let themes = theme_catalog();
+        assert_eq!(themes.presets.len(), 14);
+        assert!(themes.accents.iter().any(|a| a.id == "dynamic_cover"));
+
+        let occs = occasion_catalog();
+        assert_eq!(occs.len(), 15);
+
+        let tet = resolve_active_occasion(2025, 1, 29, "auto", "", 0, 0);
+        assert_eq!(tet.occasion.as_ref().map(|o| o.id.as_str()), Some("tet"));
+
+        let bday = resolve_active_occasion(2025, 1, 29, "auto", "", 1, 29);
+        assert_eq!(
+            bday.occasion.as_ref().map(|o| o.id.as_str()),
+            Some("birthday")
+        );
+
+        let off = resolve_active_occasion(2025, 1, 29, "off", "", 1, 29);
+        assert!(off.occasion.is_none());
     }
 }

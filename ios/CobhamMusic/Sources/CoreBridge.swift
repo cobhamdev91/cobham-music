@@ -246,6 +246,28 @@ enum CoreBridge {
         try? decode(cobham_eq_presets())
     }
 
+    static func themeCatalog() -> ThemeCatalogPayload? {
+        try? decode(cobham_theme_catalog())
+    }
+
+    static func occasionCatalog() -> [OccasionSpec] {
+        (try? decode(cobham_occasion_catalog()) as [OccasionSpec]) ?? []
+    }
+
+    static func activeOccasion(
+        year: Int32,
+        month: UInt8,
+        day: UInt8,
+        mode: String,
+        manualId: String,
+        birthdayMonth: UInt8,
+        birthdayDay: UInt8
+    ) -> ActiveOccasionResult? {
+        try? decode(
+            cobham_active_occasion(year, month, day, mode, manualId, birthdayMonth, birthdayDay)
+        )
+    }
+
     static func openAudioStream(hlsURL: String, userAgent: String, startSecs: Double) async throws -> OpenAudioStreamInfo {
         try await Task.detached(priority: .userInitiated) {
             try decode(cobham_audio_stream_open(hlsURL, userAgent, startSecs))

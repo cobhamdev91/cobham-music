@@ -24,12 +24,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Cake
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ColorLens
@@ -42,11 +47,14 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -65,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -79,26 +88,34 @@ import com.cobham.music.core.AccentPreset
 import com.cobham.music.core.AppIconChoice
 import com.cobham.music.core.AppLanguage
 import com.cobham.music.core.AppUpdater
+import com.cobham.music.core.AppearanceMode
 import com.cobham.music.core.AudioQualityOption
 import com.cobham.music.core.BackgroundStyle
 import com.cobham.music.core.ContentCountry
 import com.cobham.music.core.CrashLogger
+import com.cobham.music.core.EffectIntensityOption
 import com.cobham.music.core.IosGroupedCard
+import com.cobham.music.core.IosHorizontalPillRow
 import com.cobham.music.core.IosIconBadge
 import com.cobham.music.core.IosNavRow
 import com.cobham.music.core.IosRowDivider
 import com.cobham.music.core.IosSectionHeader
+import com.cobham.music.core.IosSegmentedControl
 import com.cobham.music.core.IosSelectionSheet
 import com.cobham.music.core.IosToggleRow
 import com.cobham.music.core.L10n
 import com.cobham.music.core.LocalCobhamPalette
+import com.cobham.music.core.NowPlayingStyleOption
+import com.cobham.music.core.SeasonalModeOption
+import com.cobham.music.core.ThemePresetSpec
 import com.cobham.music.core.UpdateState
 import com.cobham.music.core.formatBytes
+import com.cobham.music.core.parseHexColor
 import com.cobham.music.player.PlayerController
 import kotlin.math.roundToInt
 
 private enum class PickerDialog {
-    NONE, QUALITY, BACKGROUND, LANGUAGE, COUNTRY
+    NONE, QUALITY, BACKGROUND, LANGUAGE, COUNTRY, NOW_PLAYING_STYLE, BIRTHDAY_DAY, BIRTHDAY_MONTH
 }
 
 @Composable
@@ -118,6 +135,15 @@ fun SettingsScreen(
     val sponsorBlock by controller.sponsorBlockEnabled.collectAsState()
     val bgStyle by controller.backgroundStyle.collectAsState()
     val accent by controller.accentPreset.collectAsState()
+    val themePresetId by controller.themePresetId.collectAsState()
+    val appearanceMode by controller.appearanceMode.collectAsState()
+    val dynamicCoverAccent by controller.dynamicCoverAccent.collectAsState()
+    val nowPlayingStyle by controller.nowPlayingStyle.collectAsState()
+    val seasonalMode by controller.seasonalMode.collectAsState()
+    val effectIntensity by controller.effectIntensity.collectAsState()
+    val birthdayMonth by controller.birthdayMonth.collectAsState()
+    val birthdayDay by controller.birthdayDay.collectAsState()
+    val activeOccasionResult by controller.activeOccasionResult.collectAsState()
     val downloads by controller.downloads.collectAsState()
     val eq by controller.eqConfig.collectAsState()
     val space by controller.spaceConfig.collectAsState()
@@ -301,23 +327,65 @@ fun SettingsScreen(
             }
         }
 
-        // Section: Appearance (iOS-style inline color dots + sheet picker for Background)
+        // Section: Appearance (14 Theme Presets, Light/Dark/System, Dynamic Cover Accent, Vinyl/Fullbleed/LyricGlow)
         item(key = "appearance") {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 IosSectionHeader(title = L10n.t("settings_appearance", lang))
+
+                // Visual horizontal gallery of all 14 cross-platform theme presets
+                Text(
+                    text = L10n.t("theme_presets", lang),
+                    color = palette.textSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(horizontal = 2.dp),
+                ) {
+                    items(controller.themeCatalog.presets, key = { it.id }) { preset ->
+                        ThemePresetCard(
+                            preset = preset,
+                            selected = themePresetId == preset.id,
+                            lang = lang,
+                            onClick = { controller.applyThemePreset(preset) },
+                        )
+                    }
+                }
+
                 IosGroupedCard {
-                    IosNavRow(
-                        icon = Icons.Rounded.DarkMode,
-                        title = L10n.t("background_style", lang),
-                        value = bgStyle.label,
-                        onClick = { activePicker = PickerDialog.BACKGROUND },
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IosIconBadge(icon = Icons.Rounded.DarkMode, tint = palette.accent)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = L10n.t("appearance_mode", lang),
+                            color = palette.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IosSegmentedControl(
+                            options = listOf(
+                                L10n.t("appearance_system", lang),
+                                L10n.t("appearance_dark", lang),
+                                L10n.t("appearance_light", lang),
+                            ),
+                            selectedIndex = AppearanceMode.entries.indexOf(appearanceMode).coerceAtLeast(0),
+                            onSelect = { idx -> controller.setAppearanceMode(AppearanceMode.entries[idx]) },
+                        )
+                    }
                     IosRowDivider()
-                    IosNavRow(
-                        icon = Icons.Rounded.Apps,
-                        title = L10n.t("app_icon", lang),
-                        value = currentIcon.label,
-                        onClick = { showIconPicker = true },
+                    IosToggleRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = L10n.t("dynamic_cover_accent", lang),
+                        checked = dynamicCoverAccent,
+                        onCheckedChange = { controller.setDynamicCoverAccent(it) },
                     )
                     IosRowDivider()
                     Row(
@@ -335,17 +403,17 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             AccentPreset.entries.forEach { preset ->
-                                val selected = accent == preset
+                                val selected = !dynamicCoverAccent && accent == preset
                                 Box(
                                     modifier = Modifier
-                                        .size(24.dp)
+                                        .size(22.dp)
                                         .clip(CircleShape)
                                         .background(preset.primary)
                                         .border(
                                             width = if (selected) 2.dp else 0.dp,
-                                            color = if (selected) Color.White else Color.Transparent,
+                                            color = if (selected) palette.textPrimary else Color.Transparent,
                                             shape = CircleShape,
                                         )
                                         .clickable { controller.setAccentPreset(preset) },
@@ -353,7 +421,199 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    IosRowDivider()
+                    val npStyleLabel = when (nowPlayingStyle) {
+                        NowPlayingStyleOption.CAROUSEL -> L10n.t("np_carousel", lang)
+                        NowPlayingStyleOption.VINYL -> L10n.t("np_vinyl", lang)
+                        NowPlayingStyleOption.FULLBLEED -> L10n.t("np_fullbleed", lang)
+                        NowPlayingStyleOption.LYRICS_FOCUS -> L10n.t("np_lyrics_focus", lang)
+                    }
+                    IosNavRow(
+                        icon = Icons.Rounded.Album,
+                        title = L10n.t("now_playing_style", lang),
+                        value = npStyleLabel,
+                        onClick = { activePicker = PickerDialog.NOW_PLAYING_STYLE },
+                    )
+                    IosRowDivider()
+                    IosNavRow(
+                        icon = Icons.Rounded.Apps,
+                        title = L10n.t("app_icon", lang),
+                        value = currentIcon.label,
+                        onClick = { showIconPicker = true },
+                    )
                 }
+            }
+        }
+
+        // Section: Seasonal, Holiday & Birthday Atmosphere Engine
+        item(key = "seasonal") {
+            val birthdayEnabled = birthdayMonth in 1..12 && birthdayDay in 1..31
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                IosSectionHeader(title = L10n.t("seasonal_title", lang))
+                IosGroupedCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IosIconBadge(icon = Icons.Rounded.AutoAwesome, tint = Color(0xFFF59E0B))
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = L10n.t("seasonal_mode", lang),
+                            color = palette.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IosSegmentedControl(
+                            options = listOf(
+                                L10n.t("seasonal_auto", lang),
+                                L10n.t("seasonal_manual", lang),
+                                L10n.t("seasonal_off", lang),
+                            ),
+                            selectedIndex = SeasonalModeOption.entries.indexOf(seasonalMode).coerceAtLeast(0),
+                            onSelect = { idx -> controller.setSeasonalMode(SeasonalModeOption.entries[idx]) },
+                        )
+                    }
+                    IosRowDivider()
+                    val lunar = activeOccasionResult.lunar
+                    IosNavRow(
+                        icon = Icons.Rounded.NightsStay,
+                        title = L10n.t("lunar_today", lang),
+                        value = "${lunar.day}/${lunar.month}${if (lunar.isLeap) "*" else ""} ÂL",
+                        valueColor = palette.accent,
+                        showChevron = false,
+                        onClick = {},
+                    )
+
+                    if (seasonalMode != SeasonalModeOption.OFF && controller.occasionCatalog.isNotEmpty()) {
+                        IosRowDivider()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = L10n.t("seasonal_preview", lang),
+                                color = palette.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            )
+                            IosHorizontalPillRow(horizontalPaddingDp = 14) {
+                                controller.occasionCatalog.forEach { occ ->
+                                    val active = activeOccasionResult.occasion?.id == occ.id
+                                    val tint = parseHexColor(occ.accentTintHex, palette.accent)
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .background(if (active) tint else palette.card)
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (active) tint else palette.border,
+                                                shape = RoundedCornerShape(99.dp),
+                                            )
+                                            .clickable { controller.setSeasonalManualId(occ.id) }
+                                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                                    ) {
+                                        Text(
+                                            text = "${occ.emoji} ${occ.name.localized(lang)}",
+                                            color = if (active) Color.White else palette.textPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        IosRowDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IosIconBadge(icon = Icons.Rounded.WbSunny, tint = Color(0xFF38BDF8))
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = L10n.t("seasonal_intensity", lang),
+                                color = palette.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IosSegmentedControl(
+                                options = listOf(
+                                    L10n.t("intensity_subtle", lang),
+                                    L10n.t("intensity_medium", lang),
+                                    L10n.t("intensity_vivid", lang),
+                                ),
+                                selectedIndex = EffectIntensityOption.entries.indexOf(effectIntensity).coerceAtLeast(0),
+                                onSelect = { idx -> controller.setEffectIntensity(EffectIntensityOption.entries[idx]) },
+                            )
+                        }
+                    }
+
+                    IosRowDivider()
+                    IosToggleRow(
+                        icon = Icons.Rounded.Cake,
+                        title = L10n.t("birthday_toggle", lang),
+                        checked = birthdayEnabled,
+                        iconTint = Color(0xFFEC4899),
+                        onCheckedChange = { enabled ->
+                            if (enabled) {
+                                controller.setBirthday(
+                                    if (birthdayMonth in 1..12) birthdayMonth else 1,
+                                    if (birthdayDay in 1..31) birthdayDay else 1,
+                                )
+                            } else {
+                                controller.setBirthday(0, 0)
+                            }
+                        },
+                    )
+                    if (birthdayEnabled) {
+                        IosRowDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { activePicker = PickerDialog.BIRTHDAY_DAY },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(
+                                    "${L10n.t("birthday_day", lang)}: $birthdayDay",
+                                    color = palette.textPrimary,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { activePicker = PickerDialog.BIRTHDAY_MONTH },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(
+                                    "${L10n.t("birthday_month", lang)}: $birthdayMonth",
+                                    color = palette.textPrimary,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = L10n.t("birthday_hint", lang),
+                    color = palette.textMuted,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                )
             }
         }
 
@@ -542,6 +802,32 @@ fun SettingsScreen(
             onSelect = { controller.setCountry(it) },
             onDismiss = { activePicker = PickerDialog.NONE },
         )
+        PickerDialog.NOW_PLAYING_STYLE -> IosSelectionSheet(
+            title = L10n.t("now_playing_style", lang),
+            options = listOf(
+                NowPlayingStyleOption.CAROUSEL to L10n.t("np_carousel", lang),
+                NowPlayingStyleOption.VINYL to L10n.t("np_vinyl", lang),
+                NowPlayingStyleOption.FULLBLEED to L10n.t("np_fullbleed", lang),
+                NowPlayingStyleOption.LYRICS_FOCUS to L10n.t("np_lyrics_focus", lang),
+            ),
+            selected = nowPlayingStyle,
+            onSelect = { controller.setNowPlayingStyle(it) },
+            onDismiss = { activePicker = PickerDialog.NONE },
+        )
+        PickerDialog.BIRTHDAY_DAY -> IosSelectionSheet(
+            title = L10n.t("birthday_pick", lang),
+            options = (1..31).map { d -> d to "$d" },
+            selected = birthdayDay.coerceIn(1, 31),
+            onSelect = { d -> controller.setBirthday(birthdayMonth.coerceIn(1, 12), d) },
+            onDismiss = { activePicker = PickerDialog.NONE },
+        )
+        PickerDialog.BIRTHDAY_MONTH -> IosSelectionSheet(
+            title = L10n.t("birthday_pick", lang),
+            options = (1..12).map { m -> m to "$m" },
+            selected = birthdayMonth.coerceIn(1, 12),
+            onSelect = { m -> controller.setBirthday(m, birthdayDay.coerceIn(1, 31)) },
+            onDismiss = { activePicker = PickerDialog.NONE },
+        )
         PickerDialog.NONE -> {}
     }
 
@@ -564,6 +850,129 @@ fun SettingsScreen(
             controller = controller,
             lang = lang,
             onDismiss = { showSpotifySheet = false },
+        )
+    }
+}
+
+@Composable
+private fun ThemePresetCard(
+    preset: ThemePresetSpec,
+    selected: Boolean,
+    lang: AppLanguage,
+    onClick: () -> Unit,
+) {
+    val palette = LocalCobhamPalette.current
+    val bg = parseHexColor(preset.bgHex)
+    val surface = parseHexColor(preset.surfaceHex, Color(0xFF1C1C21))
+    val accent = parseHexColor(preset.accentHex, palette.accent)
+    val gradStart = parseHexColor(preset.gradientStartHex, bg)
+    val gradEnd = parseHexColor(preset.gradientEndHex, bg)
+    val previewInk = if (preset.isLight) Color(0xFF1A1A22) else Color.White
+
+    Column(
+        modifier = Modifier
+            .width(146.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.surface)
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) accent else palette.border,
+                shape = RoundedCornerShape(14.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(66.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Brush.linearGradient(listOf(gradStart, gradEnd)))
+                .padding(8.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(13.dp)
+                            .clip(CircleShape)
+                            .background(accent),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(9.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(surface),
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(surface.copy(alpha = 0.92f))
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    val icon = when {
+                        preset.nowPlayingStyle == "vinyl" -> Icons.Rounded.Album
+                        preset.lyricGlow -> Icons.Rounded.AutoAwesome
+                        preset.isLight -> Icons.Rounded.WbSunny
+                        else -> Icons.Rounded.MusicNote
+                    }
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(previewInk.copy(alpha = 0.35f)),
+                    )
+                }
+            }
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(17.dp)
+                        .clip(CircleShape)
+                        .background(bg),
+                )
+            }
+        }
+        Text(
+            text = preset.name.localized(lang),
+            color = palette.textPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = preset.blurb.localized(lang),
+            color = palette.textSecondary,
+            fontSize = 10.sp,
+            lineHeight = 13.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.height(26.dp),
         )
     }
 }

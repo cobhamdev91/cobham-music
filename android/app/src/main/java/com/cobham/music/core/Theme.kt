@@ -38,6 +38,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -64,6 +65,57 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
+fun parseHexColor(hex: String, fallback: Color = Color(0xFF0E0E11)): Color {
+    val clean = hex.trim().removePrefix("#")
+    val parsed = clean.toLongOrNull(16) ?: return fallback
+    return when (clean.length) {
+        6 -> Color((0xFF000000L or parsed).toInt())
+        8 -> Color(parsed.toInt())
+        else -> fallback
+    }
+}
+
+enum class AppearanceMode(val id: String) {
+    SYSTEM("system"),
+    DARK("dark"),
+    LIGHT("light");
+
+    companion object {
+        fun fromId(id: String?): AppearanceMode = entries.firstOrNull { it.id == id } ?: DARK
+    }
+}
+
+enum class NowPlayingStyleOption(val id: String) {
+    CAROUSEL("carousel"),
+    VINYL("vinyl"),
+    FULLBLEED("fullbleed"),
+    LYRICS_FOCUS("lyrics_focus");
+
+    companion object {
+        fun fromId(id: String?): NowPlayingStyleOption = entries.firstOrNull { it.id == id } ?: CAROUSEL
+    }
+}
+
+enum class SeasonalModeOption(val id: String) {
+    AUTO("auto"),
+    MANUAL("manual"),
+    OFF("off");
+
+    companion object {
+        fun fromId(id: String?): SeasonalModeOption = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
+enum class EffectIntensityOption(val id: String, val maxParticles: Int, val opacityScale: Float) {
+    SUBTLE("subtle", 16, 0.65f),
+    MEDIUM("medium", 28, 1.0f),
+    VIVID("vivid", 42, 1.25f);
+
+    companion object {
+        fun fromId(id: String?): EffectIntensityOption = entries.firstOrNull { it.id == id } ?: MEDIUM
+    }
+}
+
 enum class BackgroundStyle(val id: String, val label: String) {
     OBSIDIAN("obsidian", "Obsidian"),
     MIDNIGHT("midnight", "Midnight"),
@@ -79,7 +131,9 @@ enum class AccentPreset(val id: String, val label: String, val primary: Color, v
     COBALT("cobalt", "Ocean", Color(0xFF339EFF), Color(0x26339EFF)),
     EMERALD("emerald", "Emerald", Color(0xFF29CC85), Color(0x2629CC85)),
     AMBER("amber", "Amber", Color(0xFFFFA82E), Color(0x26FFA82E)),
-    VIOLET("violet", "Violet", Color(0xFFA870FF), Color(0x26A870FF));
+    VIOLET("violet", "Violet", Color(0xFFA870FF), Color(0x26A870FF)),
+    SAKURA("sakura", "Sakura", Color(0xFFFF7EB6), Color(0x26FF7EB6)),
+    GOLD("gold", "Gold", Color(0xFFFACC15), Color(0x26FACC15));
 
     companion object {
         fun fromId(id: String?): AccentPreset = entries.firstOrNull { it.id == id } ?: COBHAM_RED
@@ -98,10 +152,90 @@ data class CobhamPalette(
     val textMuted: Color,
     val accent: Color,
     val accentSoft: Color,
+    val isLight: Boolean = false,
+    val gradientStart: Color = Color(0xFF2E1A26),
+    val gradientEnd: Color = Color(0xFF0E0E11),
+    val glassAlpha: Float = 0.20f,
+    val cardRadiusDp: Float = 14f,
+    val lyricGlow: Boolean = false,
 )
 
 val LocalCobhamPalette = staticCompositionLocalOf {
     paletteFor(BackgroundStyle.OBSIDIAN, AccentPreset.COBHAM_RED)
+}
+
+fun paletteForPreset(
+    preset: ThemePresetSpec,
+    isLight: Boolean,
+    accentOverride: Color?,
+): CobhamPalette {
+    val resolvedAccent = accentOverride ?: parseHexColor(preset.accentHex, Color(0xFFFF4261))
+    val resolvedAccentSoft = resolvedAccent.copy(alpha = if (isLight) 0.14f else 0.18f)
+    val bg: Color
+    val surface: Color
+    val surfaceElevated: Color
+    val gradStart: Color
+    val gradEnd: Color
+    if (isLight && !preset.isLight) {
+        bg = Color(0xFFF7F6FA)
+        surface = Color(0xFFFFFFFF)
+        surfaceElevated = Color(0xFFEFEDF5)
+        gradStart = resolvedAccent.copy(alpha = 0.16f)
+        gradEnd = bg
+    } else if (!isLight && preset.isLight) {
+        bg = Color(0xFF0E0E11)
+        surface = Color(0xFF1C1C21)
+        surfaceElevated = Color(0xFF25252C)
+        gradStart = resolvedAccent.copy(alpha = 0.24f)
+        gradEnd = bg
+    } else {
+        bg = parseHexColor(preset.bgHex)
+        surface = parseHexColor(preset.surfaceHex, Color(0xFF1C1C21))
+        surfaceElevated = parseHexColor(preset.surfaceElevatedHex, Color(0xFF25252C))
+        gradStart = parseHexColor(preset.gradientStartHex, Color(0xFF2E1A26))
+        gradEnd = parseHexColor(preset.gradientEndHex, bg)
+    }
+    return if (isLight) {
+        val ink = Color(0xFF14141B)
+        CobhamPalette(
+            bg = bg,
+            surface = surface,
+            surfaceElevated = surfaceElevated,
+            card = ink.copy(alpha = 0.05f),
+            border = ink.copy(alpha = 0.11f),
+            textPrimary = ink,
+            textSecondary = ink.copy(alpha = 0.65f),
+            textMuted = ink.copy(alpha = 0.44f),
+            accent = resolvedAccent,
+            accentSoft = resolvedAccentSoft,
+            isLight = true,
+            gradientStart = gradStart,
+            gradientEnd = gradEnd,
+            glassAlpha = preset.glassAlpha,
+            cardRadiusDp = preset.cardRadius,
+            lyricGlow = preset.lyricGlow,
+        )
+    } else {
+        val white = Color.White
+        CobhamPalette(
+            bg = bg,
+            surface = surface,
+            surfaceElevated = surfaceElevated,
+            card = white.copy(alpha = (preset.glassAlpha * 0.28f).coerceIn(0.06f, 0.14f)),
+            border = white.copy(alpha = 0.10f),
+            textPrimary = white,
+            textSecondary = white.copy(alpha = 0.68f),
+            textMuted = white.copy(alpha = 0.44f),
+            accent = resolvedAccent,
+            accentSoft = resolvedAccentSoft,
+            isLight = false,
+            gradientStart = gradStart,
+            gradientEnd = gradEnd,
+            glassAlpha = preset.glassAlpha,
+            cardRadiusDp = preset.cardRadius,
+            lyricGlow = preset.lyricGlow,
+        )
+    }
 }
 
 fun paletteFor(bgStyle: BackgroundStyle, accent: AccentPreset): CobhamPalette {
@@ -150,22 +284,45 @@ fun paletteFor(bgStyle: BackgroundStyle, accent: AccentPreset): CobhamPalette {
 fun CobhamMusicTheme(
     backgroundStyle: BackgroundStyle = BackgroundStyle.OBSIDIAN,
     accentPreset: AccentPreset = AccentPreset.COBHAM_RED,
+    themePreset: ThemePresetSpec? = null,
+    isLight: Boolean = false,
+    accentOverride: Color? = null,
     content: @Composable () -> Unit,
 ) {
-    val palette = paletteFor(backgroundStyle, accentPreset)
-    val scheme = darkColorScheme(
-        primary = palette.accent,
-        onPrimary = Color.White,
-        secondary = palette.accent,
-        onSecondary = Color.White,
-        background = palette.bg,
-        onBackground = palette.textPrimary,
-        surface = palette.surface,
-        onSurface = palette.textPrimary,
-        surfaceVariant = palette.surfaceElevated,
-        onSurfaceVariant = palette.textSecondary,
-        outline = palette.border,
-    )
+    val palette = if (themePreset != null) {
+        paletteForPreset(themePreset, isLight, accentOverride)
+    } else {
+        paletteFor(backgroundStyle, accentPreset)
+    }
+    val scheme = if (palette.isLight) {
+        lightColorScheme(
+            primary = palette.accent,
+            onPrimary = Color.White,
+            secondary = palette.accent,
+            onSecondary = Color.White,
+            background = palette.bg,
+            onBackground = palette.textPrimary,
+            surface = palette.surface,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceElevated,
+            onSurfaceVariant = palette.textSecondary,
+            outline = palette.border,
+        )
+    } else {
+        darkColorScheme(
+            primary = palette.accent,
+            onPrimary = Color.White,
+            secondary = palette.accent,
+            onSecondary = Color.White,
+            background = palette.bg,
+            onBackground = palette.textPrimary,
+            surface = palette.surface,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceElevated,
+            onSurfaceVariant = palette.textSecondary,
+            outline = palette.border,
+        )
+    }
     CompositionLocalProvider(LocalCobhamPalette provides palette) {
         MaterialTheme(
             colorScheme = scheme,
@@ -183,10 +340,13 @@ fun IosSegmentedControl(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalCobhamPalette.current
+    val trackBg = if (palette.isLight) Color.Black.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.09f)
+    val activeBg = if (palette.isLight) Color.White else Color.White.copy(alpha = 0.18f)
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = 0.09f))
+            .background(trackBg)
             .pointerInput(options.size, selectedIndex) {
                 var accum = 0f
                 detectHorizontalDragGestures(
@@ -210,14 +370,14 @@ fun IosSegmentedControl(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (selected) Color.White.copy(alpha = 0.18f) else Color.Transparent)
+                    .background(if (selected) activeBg else Color.Transparent)
                     .clickable { onSelect(index) }
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = label,
-                    color = if (selected) Color.White else Color.White.copy(alpha = 0.65f),
+                    color = if (selected) palette.textPrimary else palette.textSecondary,
                     fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
@@ -360,13 +520,13 @@ fun IosPillChip(
     val palette = LocalCobhamPalette.current
     val bg = when {
         selected && useAccentWhenSelected -> palette.accent
-        selected -> Color.White
-        else -> Color.White.copy(alpha = 0.11f)
+        selected -> palette.textPrimary
+        else -> palette.card
     }
     val fg = when {
         selected && useAccentWhenSelected -> Color.White
-        selected -> Color.Black
-        else -> Color.White.copy(alpha = 0.92f)
+        selected -> palette.bg
+        else -> palette.textPrimary
     }
     Box(
         modifier = modifier

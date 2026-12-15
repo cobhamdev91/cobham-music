@@ -11,42 +11,52 @@ struct ContentView: View {
 
     var body: some View {
         let l10n = player.l10n
-        VStack(spacing: 0) {
-            // Main tab viewport (preserves scroll/nav state per tab cleanly)
-            ZStack {
-                HomeView(mode: .home)
-                    .opacity(selectedTab == .home ? 1 : 0)
-                    .allowsHitTesting(selectedTab == .home)
-                SearchView()
-                    .opacity(selectedTab == .search ? 1 : 0)
-                    .allowsHitTesting(selectedTab == .search)
-                HomeView(mode: .explore)
-                    .opacity(selectedTab == .explore ? 1 : 0)
-                    .allowsHitTesting(selectedTab == .explore)
-                LibraryView(isSelected: selectedTab == .library)
-                    .opacity(selectedTab == .library ? 1 : 0)
-                    .allowsHitTesting(selectedTab == .library)
-                SettingsView()
-                    .opacity(selectedTab == .settings ? 1 : 0)
-                    .allowsHitTesting(selectedTab == .settings)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            // Docked Mini Player above the tab bar — zero overlap guaranteed
-            if let cur = player.current {
-                MiniPlayerBar(item: cur) {
-                    showNowPlaying = true
+        let _ = player.themeRevision
+        ZStack {
+            VStack(spacing: 0) {
+                // Main tab viewport (preserves scroll/nav state per tab cleanly)
+                ZStack {
+                    HomeView(mode: .home)
+                        .opacity(selectedTab == .home ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .home)
+                    SearchView()
+                        .opacity(selectedTab == .search ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .search)
+                    HomeView(mode: .explore)
+                        .opacity(selectedTab == .explore ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .explore)
+                    LibraryView(isSelected: selectedTab == .library)
+                        .opacity(selectedTab == .library ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .library)
+                    SettingsView()
+                        .opacity(selectedTab == .settings ? 1 : 0)
+                        .allowsHitTesting(selectedTab == .settings)
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                // Docked Mini Player above the tab bar — zero overlap guaranteed
+                if let cur = player.current {
+                    MiniPlayerBar(item: cur) {
+                        showNowPlaying = true
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                // Custom translucent bottom tab bar honoring device bottom safe area
+                MobileTabBar(selected: $selectedTab, downloadsCount: player.downloads.count, accent: player.accent, l10n: l10n)
             }
 
-            // Custom translucent bottom tab bar honoring device bottom safe area
-            MobileTabBar(selected: $selectedTab, downloadsCount: player.downloads.count, accent: player.accent, l10n: l10n)
+            SeasonalAtmosphereOverlay(
+                occasion: player.activeOccasion,
+                intensity: player.effectIntensity
+            )
         }
         .background(AppTheme.obsidian.ignoresSafeArea())
         .sheet(isPresented: $showNowPlaying) {
             NowPlayingSheet()
                 .environmentObject(player)
+                .preferredColorScheme(player.resolvedColorScheme)
+                .tint(player.accent)
         }
     }
 }

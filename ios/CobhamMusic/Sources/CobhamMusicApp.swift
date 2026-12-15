@@ -8,8 +8,8 @@ struct CobhamMusicApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(player)
-                .preferredColorScheme(.dark)
-                .tint(Color(red: 1.0, green: 0.30, blue: 0.42))
+                .preferredColorScheme(player.resolvedColorScheme)
+                .tint(player.accent)
         }
     }
 }

@@ -834,6 +834,8 @@ pub struct App {
     bg_brightness: f32,
     /// How fast the interface animates, as a multiple of the theme's.
     anim_speed: f32,
+    /// Seasonal, holiday, and personal birthday atmosphere preferences.
+    seasonal: crate::seasonal::SeasonalPrefs,
     /// One colour behind the pages and Now playing, instead of the album art or gradient.
     flat_bg: bool,
     /// The colour, once picked. None uses the theme's own flat colour.
@@ -1442,6 +1444,18 @@ impl App {
             bg_speed: shell::load_factor(get("bg_speed"), shell::BG_SPEED),
             bg_brightness: shell::load_factor(get("bg_brightness"), shell::BG_BRIGHTNESS),
             anim_speed: shell::load_anim_speed(get("anim_speed")),
+            seasonal: crate::seasonal::SeasonalPrefs {
+                mode: cobham_core::occasions::SeasonalMode::parse(
+                    get("seasonal_mode").as_deref().unwrap_or("auto"),
+                ),
+                manual_id: get("seasonal_effect")
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "tet".to_owned()),
+                intensity: cobham_core::occasions::EffectIntensity::parse(
+                    get("seasonal_intensity").as_deref().unwrap_or("medium"),
+                ),
+                birthday_mmdd: get("birthday_mmdd").unwrap_or_default(),
+            },
             flat_bg: get("flat_bg").is_some_and(|v| v == "1"),
             flat_color: get("flat_color").as_deref().and_then(crate::preset::hex),
             glass_on: get("glass_on").is_none_or(|v| v == "1"),
@@ -2783,6 +2797,7 @@ impl eframe::App for App {
         shell::suggestions(self, &ctx);
         recognize::inline(self, &ctx);
         shell::toast(self, &ctx, now);
+        crate::seasonal::paint_overlay(&ctx, &self.seasonal, now, self.anim_speed >= theme::ANIM_OFF);
 
         // Full screen may have come or gone this frame, and the buttons go with it.
         titlebar::set_fullscreen(&ctx, self.fullscreen);
@@ -2973,6 +2988,10 @@ impl eframe::App for App {
         storage.set_string("bg_speed", format!("{:.2}", self.bg_speed));
         storage.set_string("bg_brightness", format!("{:.2}", self.bg_brightness));
         storage.set_string("anim_speed", shell::save_anim_speed(self.anim_speed));
+        storage.set_string("seasonal_mode", self.seasonal.mode_key().to_owned());
+        storage.set_string("seasonal_effect", self.seasonal.manual_id.clone());
+        storage.set_string("seasonal_intensity", self.seasonal.intensity_key().to_owned());
+        storage.set_string("birthday_mmdd", self.seasonal.birthday_mmdd.clone());
         storage.set_string("flat_bg", b(self.flat_bg));
         if let Some(c) = self.flat_color {
             storage.set_string("flat_color", format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()));

@@ -201,10 +201,140 @@ final class AudioPlayerManager: ObservableObject {
     @Published var accentPreset: AccentPreset = AccentPreset.saved {
         didSet {
             UserDefaults.standard.set(accentPreset.rawValue, forKey: "accent_preset")
+            syncAppTheme()
         }
     }
 
-    var accent: Color { accentPreset.color }
+    @Published var themeCatalog: ThemeCatalogPayload?
+    @Published var occasionCatalog: [OccasionSpec] = []
+    @Published var activeOccasionResult: ActiveOccasionResult?
+    @Published var themeRevision: Int = 0
+
+    @Published var themePresetId: String = {
+        UserDefaults.standard.string(forKey: "theme_preset_id") ?? "cobham_music"
+    }() {
+        didSet {
+            UserDefaults.standard.set(themePresetId, forKey: "theme_preset_id")
+            syncAppTheme()
+        }
+    }
+
+    @Published var appearanceMode: AppearanceMode = {
+        let raw = UserDefaults.standard.string(forKey: "appearance_mode") ?? "dark"
+        return AppearanceMode(rawValue: raw) ?? .dark
+    }() {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: "appearance_mode")
+            syncAppTheme()
+        }
+    }
+
+    @Published var dynamicCoverAccent: Bool = {
+        UserDefaults.standard.bool(forKey: "dynamic_cover_accent")
+    }() {
+        didSet {
+            UserDefaults.standard.set(dynamicCoverAccent, forKey: "dynamic_cover_accent")
+            syncAppTheme()
+        }
+    }
+
+    @Published var nowPlayingStyle: NowPlayingStyleOption = {
+        let raw = UserDefaults.standard.string(forKey: "now_playing_style") ?? "carousel"
+        return NowPlayingStyleOption(rawValue: raw) ?? .carousel
+    }() {
+        didSet {
+            UserDefaults.standard.set(nowPlayingStyle.rawValue, forKey: "now_playing_style")
+        }
+    }
+
+    @Published var seasonalMode: SeasonalModeOption = {
+        let raw = UserDefaults.standard.string(forKey: "seasonal_mode") ?? "auto"
+        return SeasonalModeOption(rawValue: raw) ?? .auto
+    }() {
+        didSet {
+            UserDefaults.standard.set(seasonalMode.rawValue, forKey: "seasonal_mode")
+            refreshActiveOccasion()
+        }
+    }
+
+    @Published var seasonalManualId: String = {
+        UserDefaults.standard.string(forKey: "seasonal_manual_id") ?? "tet"
+    }() {
+        didSet {
+            UserDefaults.standard.set(seasonalManualId, forKey: "seasonal_manual_id")
+            refreshActiveOccasion()
+        }
+    }
+
+    @Published var effectIntensity: EffectIntensityOption = {
+        let raw = UserDefaults.standard.string(forKey: "effect_intensity") ?? "medium"
+        return EffectIntensityOption(rawValue: raw) ?? .medium
+    }() {
+        didSet {
+            UserDefaults.standard.set(effectIntensity.rawValue, forKey: "effect_intensity")
+        }
+    }
+
+    @Published var birthdayMonth: Int = {
+        let m = UserDefaults.standard.integer(forKey: "birthday_month")
+        return (0...12).contains(m) ? m : 0
+    }() {
+        didSet {
+            UserDefaults.standard.set(birthdayMonth, forKey: "birthday_month")
+            refreshActiveOccasion()
+        }
+    }
+
+    @Published var birthdayDay: Int = {
+        let d = UserDefaults.standard.integer(forKey: "birthday_day")
+        return (0...31).contains(d) ? d : 0
+    }() {
+        didSet {
+            UserDefaults.standard.set(birthdayDay, forKey: "birthday_day")
+            refreshActiveOccasion()
+        }
+    }
+
+    @Published var dismissedOccasionKey: String = {
+        UserDefaults.standard.string(forKey: "dismissed_occasion_key") ?? ""
+    }() {
+        didSet {
+            UserDefaults.standard.set(dismissedOccasionKey, forKey: "dismissed_occasion_key")
+        }
+    }
+
+    var activeThemePreset: ThemePresetSpec {
+        themeCatalog?.presets.first(where: { $0.id == themePresetId }) ?? .fallbackDefault
+    }
+
+    var resolvedIsLight: Bool {
+        switch appearanceMode {
+        case .light: return true
+        case .dark: return false
+        case .system:
+            return UITraitCollection.current.userInterfaceStyle == .light
+        }
+    }
+
+    var resolvedColorScheme: ColorScheme? {
+        appearanceMode.preferredColorScheme
+    }
+
+    var accent: Color {
+        if dynamicCoverAccent {
+            return ambientPalette.vibrantAccent
+        }
+        return accentPreset.color
+    }
+
+    var activeOccasion: OccasionSpec? {
+        activeOccasionResult?.occasion
+    }
+
+    var shouldShowOccasionBanner: Bool {
+        guard let occ = activeOccasion, occ.showGreetingBanner else { return false }
+        return dismissedOccasionKey != todayOccasionDismissKey(for: occ.id)
+    }
 
     @Published var backgroundStyle: BackgroundStyle = BackgroundStyle.saved {
         didSet { UserDefaults.standard.set(backgroundStyle.rawValue, forKey: "background_style") }
@@ -456,6 +586,10 @@ final class AudioPlayerManager: ObservableObject {
 
     init() {
         eqPayload = CoreBridge.eqPresets()
+        themeCatalog = CoreBridge.themeCatalog()
+        occasionCatalog = CoreBridge.occasionCatalog()
+        syncAppTheme()
+        refreshActiveOccasion()
         configureAudioSession()
         configureRemoteCommands()
         installObservers()
@@ -480,6 +614,63 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     // MARK: - DSP, 10-Band EQ & Acoustic Spaces
+
+    /// Applies one of the 14 shared theme presets, aligning appearance mode, dynamic accent, and Now Playing style.
+    func applyThemePreset(_ preset: ThemePresetSpec) {
+        themePresetId = preset.id
+        appearanceMode = preset.isLight ? .light : .dark
+        dynamicCoverAccent = preset.useDynamicCoverAccent
+        if let style = NowPlayingStyleOption(rawValue: preset.nowPlayingStyle) {
+            nowPlayingStyle = style
+        }
+        if !preset.useDynamicCoverAccent {
+            switch preset.accentHex.uppercased() {
+            case "#38BDF8", "#38B6FF", "#60A5FA", "#339EFF": accentPreset = .ocean
+            case "#1ED760", "#29CC85": accentPreset = .emerald
+            case "#F59E0B", "#D97706", "#FFA82E": accentPreset = .amber
+            case "#A870FF": accentPreset = .violet
+            case "#FF7EB6", "#EC4899": accentPreset = .sakura
+            case "#FBBF24", "#FACC15": accentPreset = .gold
+            default: accentPreset = .crimson
+            }
+        }
+        syncAppTheme()
+    }
+
+    func syncAppTheme() {
+        AppTheme.apply(
+            preset: activeThemePreset,
+            isLightMode: resolvedIsLight,
+            resolvedAccent: accent
+        )
+        themeRevision &+= 1
+    }
+
+    func refreshActiveOccasion() {
+        let comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        let year = Int32(comps.year ?? 2025)
+        let month = UInt8(max(1, min(12, comps.month ?? 1)))
+        let day = UInt8(max(1, min(31, comps.day ?? 1)))
+        activeOccasionResult = CoreBridge.activeOccasion(
+            year: year,
+            month: month,
+            day: day,
+            mode: seasonalMode.rawValue,
+            manualId: seasonalManualId,
+            birthdayMonth: UInt8(max(0, min(12, birthdayMonth))),
+            birthdayDay: UInt8(max(0, min(31, birthdayDay)))
+        )
+    }
+
+    func dismissOccasionBanner() {
+        guard let occ = activeOccasion else { return }
+        dismissedOccasionKey = todayOccasionDismissKey(for: occ.id)
+    }
+
+    private func todayOccasionDismissKey(for id: String) -> String {
+        let comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        return "\(comps.year ?? 0)-\(comps.month ?? 0)-\(comps.day ?? 0):\(id)"
+    }
 
     var hasActiveDsp: Bool {
         eqConfig.enabled || spaceConfig.isActive || pitchSemitones != 0
@@ -2454,6 +2645,9 @@ final class AudioPlayerManager: ObservableObject {
                     let palette = AmbientPalette.extract(from: image)
                     withAnimation(.easeInOut(duration: 0.45)) {
                         self.ambientPalette = palette
+                        if self.dynamicCoverAccent {
+                            self.syncAppTheme()
+                        }
                     }
                     let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                     info[MPMediaItemPropertyArtwork] = artwork

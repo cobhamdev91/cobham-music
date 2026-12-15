@@ -747,6 +747,47 @@ pub extern "C" fn cobham_stream_health() -> *mut c_char {
     guarded_c_json(|| Ok(mobile_facade::stream_health_report()))
 }
 
+/// Returns the shared catalog of 14 cross-platform theme presets and 8 accent presets.
+#[unsafe(no_mangle)]
+pub extern "C" fn cobham_theme_catalog() -> *mut c_char {
+    guarded_c_json(|| Ok(mobile_facade::theme_catalog()))
+}
+
+/// Returns all 15 seasonal, holiday, and birthday atmosphere specifications.
+#[unsafe(no_mangle)]
+pub extern "C" fn cobham_occasion_catalog() -> *mut c_char {
+    guarded_c_json(|| Ok(mobile_facade::occasion_catalog()))
+}
+
+/// Resolves the active seasonal/holiday/birthday atmosphere for a local calendar date.
+///
+/// # Safety
+/// `mode` and `manual_id` must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_active_occasion(
+    year: i32,
+    month: u8,
+    day: u8,
+    mode: *const c_char,
+    manual_id: *const c_char,
+    birthday_month: u8,
+    birthday_day: u8,
+) -> *mut c_char {
+    let mode_s = unsafe { cstr_to_str(mode) }.to_owned();
+    let manual_s = unsafe { cstr_to_str(manual_id) }.to_owned();
+    guarded_c_json(move || {
+        Ok(mobile_facade::resolve_active_occasion(
+            year,
+            month,
+            day,
+            &mode_s,
+            &manual_s,
+            birthday_month,
+            birthday_day,
+        ))
+    })
+}
+
 /// Reads decoded interleaved `f32` PCM samples into `out_pcm` (capacity `max_samples` floats).
 /// Returns frames written (`> 0`), `0` at EOF, or `-1` on error/cancellation.
 ///
@@ -964,5 +1005,38 @@ mod tests {
             clr_json.contains(r#""active":false"#),
             "unexpected: {clr_json}"
         );
+    }
+
+    #[test]
+    fn ffi_theme_catalog_and_active_occasion_work() {
+        let t_ptr = cobham_theme_catalog();
+        let t_json = unsafe { CStr::from_ptr(t_ptr) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        unsafe { cobham_free_string(t_ptr) };
+        assert!(t_json.contains("cobham_music"));
+        assert!(t_json.contains("spinning_vinyl"));
+        assert!(t_json.contains("dynamic_cover"));
+
+        let o_ptr = cobham_occasion_catalog();
+        let o_json = unsafe { CStr::from_ptr(o_ptr) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        unsafe { cobham_free_string(o_ptr) };
+        assert!(o_json.contains("teachers_day"));
+        assert!(o_json.contains("mid_autumn"));
+
+        let mode = CString::new("auto").unwrap();
+        let empty = CString::new("").unwrap();
+        let a_ptr =
+            unsafe { cobham_active_occasion(2025, 1, 29, mode.as_ptr(), empty.as_ptr(), 0, 0) };
+        let a_json = unsafe { CStr::from_ptr(a_ptr) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        unsafe { cobham_free_string(a_ptr) };
+        assert!(a_json.contains(r#""id":"tet""#), "unexpected: {a_json}");
     }
 }

@@ -378,33 +378,183 @@ private struct ThemesSettingsPage: View {
 
     var body: some View {
         let l10n = player.l10n
+        let presets = player.themeCatalog?.presets ?? [ThemePresetSpec.fallbackDefault]
+        let occasions = player.occasionCatalog
+        let birthdayEnabledBinding = Binding<Bool>(
+            get: { player.birthdayMonth > 0 && player.birthdayDay > 0 },
+            set: { enabled in
+                if enabled {
+                    if player.birthdayMonth == 0 { player.birthdayMonth = 1 }
+                    if player.birthdayDay == 0 { player.birthdayDay = 1 }
+                } else {
+                    player.birthdayMonth = 0
+                    player.birthdayDay = 0
+                }
+            }
+        )
+
         Form {
-            Section {
-                HStack {
-                    Text(l10n.accentColorLabel)
-                    Spacer()
-                    HStack(spacing: 10) {
-                        ForEach(AccentPreset.allCases) { preset in
-                            Button { player.accentPreset = preset } label: {
-                                Circle()
-                                    .fill(preset.color)
-                                    .frame(width: 24, height: 24)
-                                    .overlay(
-                                        Circle().stroke(Color.white, lineWidth: player.accentPreset == preset ? 2 : 0)
-                                    )
+            // 1. Curated 14 Theme Presets visual carousel
+            Section(l10n.themePresetsSection) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(presets) { preset in
+                            let selected = player.themePresetId == preset.id
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    player.applyThemePreset(preset)
+                                }
+                            } label: {
+                                ThemePresetCardView(
+                                    preset: preset,
+                                    selected: selected,
+                                    locale: l10n.locale
+                                )
                             }
                             .buttonStyle(.plain)
                         }
                     }
+                    .padding(.vertical, 6)
+                }
+                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+            }
+
+            // 2. Appearance, Dynamic Cover Accent, Swatches & Now Playing Style
+            Section {
+                Picker(l10n.appearanceModeLabel, selection: $player.appearanceMode) {
+                    ForEach(AppearanceMode.allCases) { mode in
+                        Text(l10n.appearanceModeName(mode)).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Toggle(l10n.dynamicCoverAccentLabel, isOn: $player.dynamicCoverAccent)
+                    .tint(player.accent)
+
+                HStack {
+                    Text(l10n.accentColorLabel)
+                    Spacer()
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(AccentPreset.allCases) { preset in
+                                let isChosen = !player.dynamicCoverAccent && player.accentPreset == preset
+                                Button {
+                                    player.dynamicCoverAccent = false
+                                    player.accentPreset = preset
+                                } label: {
+                                    Circle()
+                                        .fill(preset.color)
+                                        .frame(width: 24, height: 24)
+                                        .overlay(
+                                            Circle().stroke(AppTheme.textPrimary, lineWidth: isChosen ? 2.2 : 0)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .frame(maxWidth: 210)
                 }
 
-                Picker(l10n.backgroundStyleLabel, selection: $player.backgroundStyle) {
-                    ForEach(BackgroundStyle.allCases) { st in
-                        Text(l10n.backgroundStyleName(st)).tag(st)
+                Picker(l10n.nowPlayingStyleLabel, selection: $player.nowPlayingStyle) {
+                    ForEach(NowPlayingStyleOption.allCases) { style in
+                        Text(l10n.nowPlayingStyleName(style)).tag(style)
                     }
                 }
             }
 
+            // 3. Seasonal, Holiday & Birthday Atmosphere Engine
+            Section {
+                Picker(l10n.seasonalModeLabel, selection: $player.seasonalMode) {
+                    ForEach(SeasonalModeOption.allCases) { mode in
+                        Text(l10n.seasonalModeName(mode)).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if let lunar = player.activeOccasionResult?.lunar {
+                    HStack {
+                        Label(l10n.lunarTodayLabel, systemImage: "moon.stars.fill")
+                            .foregroundStyle(AppTheme.textPrimary)
+                        Spacer()
+                        Text("\(lunar.day)/\(lunar.month)\(lunar.isLeap ? "*" : "") ÂL")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(player.accent)
+                    }
+                }
+
+                if player.seasonalMode != .off && !occasions.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(l10n.seasonalPreviewLabel)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.textSecondary)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(occasions) { occ in
+                                    let isActive = player.activeOccasion?.id == occ.id
+                                    let tint = Color(hex: occ.accentTintHex)
+                                    Button {
+                                        player.seasonalMode = .manual
+                                        player.seasonalManualId = occ.id
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            Text(occ.emoji)
+                                            Text(occ.name.localized(for: l10n.locale))
+                                                .font(.caption.weight(.semibold))
+                                                .lineLimit(1)
+                                        }
+                                        .foregroundStyle(isActive ? .white : AppTheme.textPrimary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            Capsule().fill(isActive ? tint : AppTheme.card)
+                                        )
+                                        .overlay(
+                                            Capsule().stroke(isActive ? tint : AppTheme.subtleBorder, lineWidth: 1)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+
+                    Picker(l10n.seasonalIntensityLabel, selection: $player.effectIntensity) {
+                        ForEach(EffectIntensityOption.allCases) { level in
+                            Text(l10n.effectIntensityName(level)).tag(level)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Toggle(l10n.birthdayToggleLabel, isOn: birthdayEnabledBinding)
+                    .tint(player.accent)
+
+                if birthdayEnabledBinding.wrappedValue {
+                    HStack(spacing: 12) {
+                        Picker(l10n.birthdayDayLabel, selection: $player.birthdayDay) {
+                            ForEach(1...31, id: \.self) { day in
+                                Text("\(day)").tag(day)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        Picker(l10n.birthdayMonthLabel, selection: $player.birthdayMonth) {
+                            ForEach(1...12, id: \.self) { month in
+                                Text("\(month)").tag(month)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
+                }
+            } header: {
+                Text(l10n.seasonalSectionTitle)
+            } footer: {
+                Text(l10n.birthdayPrivacyHint)
+            }
+
+            // 4. Visual Polish Toggles
             Section {
                 Toggle(l10n.miniPlayerLyricsLabel, isOn: $player.miniPlayerLyrics)
                     .tint(player.accent)
@@ -418,6 +568,92 @@ private struct ThemesSettingsPage: View {
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(l10n.catThemes)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct ThemePresetCardView: View {
+    let preset: ThemePresetSpec
+    let selected: Bool
+    let locale: ResolvedLocale
+
+    var body: some View {
+        let bg = Color(hex: preset.bgHex)
+        let surface = Color(hex: preset.surfaceHex)
+        let accent = Color(hex: preset.accentHex)
+        let gradStart = Color(hex: preset.gradientStartHex)
+        let gradEnd = Color(hex: preset.gradientEndHex)
+        let textCol: Color = preset.isLight ? Color(red: 0.10, green: 0.10, blue: 0.14) : .white
+
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .topTrailing) {
+                LinearGradient(colors: [gradStart, gradEnd], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .overlay(
+                        VStack(spacing: 6) {
+                            HStack(spacing: 6) {
+                                Circle().fill(accent).frame(width: 14, height: 14)
+                                RoundedRectangle(cornerRadius: 4).fill(surface).frame(height: 10)
+                            }
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(surface.opacity(0.92))
+                                .frame(height: 24)
+                                .overlay(
+                                    HStack(spacing: 5) {
+                                        if preset.nowPlayingStyle == "vinyl" {
+                                            Image(systemName: "record.circle.fill")
+                                                .font(.caption2)
+                                                .foregroundStyle(accent)
+                                        } else if preset.lyricGlow {
+                                            Image(systemName: "sparkles")
+                                                .font(.caption2)
+                                                .foregroundStyle(accent)
+                                        } else if preset.isLight {
+                                            Image(systemName: "sun.max.fill")
+                                                .font(.caption2)
+                                                .foregroundStyle(accent)
+                                        } else {
+                                            Image(systemName: "music.note")
+                                                .font(.caption2)
+                                                .foregroundStyle(accent)
+                                        }
+                                        RoundedRectangle(cornerRadius: 2)
+                                            .fill(textCol.opacity(0.35))
+                                            .frame(height: 4)
+                                    }
+                                    .padding(.horizontal, 8)
+                                )
+                        }
+                        .padding(10)
+                    )
+                    .frame(height: 68)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(accent)
+                        .background(Circle().fill(bg).padding(2))
+                        .padding(6)
+                }
+            }
+
+            Text(preset.name.localized(for: locale))
+                .font(.caption.weight(.bold))
+                .foregroundStyle(AppTheme.textPrimary)
+                .lineLimit(1)
+
+            Text(preset.blurb.localized(for: locale))
+                .font(.caption2)
+                .foregroundStyle(AppTheme.textSecondary)
+                .lineLimit(2)
+                .frame(height: 28, alignment: .topLeading)
+        }
+        .padding(8)
+        .frame(width: 146)
+        .background(AppTheme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(selected ? accent : AppTheme.subtleBorder, lineWidth: selected ? 2 : 1)
+        )
     }
 }
 

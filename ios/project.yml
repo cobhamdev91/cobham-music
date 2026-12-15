@@ -49,7 +49,6 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        UIUserInterfaceStyle: Dark
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

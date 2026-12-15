@@ -83,19 +83,25 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -106,6 +112,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.ImageLoader
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.cobham.music.core.AppLanguage
@@ -119,6 +126,7 @@ import com.cobham.music.core.IosSlider
 import com.cobham.music.core.L10n
 import com.cobham.music.core.LocalCobhamPalette
 import com.cobham.music.core.MusicItem
+import com.cobham.music.core.NowPlayingStyleOption
 import com.cobham.music.core.RepeatOption
 import com.cobham.music.core.SleepTimerState
 import com.cobham.music.core.formatDuration
@@ -131,6 +139,7 @@ import kotlin.math.abs
 private data class AmbientTones(
     val primary: Color = Color(0xFF2E1C26),
     val secondary: Color = Color(0xFF14141C),
+    val vibrantAccent: Color = Color(0xFFFF4261),
 )
 
 private suspend fun extractAmbientTones(context: android.content.Context, url: String): AmbientTones {
@@ -177,7 +186,43 @@ private suspend fun extractAmbientTones(context: android.content.Context, url: S
                 return Color(r, g, b, 1f)
             }
 
-            AmbientTones(primary = pickTone(true), secondary = pickTone(false))
+            var bestR = 1.0
+            var bestG = 0.26
+            var bestB = 0.38
+            var bestScore = 0.0
+            for (y in 0 until 16) {
+                for (x in 0 until 16) {
+                    val px = bmp.getPixel(x, y)
+                    val r = ((px shr 16) and 0xFF) / 255.0
+                    val g = ((px shr 8) and 0xFF) / 255.0
+                    val b = (px and 0xFF) / 255.0
+                    val mx = maxOf(r, g, b)
+                    val mn = minOf(r, g, b)
+                    val sat = if (mx > 0.01) (mx - mn) / mx else 0.0
+                    val lum = 0.299 * r + 0.587 * g + 0.114 * b
+                    val lumFit = 1.0 - abs(lum - 0.56) * 1.4
+                    val score = sat * sat * lumFit.coerceAtLeast(0.1)
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestR = r
+                        bestG = g
+                        bestB = b
+                    }
+                }
+            }
+            val vibrant = if (bestScore > 0.08) {
+                val boost = if (maxOf(bestR, bestG, bestB) < 0.72) 1.25 else 1.0
+                Color(
+                    red = (bestR * boost).coerceAtMost(1.0).toFloat(),
+                    green = (bestG * boost).coerceAtMost(1.0).toFloat(),
+                    blue = (bestB * boost).coerceAtMost(1.0).toFloat(),
+                    alpha = 1f,
+                )
+            } else {
+                Color(0xFFFF4261)
+            }
+
+            AmbientTones(primary = pickTone(true), secondary = pickTone(false), vibrantAccent = vibrant)
         }.getOrElse { AmbientTones() }
     }
 }
@@ -220,12 +265,17 @@ fun NowPlayingScreen(
     val sleepTimer by controller.sleepTimer.collectAsState()
     val activeDownloads by controller.activeDownloads.collectAsState()
     val errorMsg by controller.errorMessage.collectAsState()
+    val nowPlayingStyle by controller.nowPlayingStyle.collectAsState()
+    val activeOccasionResult by controller.activeOccasionResult.collectAsState()
+    val effectIntensity by controller.effectIntensity.collectAsState()
 
     val track = item ?: return
 
     var ambient by remember { mutableStateOf(AmbientTones()) }
     LaunchedEffect(track.thumbnail) {
-        ambient = extractAmbientTones(context, track.thumbnail)
+        val extracted = extractAmbientTones(context, track.thumbnail)
+        ambient = extracted
+        controller.updateDynamicAccentArgb(extracted.vibrantAccent.toArgb())
     }
     val topAmbient by animateColorAsState(ambient.primary, tween(550), label = "ambientTop")
     val midAmbient by animateColorAsState(ambient.secondary, tween(550), label = "ambientMid")
@@ -251,13 +301,13 @@ fun NowPlayingScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.bg)
+            .background(Color(0xFF0E0E11))
             .background(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
                         0.0f to topAmbient,
                         0.52f to midAmbient,
-                        1.0f to palette.bg,
+                        1.0f to Color(0xFF0E0E11),
                     ),
                 ),
             )
@@ -277,6 +327,27 @@ fun NowPlayingScreen(
                 }
             },
     ) {
+        if (nowPlayingStyle == NowPlayingStyleOption.FULLBLEED && track.thumbnail.isNotBlank()) {
+            AsyncImage(
+                model = ImageUrl.sized(track.thumbnail, 800),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(26.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.56f)),
+            )
+        }
+
+        SeasonalAtmosphereOverlay(
+            occasion = activeOccasionResult.occasion,
+            intensity = effectIntensity,
+            subtleScale = 0.72f,
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -442,7 +513,7 @@ fun NowPlayingScreen(
                     val density = LocalDensity.current
                     val haptic = LocalHapticFeedback.current
                     val swipeScope = rememberCoroutineScope()
-                    val artSizeDp = 292.dp
+                    val artSizeDp = if (nowPlayingStyle == NowPlayingStyleOption.LYRICS_FOCUS) 216.dp else 292.dp
                     val stridePx = with(density) { (artSizeDp + 28.dp).toPx() }
                     val dragOffsetX = remember { Animatable(0f) }
                     var swipeAnimating by remember { mutableStateOf(false) }
@@ -577,21 +648,39 @@ fun NowPlayingScreen(
                         }
 
                         // Active artwork tracking 1:1 on GPU render thread
-                        CoverArtwork(
-                            url = track.thumbnail,
-                            size = artSizeDp,
-                            cornerRadius = 18.dp,
-                            imagePx = 800,
-                            modifier = Modifier
-                                .graphicsLayer {
-                                    translationX = offsetVal
-                                    val s = 1f - 0.07f * progress
-                                    scaleX = s
-                                    scaleY = s
-                                    alpha = 1f - 0.22f * progress
-                                }
-                                .shadow(24.dp, RoundedCornerShape(18.dp)),
-                        )
+                        if (nowPlayingStyle == NowPlayingStyleOption.VINYL) {
+                            SpinningVinylDisc(
+                                url = track.thumbnail,
+                                size = artSizeDp,
+                                isPlaying = isPlaying,
+                                accent = palette.accent,
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        translationX = offsetVal
+                                        val s = 1f - 0.07f * progress
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = 1f - 0.22f * progress
+                                    }
+                                    .shadow(24.dp, CircleShape),
+                            )
+                        } else {
+                            CoverArtwork(
+                                url = track.thumbnail,
+                                size = artSizeDp,
+                                cornerRadius = 18.dp,
+                                imagePx = 800,
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        translationX = offsetVal
+                                        val s = 1f - 0.07f * progress
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = 1f - 0.22f * progress
+                                    }
+                                    .shadow(24.dp, RoundedCornerShape(18.dp)),
+                            )
+                        }
                     }
                 }
 
@@ -1060,6 +1149,17 @@ private fun InlineLyricsCard(
                             color = if (isCur) Color.White else Color.White.copy(alpha = 0.45f),
                             fontSize = if (isCur) activeFontSp else inactiveFontSp,
                             fontWeight = if (isCur) FontWeight.Bold else FontWeight.SemiBold,
+                            style = if (isCur && palette.lyricGlow) {
+                                TextStyle(
+                                    shadow = Shadow(
+                                        color = palette.accent.copy(alpha = 0.85f),
+                                        offset = Offset.Zero,
+                                        blurRadius = 18f,
+                                    ),
+                                )
+                            } else {
+                                TextStyle.Default
+                            },
                             textAlign = textAlign,
                             modifier = Modifier.fillMaxWidth(),
                         )

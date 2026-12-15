@@ -19,6 +19,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.cobham.music.core.AppLanguage
 import com.cobham.music.core.AppUpdater
+import com.cobham.music.core.AppearanceMode
 import com.cobham.music.core.CobhamMusicTheme
 import com.cobham.music.core.L10n
 import com.cobham.music.core.LocalCobhamPalette
@@ -88,6 +90,7 @@ import com.cobham.music.ui.LibraryScreen
 import com.cobham.music.ui.MiniPlayerBar
 import com.cobham.music.ui.NowPlayingScreen
 import com.cobham.music.ui.SearchScreen
+import com.cobham.music.ui.SeasonalAtmosphereOverlay
 import com.cobham.music.ui.SettingsScreen
 
 private data class BrowseRoute(
@@ -142,11 +145,40 @@ private fun CobhamRoot(controller: PlayerController) {
     val context = LocalContext.current
     val bgStyle by controller.backgroundStyle.collectAsState()
     val accent by controller.accentPreset.collectAsState()
+    val themePresetId by controller.themePresetId.collectAsState()
+    val appearanceMode by controller.appearanceMode.collectAsState()
+    val dynamicCoverAccent by controller.dynamicCoverAccent.collectAsState()
+    val dynamicAccentArgb by controller.dynamicAccentArgb.collectAsState()
+    val activeOccasionResult by controller.activeOccasionResult.collectAsState()
+    val effectIntensity by controller.effectIntensity.collectAsState()
     val lang by controller.language.collectAsState()
     val currentItem by controller.currentItem.collectAsState()
     val downloads by controller.downloads.collectAsState()
     val toastMsg by controller.toastMessage.collectAsState()
     val updateState by AppUpdater.state.collectAsState()
+
+    val systemDark = isSystemInDarkTheme()
+    val resolvedIsLight = when (appearanceMode) {
+        AppearanceMode.LIGHT -> true
+        AppearanceMode.DARK -> false
+        AppearanceMode.SYSTEM -> !systemDark
+    }
+    val activePreset = remember(themePresetId) { controller.activeThemePreset(themePresetId) }
+    val resolvedAccentOverride: Color? = when {
+        dynamicCoverAccent && dynamicAccentArgb != null -> Color(dynamicAccentArgb!!)
+        dynamicCoverAccent -> null
+        else -> accent.primary
+    }
+
+    LaunchedEffect(resolvedIsLight) {
+        val act = context as? ComponentActivity ?: return@LaunchedEffect
+        val style = if (resolvedIsLight) {
+            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        } else {
+            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        }
+        act.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
 
     LaunchedEffect(Unit) {
         AppUpdater.checkForUpdate(silent = true)
@@ -181,7 +213,13 @@ private fun CobhamRoot(controller: PlayerController) {
         )
     }
 
-    CobhamMusicTheme(backgroundStyle = bgStyle, accentPreset = accent) {
+    CobhamMusicTheme(
+        backgroundStyle = bgStyle,
+        accentPreset = accent,
+        themePreset = activePreset,
+        isLight = resolvedIsLight,
+        accentOverride = resolvedAccentOverride,
+    ) {
         val palette = LocalCobhamPalette.current
 
         Box(
@@ -298,6 +336,12 @@ private fun CobhamRoot(controller: PlayerController) {
                 )
             }
 
+            // Non-interactive Seasonal, Holiday & Birthday Atmosphere Overlay
+            SeasonalAtmosphereOverlay(
+                occasion = activeOccasionResult.occasion,
+                intensity = effectIntensity,
+            )
+
             // Fullscreen Now Playing overlay
             AnimatedVisibility(
                 visible = showNowPlaying && currentItem != null,
@@ -330,7 +374,7 @@ private fun CobhamRoot(controller: PlayerController) {
                 ) {
                     Text(
                         text = toastMsg ?: "",
-                        color = Color.White,
+                        color = palette.textPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),

@@ -65,6 +65,17 @@ object NativeCore {
     @JvmStatic external fun setPoToken(poToken: String, visitorData: String, ttlSecs: Long): String
     @JvmStatic external fun clearPoToken(): String
     @JvmStatic external fun streamHealth(): String
+    @JvmStatic external fun themeCatalog(): String
+    @JvmStatic external fun occasionCatalog(): String
+    @JvmStatic external fun activeOccasion(
+        year: Int,
+        month: Int,
+        day: Int,
+        mode: String,
+        manualId: String,
+        birthdayMonth: Int,
+        birthdayDay: Int,
+    ): String
 }
 
 object CoreBridge {
@@ -233,6 +244,31 @@ object CoreBridge {
     fun eqPresetsSync(): EqPresetsPayload {
         return decodeEnvelope(NativeCore.eqPresets(), EqPresetsPayload.serializer())
             .getOrElse { EqPresetsPayload() }
+    }
+
+    fun themeCatalogSync(): ThemeCatalogPayload {
+        return decodeEnvelope(NativeCore.themeCatalog(), ThemeCatalogPayload.serializer())
+            .getOrElse { ThemeCatalogPayload() }
+    }
+
+    fun occasionCatalogSync(): List<OccasionSpec> {
+        return decodeEnvelope(NativeCore.occasionCatalog(), ListSerializer(OccasionSpec.serializer()))
+            .getOrElse { emptyList() }
+    }
+
+    fun activeOccasionSync(
+        year: Int,
+        month: Int,
+        day: Int,
+        mode: String,
+        manualId: String,
+        birthdayMonth: Int,
+        birthdayDay: Int,
+    ): ActiveOccasionResult {
+        return decodeEnvelope(
+            NativeCore.activeOccasion(year, month, day, mode, manualId, birthdayMonth, birthdayDay),
+            ActiveOccasionResult.serializer(),
+        ).getOrElse { ActiveOccasionResult() }
     }
 
     suspend fun spotifyProfile(cred: String): Result<SpotifyProfile> =

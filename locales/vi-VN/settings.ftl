@@ -605,3 +605,22 @@ settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrum
 # { $shown } is { $count } written with its thousands separators.
 settings-downloads-and-counting = { $shown } lượt tải xuống tính đến nay
 settings-counting-downloads = Đang đếm số lượt tải xuống…
+
+## Hiệu ứng mùa & ngày lễ
+
+settings-seasonal = Hiệu ứng mùa & lễ hội
+settings-seasonal-desc = Hiệu ứng nhẹ nhàng cho 4 mùa (xuân, hạ, thu, đông), Tết Âm lịch, Trung Thu, 20/11, các ngày lễ và sinh nhật của bạn.
+settings-seasonal-mode = Chế độ hiệu ứng
+settings-seasonal-mode-auto = Tự động
+settings-seasonal-mode-manual = Tự chọn
+settings-seasonal-mode-off = Tắt
+settings-seasonal-occasion = Chọn / xem thử mùa & ngày lễ
+settings-seasonal-occasion-desc = Chọn bất kỳ mùa hoặc dịp lễ nào để xem thử và ghim hiển thị quanh năm.
+settings-seasonal-intensity = Mật độ hiệu ứng
+settings-seasonal-intensity-subtle = Nhẹ nhàng
+settings-seasonal-intensity-medium = Vừa phải
+settings-seasonal-intensity-vivid = Rực rỡ
+settings-seasonal-birthday = Ngày sinh nhật của tôi
+settings-seasonal-birthday-desc = Chỉ lưu cục bộ trên máy. Đúng ngày sinh nhật app sẽ thả pháo giấy chúc mừng bạn.
+settings-seasonal-birthday-unset = Chưa đặt
+settings-seasonal-lunar-today = Âm lịch hôm nay

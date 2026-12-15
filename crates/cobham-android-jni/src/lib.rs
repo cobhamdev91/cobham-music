@@ -15,7 +15,7 @@ use cobham_core::spotify;
 use cobham_core::translate;
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jlong, jstring};
+use jni::sys::{jboolean, jint, jlong, jstring};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -614,6 +614,48 @@ pub extern "system" fn Java_com_cobham_music_core_NativeCore_streamHealth(
     guarded_jjson(&mut env, || Ok(mobile_facade::stream_health_report()))
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_cobham_music_core_NativeCore_themeCatalog(
+    mut env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+) -> jstring {
+    guarded_jjson(&mut env, || Ok(mobile_facade::theme_catalog()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_cobham_music_core_NativeCore_occasionCatalog(
+    mut env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+) -> jstring {
+    guarded_jjson(&mut env, || Ok(mobile_facade::occasion_catalog()))
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_cobham_music_core_NativeCore_activeOccasion(
+    mut env: JNIEnv<'_>,
+    _cls: JClass<'_>,
+    year: jint,
+    month: jint,
+    day: jint,
+    mode: JString<'_>,
+    manual_id: JString<'_>,
+    birthday_month: jint,
+    birthday_day: jint,
+) -> jstring {
+    let mode_s = jstr(&mut env, mode);
+    let manual_s = jstr(&mut env, manual_id);
+    let m = month.clamp(1, 12) as u8;
+    let d = day.clamp(1, 31) as u8;
+    let bm = birthday_month.clamp(0, 12) as u8;
+    let bd = birthday_day.clamp(0, 31) as u8;
+    guarded_jjson(&mut env, move || {
+        Ok(mobile_facade::resolve_active_occasion(
+            year, m, d, &mode_s, &manual_s, bm, bd,
+        ))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,5 +690,17 @@ mod tests {
         assert!(health_json.contains("vision_os"));
         assert!(health_json.contains("android_vr"));
         let _ = mobile_facade::clear_po_token();
+    }
+
+    #[test]
+    fn encodes_theme_and_occasion_catalogs() {
+        let themes_json = encode_json(Ok(mobile_facade::theme_catalog()));
+        assert!(themes_json.contains("spinning_vinyl"));
+        assert!(themes_json.contains("dynamic_cover"));
+
+        let occ_json = encode_json(Ok(mobile_facade::resolve_active_occasion(
+            2025, 11, 20, "auto", "", 0, 0,
+        )));
+        assert!(occ_json.contains("teachers_day"));
     }
 }

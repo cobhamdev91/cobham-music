@@ -46,6 +46,19 @@ struct HomeView: View {
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
 
+                        // Seasonal, holiday, or personal birthday greeting banner
+                        if mode == .home,
+                           player.shouldShowOccasionBanner,
+                           let occ = player.activeOccasion {
+                            SeasonalGreetingBanner(
+                                occasion: occ,
+                                lunar: player.activeOccasionResult?.lunar,
+                                locale: l10n.locale,
+                                onDismiss: { player.dismissOccasionBanner() }
+                            )
+                            .padding(.horizontal, 16)
+                        }
+
                         // Mood filter chips (Home) + quick Moods & Genres link (Explore)
                         if mode == .home, let chips = activeFeed?.chips, !chips.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {

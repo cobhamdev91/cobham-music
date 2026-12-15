@@ -3507,6 +3507,153 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             });
         }
     });
+    settings_seasonal(app, ui);
+}
+
+/// Settings › Appearance › Seasonal & Holiday Atmosphere (shared core with iOS & Android).
+fn settings_seasonal(app: &mut App, ui: &mut Ui) {
+    use cobham_core::occasions::{self, EffectIntensity, SeasonalMode};
+
+    let lang = crate::i18n::current();
+    let resolved = crate::seasonal::resolve(&app.seasonal);
+    let lunar = resolved.lunar;
+    let lunar_badge = format!(
+        "{}: {}/{}{} ÂL",
+        tr!("settings-seasonal-lunar-today"),
+        lunar.day,
+        lunar.month,
+        if lunar.is_leap { "*" } else { "" }
+    );
+
+    settings_section(ui, tr!("settings-seasonal"), Some(tr!("settings-seasonal-desc")), Some(&lunar_badge), |ui| {
+        let mode_label = |m: SeasonalMode| match m {
+            SeasonalMode::Auto => tr!("settings-seasonal-mode-auto"),
+            SeasonalMode::Manual => tr!("settings-seasonal-mode-manual"),
+            SeasonalMode::Off => tr!("settings-seasonal-mode-off"),
+        };
+        let mut pick_mode = None;
+        setting_row(ui, tr!("settings-seasonal-mode"), None, |ui| {
+            let btn = dropdown_button(ui, mode_label(app.seasonal.mode), 160.0, tr!("settings-seasonal-mode"));
+            widgets::menu_popup(&btn).show(|ui| {
+                widgets::menu_body(ui, 160.0);
+                for m in [SeasonalMode::Auto, SeasonalMode::Manual, SeasonalMode::Off] {
+                    if option_row(ui, mode_label(m), m == app.seasonal.mode).clicked() {
+                        pick_mode = Some(m);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        if let Some(m) = pick_mode {
+            app.seasonal.mode = m;
+        }
+
+        if app.seasonal.mode != SeasonalMode::Off {
+            divider(ui);
+            let catalog = occasions::occasion_catalog();
+            let active_name = resolved
+                .occasion
+                .as_ref()
+                .map(|o| format!("{} {}", o.emoji, o.name.for_lang(&lang)))
+                .unwrap_or_else(|| app.seasonal.manual_id.clone());
+            let mut pick_occ = None;
+            setting_row(ui, tr!("settings-seasonal-occasion"), Some(tr!("settings-seasonal-occasion-desc")), |ui| {
+                let btn = dropdown_button(ui, &active_name, 220.0, tr!("settings-seasonal-occasion"));
+                widgets::menu_popup(&btn).show(|ui| {
+                    widgets::menu_body(ui, 220.0);
+                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        for occ in &catalog {
+                            let label = format!("{} {}", occ.emoji, occ.name.for_lang(&lang));
+                            let selected = resolved.occasion.as_ref().is_some_and(|a| a.id == occ.id);
+                            if option_row(ui, &label, selected).clicked() {
+                                pick_occ = Some(occ.id.clone());
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            });
+            if let Some(id) = pick_occ {
+                app.seasonal.mode = SeasonalMode::Manual;
+                app.seasonal.manual_id = id;
+            }
+
+            divider(ui);
+            let int_label = |i: EffectIntensity| match i {
+                EffectIntensity::Subtle => tr!("settings-seasonal-intensity-subtle"),
+                EffectIntensity::Medium => tr!("settings-seasonal-intensity-medium"),
+                EffectIntensity::Vivid => tr!("settings-seasonal-intensity-vivid"),
+            };
+            let mut pick_int = None;
+            setting_row(ui, tr!("settings-seasonal-intensity"), None, |ui| {
+                let btn = dropdown_button(ui, int_label(app.seasonal.intensity), 160.0, tr!("settings-seasonal-intensity"));
+                widgets::menu_popup(&btn).show(|ui| {
+                    widgets::menu_body(ui, 160.0);
+                    for i in [EffectIntensity::Subtle, EffectIntensity::Medium, EffectIntensity::Vivid] {
+                        if option_row(ui, int_label(i), i == app.seasonal.intensity).clicked() {
+                            pick_int = Some(i);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            if let Some(i) = pick_int {
+                app.seasonal.intensity = i;
+            }
+        }
+
+        divider(ui);
+        let (bm, bd) = app.seasonal.birthday_parts();
+        let bday_label = if bm > 0 && bd > 0 {
+            format!("{bd:02}/{bm:02}")
+        } else {
+            tr!("settings-seasonal-birthday-unset").to_owned()
+        };
+        let mut pick_month = None;
+        let mut pick_day = None;
+        setting_row(ui, tr!("settings-seasonal-birthday"), Some(tr!("settings-seasonal-birthday-desc")), |ui| {
+            let m_text = if bm > 0 { format!("M{bm:02}") } else { bday_label.clone() };
+            let m_btn = dropdown_button(ui, &m_text, 110.0, tr!("settings-seasonal-birthday"));
+            widgets::menu_popup(&m_btn).show(|ui| {
+                widgets::menu_body(ui, 110.0);
+                if option_row(ui, tr!("settings-seasonal-birthday-unset"), bm == 0).clicked() {
+                    pick_month = Some(0u8);
+                    ui.close();
+                }
+                for m in 1u8..=12 {
+                    if option_row(ui, &format!("{m:02}"), bm == m).clicked() {
+                        pick_month = Some(m);
+                        ui.close();
+                    }
+                }
+            });
+            if bm > 0 {
+                ui.add_space(6.0);
+                let d_btn = dropdown_button(ui, &format!("D{:02}", bd.max(1)), 86.0, tr!("settings-seasonal-birthday"));
+                widgets::menu_popup(&d_btn).show(|ui| {
+                    widgets::menu_body(ui, 86.0);
+                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        for d in 1u8..=31 {
+                            if option_row(ui, &format!("{d:02}"), bd == d).clicked() {
+                                pick_day = Some(d);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            }
+        });
+        if let Some(m) = pick_month {
+            app.seasonal.birthday_mmdd = if m == 0 {
+                String::new()
+            } else {
+                crate::seasonal::format_birthday_mmdd(m, bd.max(1))
+            };
+        }
+        if let Some(d) = pick_day {
+            app.seasonal.birthday_mmdd = crate::seasonal::format_birthday_mmdd(bm.max(1), d);
+        }
+    });
 }
 
 /// Settings › Appearance › Zoom: the size of everything, as Ctrl + plus / minus sets it.
