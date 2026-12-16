@@ -8,7 +8,7 @@
 #define AppName "cobham-music"
 ; A nightly build passes its own: iscc /DAppVersion=0.2.34-nightly.20261110
 #ifndef AppVersion
-  #define AppVersion "0.8.0"
+  #define AppVersion "0.8.1"
 #endif
 #define AppExe "cobham-music.exe"
 #ifdef Arm64
