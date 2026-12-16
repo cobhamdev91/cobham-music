@@ -60,9 +60,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-const ALL_RELEASES: &str = "https://api.github.com/repos/cobhamdev91/cobham-music/releases";
-const BY_TAG: &str = "https://api.github.com/repos/cobhamdev91/cobham-music/releases/tags/v";
-pub const RELEASES: &str = "https://github.com/cobhamdev91/cobham-music/releases";
+const APP_ID: &str = "cobham-music";
+const TAG_PREFIX: &str = "cobham-music-v";
+const CATALOG_STABLE: &str = "https://github.com/cobhamdev91/cobham-releases/releases/download/catalog-stable/catalog.json";
+const CATALOG_BETA: &str = "https://github.com/cobhamdev91/cobham-releases/releases/download/catalog-beta/catalog.json";
+const ALL_RELEASES: &str = "https://api.github.com/repos/cobhamdev91/cobham-releases/releases";
+const BY_TAG: &str = "https://api.github.com/repos/cobhamdev91/cobham-releases/releases/tags/cobham-music-v";
+pub const RELEASES: &str = "https://github.com/cobhamdev91/cobham-releases/releases";
 
 /// The first argument of the staged helper (see [`apply_main`]).
 const APPLY_FLAG: &str = "--apply-update";
@@ -142,22 +146,76 @@ pub fn launch_nightly(saved: Option<&str>, last_version: Option<&str>, current_v
     saved_nightly
 }
 
+/// Whether this executable looks like a local `cargo build` / `cargo run` output
+/// (`.../target/...` beside a `Cargo.toml`), which must never self-update.
+fn is_cargo_dev_build(exe: &Path) -> bool {
+    exe.ancestors().any(|a| {
+        a.file_name().is_some_and(|n| n == "target")
+            && a.parent().is_some_and(|p| p.join("Cargo.toml").is_file())
+    })
+}
+
+/// Whether `dir` allows creating and removing files for an in-place binary swap.
+#[cfg_attr(unix, allow(dead_code))]
+fn dir_writable(dir: &Path) -> bool {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let probe = dir.join(format!(".cobham-update-probe-{}-{nanos}", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Whether this copy is a standalone release binary (`Some(true)` writable for self-update,
+/// `Some(false)` read-only install that only notifies), or `None` for dev/package-manager builds.
+fn standalone_status() -> Option<bool> {
+    static STANDALONE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *STANDALONE.get_or_init(|| {
+        if cfg!(debug_assertions) || packaged_manager() {
+            return None;
+        }
+        let exe = std::env::current_exe().ok()?;
+        if is_cargo_dev_build(&exe) {
+            return None;
+        }
+        if cfg!(target_os = "macos") && exe.to_string_lossy().contains("/AppTranslocation/") {
+            return Some(false);
+        }
+        #[cfg(unix)]
+        {
+            Some(replaceable(&exe))
+        }
+        #[cfg(not(unix))]
+        {
+            Some(exe.parent().is_some_and(dir_writable))
+        }
+    })
+}
+
 /// Whether this copy was installed by the installer (which leaves its uninstaller
-/// beside the exe, or on Linux `install.sh` its `install.txt`), or on macOS runs from
-/// an app bundle that isn't the portable one, so it's safe to update in place.
+/// beside the exe, or on Linux `install.sh` its `install.txt`), on macOS runs from
+/// an app bundle that isn't the portable one, or is a writable standalone release binary,
+/// so it's safe to update in place.
 pub fn installed() -> bool {
     if std::env::var_os("YTM_UPDATE_FORCE").is_some() {
         return true;
     }
     let Ok(exe) = std::env::current_exe() else { return false };
-    if cfg!(target_os = "macos") {
-        return bundle_of(&exe).is_some() && portable_dir().is_none();
+    if cfg!(target_os = "macos") && bundle_of(&exe).is_some() && portable_dir().is_none() {
+        return true;
     }
     if appimage_file().is_some() {
         return true;
     }
     let marker = if cfg!(windows) { "unins000.exe" } else { "install.txt" };
-    exe.parent().is_some_and(|d| d.join(marker).exists())
+    if exe.parent().is_some_and(|d| d.join(marker).exists()) {
+        return true;
+    }
+    standalone_status() == Some(true)
 }
 
 /// Whether this copy was installed from the .deb, which marks it with `deb.txt` beside
@@ -234,10 +292,16 @@ fn in_flatpak(info: &Path, pretend: bool) -> bool {
     pretend || info.is_file()
 }
 
-/// Whether a package manager owns this copy (the .deb, the Arch package, the .rpm or a
-/// Flatpak), or it's an AppImage with no file to replace: it only says a new version is out.
-pub fn packaged() -> bool {
+/// Whether a Linux package manager owns this copy, or it's an un-replaceable AppImage.
+fn packaged_manager() -> bool {
     flatpak() || deb() || pacman() || rpm() || (appimage() && appimage_file().is_none())
+}
+
+/// Whether a package manager owns this copy (the .deb, the Arch package, the .rpm or a
+/// Flatpak), it's an AppImage with no file to replace, or it's a read-only standalone
+/// install: it only says a new version is out.
+pub fn packaged() -> bool {
+    packaged_manager() || (!installed() && portable_dir().is_none() && standalone_status() == Some(false))
 }
 
 /// What to do with the new version, for a copy a package manager owns. A Flatpak
@@ -305,6 +369,35 @@ pub(crate) fn bundle_of(exe: &Path) -> Option<&Path> {
     exe.ancestors().nth(3).filter(|a| a.extension().is_some_and(|x| x == "app"))
 }
 
+/// Platform identifier matching `cobham-releases` catalog artifacts.
+fn platform_key() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some("windows-amd64"),
+        ("windows", "aarch64") => Some("windows-arm64"),
+        ("linux", "x86_64") => Some("linux-amd64"),
+        ("linux", "aarch64") => Some("linux-arm64"),
+        ("macos", "aarch64") => Some("darwin-arm64"),
+        ("macos", "x86_64") => Some("darwin-amd64"),
+        _ => None,
+    }
+}
+
+/// `.tar.zst` desktop release bundle filename published to `cobham-releases`.
+fn bundle_asset_name(version: &str, platform: &str) -> String {
+    format!("{APP_ID}-{version}-{platform}.tar.zst")
+}
+
+/// Strips `cobham-music-v` or `v` from release tags while ignoring unrelated apps/tags.
+fn strip_release_tag(tag: &str) -> Option<&str> {
+    if let Some(rest) = tag.strip_prefix(TAG_PREFIX) {
+        (!rest.is_empty()).then_some(rest)
+    } else if let Some(rest) = tag.strip_prefix('v') {
+        (!rest.is_empty()).then_some(rest)
+    } else {
+        None
+    }
+}
+
 /// The release asset this copy updates from.
 fn asset_name(version: &str) -> String {
     let portable = portable_dir().is_some();
@@ -355,10 +448,10 @@ pub fn portable_dir() -> Option<PathBuf> {
     dir.join("portable.txt").exists().then_some(dir)
 }
 
-/// Remove the exe a portable update replaced (it was still running then), and any
-/// new one a failed swap left beside it.
+/// Remove the exe a portable or standalone update replaced (it was still running then),
+/// and any new one a failed swap left beside it.
 pub fn clean_portable() {
-    if portable_dir().is_some()
+    if cfg!(windows)
         && let Ok(exe) = std::env::current_exe()
     {
         let _ = std::fs::remove_file(exe.with_extension("exe.old"));
@@ -504,7 +597,7 @@ pub fn newer(a: &str, b: &str) -> bool {
         n => n.to_vec(),
     };
     let parse = |v: &str| {
-        let v = v.trim_start_matches('v');
+        let v = strip_release_tag(v).unwrap_or(v);
         match v.split_once(NIGHTLY) {
             Some((b, build)) => (base(b), Some(nums(build))),
             None => (base(v), None),
@@ -526,12 +619,14 @@ pub fn newer(a: &str, b: &str) -> bool {
 
 /// The release to update to from what the feed returned: a single release, or the
 /// list of them, from which the newest stable one, or on the nightly channel the newest
-/// stable or nightly one. Other prereleases (test builds) are never picked.
+/// stable or nightly one. Other prereleases (test builds) and unrelated app tags are
+/// never picked.
 fn pick_release(feed: serde_json::Value, nightly: bool) -> Option<serde_json::Value> {
     let serde_json::Value::Array(list) = feed else { return Some(feed) };
     let tag = |r: &serde_json::Value| r["tag_name"].as_str().unwrap_or_default().to_owned();
     list.into_iter()
         .filter(|r| !r["draft"].as_bool().unwrap_or(false))
+        .filter(|r| strip_release_tag(&tag(r)).is_some())
         .filter(|r| if r["prerelease"].as_bool().unwrap_or(false) { nightly && is_nightly(&tag(r)) } else { true })
         .reduce(|best, r| if newer(&tag(&r), &tag(&best)) { r } else { best })
 }
@@ -539,7 +634,118 @@ fn pick_release(feed: serde_json::Value, nightly: bool) -> Option<serde_json::Va
 /// Whether `tag` is the one to install over `current`: newer, or on the stable channel,
 /// the stable release in place of a nightly build.
 fn wanted(tag: &str, current: &str, nightly: bool) -> bool {
-    newer(tag, current) || (!nightly && is_nightly(current) && !is_nightly(tag) && !tag.is_empty() && tag.trim_start_matches('v') != current)
+    let ver = strip_release_tag(tag).unwrap_or(tag);
+    newer(ver, current) || (!nightly && is_nightly(current) && !is_nightly(ver) && !ver.is_empty() && ver != current)
+}
+
+/// Picks localized Markdown release notes (`vi` or `en`) from a catalog `release_notes` object.
+fn pick_localized_notes(notes_obj: &serde_json::Value, lang: &str) -> Option<String> {
+    let order = if lang.to_ascii_lowercase().starts_with("vi") { ["vi", "en"] } else { ["en", "vi"] };
+    order
+        .into_iter()
+        .find_map(|key| notes_obj[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+}
+
+/// Extracts the matching language section from a bilingual GitHub release body
+/// (`## Tiếng Việt` / `## English`), falling back to the full body when unsplit.
+fn extract_bilingual_body(body: &str, lang: &str) -> String {
+    let (Some(vi_idx), Some(en_idx)) = (body.find("## Tiếng Việt"), body.find("## English")) else {
+        return body.to_owned();
+    };
+    let slice_after_heading = |start: usize, end: Option<usize>| -> Option<String> {
+        let nl = body[start..].find('\n')? + start + 1;
+        let tail = match end {
+            Some(limit) if limit >= nl => &body[nl..limit],
+            Some(_) => "",
+            None => &body[nl..],
+        };
+        let trimmed = tail.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    let want_vi = lang.to_ascii_lowercase().starts_with("vi");
+    let (vi_body, en_body) = if vi_idx < en_idx {
+        (slice_after_heading(vi_idx, Some(en_idx)), slice_after_heading(en_idx, None))
+    } else {
+        (slice_after_heading(vi_idx, None), slice_after_heading(en_idx, Some(vi_idx)))
+    };
+    let picked = if want_vi { vi_body.or(en_body) } else { en_body.or(vi_body) };
+    picked.unwrap_or_else(|| body.to_owned())
+}
+
+struct ResolvedRelease {
+    version: String,
+    tag: String,
+    asset_name: String,
+    download_url: String,
+    sha256: Option<String>,
+    size: u64,
+    notes: Option<String>,
+}
+
+/// Collects `(version, localized_notes)` pairs from the `cobham-music` entry in `catalog`.
+fn collect_catalog_notes(catalog: &serde_json::Value, lang: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Some(app) = catalog["apps"].as_array().and_then(|apps| apps.iter().find(|a| a["manifest"]["id"].as_str() == Some(APP_ID))) else {
+        return out;
+    };
+    if let Some(ver) = app["manifest"]["version"].as_str().map(|s| s.trim_start_matches('v').trim()).filter(|s| !s.is_empty())
+        && let Some(notes) = pick_localized_notes(&app["release_notes"], lang)
+    {
+        out.push((ver.to_owned(), notes));
+    }
+    if let Some(versions) = app["versions"].as_array() {
+        for v in versions {
+            if let Some(ver) = v["manifest"]["version"].as_str().map(|s| s.trim_start_matches('v').trim()).filter(|s| !s.is_empty())
+                && let Some(notes) = pick_localized_notes(&v["release_notes"], lang)
+            {
+                out.push((ver.to_owned(), notes));
+            }
+        }
+    }
+    out
+}
+
+/// Parses the latest `cobham-music` release for `platform` from a `cobham-releases` `catalog.json`.
+fn parse_catalog_release(catalog: &serde_json::Value, platform: &str, lang: &str) -> Option<(ResolvedRelease, Vec<(String, String)>)> {
+    let app = catalog["apps"].as_array()?.iter().find(|a| a["manifest"]["id"].as_str() == Some(APP_ID))?;
+    let version = app["manifest"]["version"].as_str()?.trim_start_matches('v').trim().to_owned();
+    if version.is_empty() {
+        return None;
+    }
+    let all_notes = collect_catalog_notes(catalog, lang);
+    let notes = pick_localized_notes(&app["release_notes"], lang);
+    let artifact = &app["artifacts"][platform];
+    let download_url = artifact["url"].as_str().map(str::trim).filter(|s| !s.is_empty())?.to_owned();
+    let asset_name = download_url
+        .rsplit('/')
+        .next()
+        .map(|s| s.split('?').next().unwrap_or(s))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| bundle_asset_name(&version, platform));
+    let sha256 = artifact["sha256"].as_str().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let size = artifact["size_bytes"].as_u64().unwrap_or(0);
+    let tag = format!("{TAG_PREFIX}{version}");
+    Some((ResolvedRelease { version, tag, asset_name, download_url, sha256, size, notes }, all_notes))
+}
+
+/// Finds the matching release asset in a GitHub release `assets` array, checking
+/// legacy installer/package names first and then the `.tar.zst` bundle name.
+fn find_github_asset<'a>(assets: &'a [serde_json::Value], version: &str) -> Option<&'a serde_json::Value> {
+    let legacy = asset_name(version);
+    if let Some(asset) = assets.iter().find(|x| x["name"].as_str() == Some(legacy.as_str())) {
+        return Some(asset);
+    }
+    let bundle = platform_key().map(|p| bundle_asset_name(version, p))?;
+    assets.iter().find(|x| x["name"].as_str() == Some(bundle.as_str()))
+}
+
+async fn fetch_catalog_json(http: &reqwest::Client, base_url: &str) -> anyhow::Result<serde_json::Value> {
+    let unix_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+    let sep = if base_url.contains('?') { '&' } else { '?' };
+    let url = format!("{base_url}{sep}t={unix_ms}");
+    let resp = http.get(&url).header(reqwest::header::CACHE_CONTROL, "no-cache").timeout(Duration::from_secs(30)).send().await?.error_for_status()?;
+    Ok(resp.json().await?)
 }
 
 impl Updater {
@@ -588,7 +794,7 @@ impl Updater {
     /// Release notes (Markdown) for `version`, fetched in the background the first time
     /// they're asked for; `None` until they arrive, or if the release has none.
     pub fn notes(&self, version: &str) -> Option<String> {
-        let version = version.trim_start_matches('v').to_owned();
+        let version = strip_release_tag(version).unwrap_or(version).to_owned();
         {
             let mut notes = self.notes.lock().unwrap();
             if let Some(n) = notes.get(&version) {
@@ -598,10 +804,28 @@ impl Updater {
         }
         let this = self.clone();
         std::thread::spawn(move || {
+            let lang = crate::i18n::current();
+            let catalog_url = if this.nightly.load(Relaxed) { CATALOG_BETA } else { CATALOG_STABLE };
             let fetch = async {
                 let http = client()?;
+                if let Ok(catalog) = fetch_catalog_json(&http, catalog_url).await {
+                    let entries = collect_catalog_notes(&catalog, &lang);
+                    let mut found = None;
+                    if !entries.is_empty() {
+                        let mut guard = this.notes.lock().unwrap();
+                        for (ver, body) in entries {
+                            if ver == version {
+                                found = Some(body.clone());
+                            }
+                            guard.insert(ver, Some(body));
+                        }
+                    }
+                    if found.is_some() {
+                        return anyhow::Ok(found);
+                    }
+                }
                 let release: serde_json::Value = github_api(&http, &format!("{BY_TAG}{version}")).await?.json().await?;
-                anyhow::Ok(release["body"].as_str().map(str::to_owned))
+                anyhow::Ok(release["body"].as_str().map(|b| extract_bilingual_body(b, &lang)))
             };
             let body = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => rt.block_on(fetch).unwrap_or_else(|e| {
@@ -636,7 +860,12 @@ impl Updater {
                 let mut total = 0;
                 for page in 1.. {
                     let releases: Vec<serde_json::Value> = github_api(&http, &format!("{ALL_RELEASES}?per_page=100&page={page}")).await?.json().await?;
-                    total += releases.iter().flat_map(|r| r["assets"].as_array().into_iter().flatten()).filter_map(|a| a["download_count"].as_u64()).sum::<u64>();
+                    total += releases
+                        .iter()
+                        .filter(|r| r["tag_name"].as_str().is_some_and(|t| t.starts_with(TAG_PREFIX)))
+                        .flat_map(|r| r["assets"].as_array().into_iter().flatten())
+                        .filter_map(|a| a["download_count"].as_u64())
+                        .sum::<u64>();
                     if releases.len() < 100 {
                         break;
                     }
@@ -692,49 +921,115 @@ impl Updater {
         });
     }
 
+    fn resolve_from_github(&self, feed: serde_json::Value, nightly: bool, current: &str, lang: &str) -> anyhow::Result<Result<ResolvedRelease, State>> {
+        let release = pick_release(feed, nightly).ok_or_else(|| anyhow::anyhow!("no releases found"))?;
+        let tag = release["tag_name"].as_str().unwrap_or_default().to_owned();
+        let version = strip_release_tag(&tag).unwrap_or(&tag).to_owned();
+        let notes = release["body"].as_str().map(|b| extract_bilingual_body(b, lang));
+        if let Some(body) = &notes {
+            self.notes.lock().unwrap().insert(version.clone(), Some(body.clone()));
+        }
+        if !wanted(&tag, current, nightly) {
+            log::info!("update: {current} is current (latest {tag}, {} channel)", if nightly { "nightly" } else { "stable" });
+            return Ok(Err(State::UpToDate));
+        }
+        if flatpak() {
+            log::info!("update: {version} is out");
+            return Ok(Err(State::Available { url: format!("{RELEASES}/tag/{tag}"), version }));
+        }
+        let assets = release["assets"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        // A release published before its bundle was built: nothing to install yet, so this isn't an error.
+        let Some(asset) = find_github_asset(assets, &version) else {
+            log::info!("update: release {tag} has no matching asset yet");
+            return Ok(Err(State::UpToDate));
+        };
+        let download_url = asset["browser_download_url"].as_str().ok_or_else(|| anyhow::anyhow!("asset has no URL"))?.to_owned();
+        let asset_name = asset["name"].as_str().unwrap_or_default().to_owned();
+        let size = asset["size"].as_u64().unwrap_or(0);
+        let sha256 = asset_sha256(asset);
+        Ok(Ok(ResolvedRelease { version, tag, asset_name, download_url, sha256, size, notes }))
+    }
+
     async fn run(&self, nightly: bool) -> anyhow::Result<State> {
         let http = client()?;
-        // The list, on stable too: GitHub's latest release is the one copies before 2.0.3
-        // read, so it can stay the 2.0.3 that brings 2.0.2 back to 0.x while 0.x goes on.
-        let feed = std::env::var("YTM_UPDATE_FEED").unwrap_or_else(|_| format!("{ALL_RELEASES}?per_page=30"));
-        let feed: serde_json::Value = github_api(&http, &feed).await?.json().await?;
-        let release = pick_release(feed, nightly).ok_or_else(|| anyhow::anyhow!("no releases found"))?;
-        let tag = release["tag_name"].as_str().unwrap_or_default();
-        if let Some(body) = release["body"].as_str() {
-            self.notes.lock().unwrap().insert(tag.trim_start_matches('v').to_owned(), Some(body.to_owned()));
-        }
         let current = current_version();
-        if !wanted(tag, &current, nightly) {
-            log::info!("update: {current} is current (latest {tag}, {} channel)", if nightly { "nightly" } else { "stable" });
+        let lang = crate::i18n::current();
+        let platform = platform_key();
+
+        let resolved = if let Ok(feed_url) = std::env::var("YTM_UPDATE_FEED") {
+            let feed: serde_json::Value = github_api(&http, &feed_url).await?.json().await?;
+            if feed.get("apps").is_some() {
+                let plat = platform.ok_or_else(|| anyhow::anyhow!("unsupported platform for catalog feed"))?;
+                let (res, all_notes) = parse_catalog_release(&feed, plat, &lang).ok_or_else(|| anyhow::anyhow!("no matching release in catalog feed"))?;
+                let mut guard = self.notes.lock().unwrap();
+                for (ver, body) in all_notes {
+                    guard.insert(ver, Some(body));
+                }
+                drop(guard);
+                res
+            } else {
+                match self.resolve_from_github(feed, nightly, &current, &lang)? {
+                    Ok(res) => res,
+                    Err(early) => return Ok(early),
+                }
+            }
+        } else {
+            let catalog_url = if nightly { CATALOG_BETA } else { CATALOG_STABLE };
+            let catalog_res = match fetch_catalog_json(&http, catalog_url).await {
+                Ok(catalog) => {
+                    let entries = collect_catalog_notes(&catalog, &lang);
+                    if !entries.is_empty() {
+                        let mut guard = self.notes.lock().unwrap();
+                        for (ver, body) in entries {
+                            guard.insert(ver, Some(body));
+                        }
+                    }
+                    platform.and_then(|plat| parse_catalog_release(&catalog, plat, &lang).map(|(r, _)| r))
+                }
+                Err(e) => {
+                    log::warn!("update: catalog fetch failed ({e:#}), falling back to GitHub releases API");
+                    None
+                }
+            };
+            if let Some(res) = catalog_res {
+                res
+            } else {
+                let feed: serde_json::Value = github_api(&http, &format!("{ALL_RELEASES}?per_page=50")).await?.json().await?;
+                match self.resolve_from_github(feed, nightly, &current, &lang)? {
+                    Ok(res) => res,
+                    Err(early) => return Ok(early),
+                }
+            }
+        };
+
+        if let Some(body) = &resolved.notes {
+            self.notes.lock().unwrap().insert(resolved.version.clone(), Some(body.clone()));
+        }
+        if !wanted(&resolved.tag, &current, nightly) {
+            log::info!("update: {current} is current (latest {}, {} channel)", resolved.tag, if nightly { "nightly" } else { "stable" });
             return Ok(State::UpToDate);
         }
-        let version = tag.trim_start_matches('v').to_owned();
+        let version = resolved.version;
+        let tag = resolved.tag;
         // A Flatpak downloads nothing, so it doesn't wait for an asset (and there's none
         // for every architecture it may run on): the link is to the release's page.
         if flatpak() {
             log::info!("update: {version} is out");
             return Ok(State::Available { url: format!("{RELEASES}/tag/{tag}"), version });
         }
-        let portable = portable_dir().is_some();
-        let want = asset_name(&version);
-        // A release published before its installer was built: nothing to install
-        // yet, so this isn't an error. The next check picks it up.
-        let Some(asset) = release["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"] == want.as_str())) else {
-            log::info!("update: release {tag} has no {want} yet");
-            return Ok(State::UpToDate);
-        };
-        let url = asset["browser_download_url"].as_str().ok_or_else(|| anyhow::anyhow!("asset has no URL"))?;
         if packaged() {
             log::info!("update: {version} is out");
-            return Ok(State::Available { version, url: url.to_owned() });
+            return Ok(State::Available { version, url: resolved.download_url });
         }
-        let size = asset["size"].as_u64().unwrap_or(0);
+        let want = resolved.asset_name;
+        let size = resolved.size;
         std::fs::create_dir_all(&self.dir)?;
         let path = self.dir.join(&want);
         if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(size) || size == 0 {
             log::info!("update: downloading {version} ({size} bytes)");
             self.set(State::Downloading { version: version.clone(), percent: 0 });
-            let mut resp = http.get(url).send().await?.error_for_status()?;
+            let mut resp = http.get(&resolved.download_url).send().await?.error_for_status()?;
+            let total = if size > 0 { size } else { resp.content_length().unwrap_or(0) };
             // Stream to a file beside, then rename, so a half-written file is never taken as ready.
             let part = path.with_extension("part");
             let mut file = std::io::BufWriter::new(std::fs::File::create(&part)?);
@@ -742,7 +1037,7 @@ impl Updater {
             while let Some(chunk) = resp.chunk().await? {
                 std::io::Write::write_all(&mut file, &chunk)?;
                 got += chunk.len() as u64;
-                let percent = (got * 100).checked_div(size).map_or(0, |p| p.min(100) as u8);
+                let percent = (got * 100).checked_div(total).map_or(0, |p| p.min(100) as u8);
                 if percent != shown {
                     shown = percent;
                     self.set(State::Downloading { version: version.clone(), percent });
@@ -750,15 +1045,15 @@ impl Updater {
             }
             std::io::Write::flush(&mut file)?;
             drop(file);
-            if size > 0 && got != size {
+            if total > 0 && got != total {
                 let _ = std::fs::remove_file(&part);
-                anyhow::bail!("download incomplete ({got} of {size} bytes)");
+                anyhow::bail!("download incomplete ({got} of {total} bytes)");
             }
             std::fs::rename(&part, &path)?;
         }
-        // Against the hash GitHub's API gives for the asset, a download kept from an
-        // earlier check too: the right size doesn't say the file is the release's.
-        match asset_sha256(asset) {
+        // Against the hash the catalog or GitHub's API gives for the asset, a download kept
+        // from an earlier check too: the right size doesn't say the file is the release's.
+        match resolved.sha256 {
             Some(sum) => {
                 let got = file_sha256(&path)?;
                 if got != sum {
@@ -778,12 +1073,14 @@ impl Updater {
             }
         }
         let unpacked = self.dir.join(format!("cobham-music-{version}"));
-        let ready = if cfg!(target_os = "macos") && !portable {
+        let ready = if want.ends_with(".tar.zst") {
+            unpack_tar_zst(&path, &unpacked)?
+        } else if cfg!(target_os = "macos") && want.ends_with(".dmg") {
             open_dmg(&path, &unpacked)?
-        } else if appimage_file().is_some() {
+        } else if appimage_file().is_some() && want.ends_with(".AppImage") {
             // The AppImage is the whole app, nothing to unpack.
             path
-        } else if portable || cfg!(unix) {
+        } else if want.ends_with(".zip") || want.ends_with(".tar.gz") {
             unzip_exe(&path, &unpacked)?
         } else {
             path
@@ -817,7 +1114,12 @@ impl Updater {
 
     #[cfg(windows)]
     fn apply(&self, installer: &Path, exe: &Path, relaunch: bool) -> bool {
-        if portable_dir().is_some() {
+        let is_inno_setup = installer
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("cobham-music-setup-"))
+            && exe.parent().is_some_and(|d| d.join("unins000.exe").exists());
+        if !is_inno_setup {
             return swap_exe(installer, exe, relaunch);
         }
         // Update the copy that's running, where it is (an all-users install asks for
@@ -899,6 +1201,7 @@ fn swap_exe(new: &Path, exe: &Path, relaunch: bool) -> bool {
         return false;
     }
     log::info!("update: replaced {}", exe.display());
+    sync_bundle_files(new, exe);
     if relaunch {
         start_after_exit(exe);
     }
@@ -924,6 +1227,7 @@ fn replace_binary(new: &Path, exe: &Path, relaunch: bool) -> bool {
         return false;
     }
     log::info!("update: replaced {}", exe.display());
+    sync_bundle_files(new, exe);
     if relaunch {
         start_after_exit(exe);
     }
@@ -1016,6 +1320,65 @@ fn unzip_exe(zip: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     Ok(exe)
 }
 
+/// Finds `bin_name` at the extraction root or one directory below it (including macOS `.app` bundles).
+fn find_extracted_binary(dir: &Path, bin_name: &str) -> Option<PathBuf> {
+    let direct = dir.join(bin_name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let app_bin = dir.join("cobham-music.app/Contents/MacOS").join(bin_name);
+    if app_bin.is_file() {
+        return Some(app_bin);
+    }
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        [path.join(bin_name), path.join("cobham-music.app/Contents/MacOS").join(bin_name)].into_iter().find(|p| p.is_file())
+    })
+}
+
+/// Unpacks a `.tar.zst` desktop release bundle natively in pure Rust and returns the extracted binary path.
+fn unpack_tar_zst(archive: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir)?;
+    let file = std::io::BufReader::new(std::fs::File::open(archive)?);
+    let decoder = ruzstd::decoding::StreamingDecoder::new(file).map_err(|e| anyhow::anyhow!("couldn't read {}: {e}", archive.display()))?;
+    let mut tar = tar::Archive::new(decoder);
+    for entry in tar.entries()? {
+        let mut entry = entry?;
+        entry.unpack_in(dir)?;
+    }
+    let bin_name = if cfg!(windows) { "cobham-music.exe" } else { "cobham-music" };
+    let exe = find_extracted_binary(dir, bin_name).ok_or_else(|| anyhow::anyhow!("couldn't find {bin_name} inside {}", archive.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(exe)
+}
+
+/// Atomically syncs companion `cobham-app.json` and `build/appicon.png` when updating a bundle directory.
+fn sync_bundle_files(new_exe: &Path, target_exe: &Path) {
+    let (Some(src_dir), Some(dst_dir)) = (new_exe.parent(), target_exe.parent()) else { return };
+    let (src_manifest, dst_manifest) = (src_dir.join("cobham-app.json"), dst_dir.join("cobham-app.json"));
+    if src_manifest.is_file() && dst_manifest.is_file() {
+        let tmp_manifest = dst_dir.join(".cobham-app.json.new");
+        if let Err(e) = std::fs::copy(&src_manifest, &tmp_manifest).and_then(|_| std::fs::rename(&tmp_manifest, &dst_manifest)) {
+            let _ = std::fs::remove_file(&tmp_manifest);
+            log::warn!("update: couldn't sync {}: {e}", dst_manifest.display());
+        }
+    }
+    let (src_icon, dst_build) = (src_dir.join("build/appicon.png"), dst_dir.join("build"));
+    if src_icon.is_file() && dst_build.is_dir() {
+        let dst_icon = dst_build.join("appicon.png");
+        let tmp_icon = dst_build.join(".appicon.png.new");
+        if let Err(e) = std::fs::copy(&src_icon, &tmp_icon).and_then(|_| std::fs::rename(&tmp_icon, &dst_icon)) {
+            let _ = std::fs::remove_file(&tmp_icon);
+            log::warn!("update: couldn't sync {}: {e}", dst_icon.display());
+        }
+    }
+}
+
 /// A release asset's SHA-256 as GitHub's API gives it (`"digest": "sha256:<hex>"`), in
 /// lowercase hex.
 pub(crate) fn asset_sha256(asset: &serde_json::Value) -> Option<String> {
@@ -1095,7 +1458,10 @@ fn client() -> anyhow::Result<reqwest::Client> {
 
 #[cfg(test)]
 mod tests {
-    use super::{asset_sha256, deb_version, file_sha256, in_flatpak, launch_nightly, newer, pacman_package, pick_release, rate_limit_wait, rpm_package, wanted};
+    use super::{
+        asset_sha256, deb_version, extract_bilingual_body, file_sha256, in_flatpak, is_cargo_dev_build, launch_nightly, newer, pacman_package,
+        parse_catalog_release, pick_release, rate_limit_wait, rpm_package, sync_bundle_files, unpack_tar_zst, wanted,
+    };
     use reqwest::{StatusCode, header::HeaderMap};
     use serde_json::json;
     use std::time::{Duration, UNIX_EPOCH};
@@ -1417,5 +1783,193 @@ name=com.cobham.music
             let later = feed(&[release("v0.4.2-nightly.20261210", true), release("v0.4.1", false)]);
             assert_eq!(update(&later, "0.4.0-nightly.20261126", true).as_deref(), Some("v0.4.2-nightly.20261210"));
         }
+    }
+
+    #[test]
+    fn catalog_parsing_picks_platform_and_localized_notes() {
+        let catalog = json!({
+            "apps": [
+                {
+                    "manifest": { "id": "workflowhub", "version": "1.0.12" },
+                    "release_notes": { "en": "Other app" },
+                    "artifacts": {
+                        "windows-amd64": { "url": "https://example.com/wh.tar.zst", "sha256": "deadbeef", "size_bytes": 10 }
+                    }
+                },
+                {
+                    "manifest": { "id": "cobham-music", "version": "0.8.0" },
+                    "release_notes": { "vi": "Ghi chu 0.8.0", "en": "Notes 0.8.0" },
+                    "artifacts": {
+                        "windows-amd64": {
+                            "url": "https://github.com/cobhamdev91/cobham-releases/releases/download/cobham-music-v0.8.0/cobham-music-0.8.0-windows-amd64.tar.zst",
+                            "sha256": "AABBCCDD",
+                            "size_bytes": 12345
+                        }
+                    },
+                    "versions": [
+                        {
+                            "manifest": { "version": "0.7.0" },
+                            "release_notes": { "vi": "Ghi chu 0.7.0", "en": "Notes 0.7.0" }
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let (vi_res, vi_notes) = parse_catalog_release(&catalog, "windows-amd64", "vi-VN").expect("catalog parsed");
+        assert_eq!(vi_res.version, "0.8.0");
+        assert_eq!(vi_res.tag, "cobham-music-v0.8.0");
+        assert_eq!(vi_res.asset_name, "cobham-music-0.8.0-windows-amd64.tar.zst");
+        assert_eq!(vi_res.sha256.as_deref(), Some("aabbccdd"));
+        assert_eq!(vi_res.size, 12345);
+        assert_eq!(vi_res.notes.as_deref(), Some("Ghi chu 0.8.0"));
+        assert!(vi_notes.contains(&("0.8.0".to_owned(), "Ghi chu 0.8.0".to_owned())));
+        assert!(vi_notes.contains(&("0.7.0".to_owned(), "Ghi chu 0.7.0".to_owned())));
+
+        let (en_res, _) = parse_catalog_release(&catalog, "windows-amd64", "en-US").expect("catalog parsed");
+        assert_eq!(en_res.notes.as_deref(), Some("Notes 0.8.0"));
+        assert!(parse_catalog_release(&catalog, "linux-arm64", "en-US").is_none());
+    }
+
+    #[test]
+    fn cobham_releases_tag_filtering_ignores_other_apps() {
+        let feed = json!([
+            { "tag_name": "workflowhub-v1.0.12", "prerelease": false, "draft": false },
+            { "tag_name": "cobham-video-studio-v0.9.0", "prerelease": false, "draft": false },
+            { "tag_name": "hub-v0.5.0", "prerelease": false, "draft": false },
+            { "tag_name": "catalog-stable", "prerelease": false, "draft": false },
+            { "tag_name": "sidecar-ffmpeg-n8.1", "prerelease": false, "draft": false },
+            { "tag_name": "cobham-music-v0.7.0", "prerelease": false, "draft": false },
+            { "tag_name": "cobham-music-v0.8.0", "prerelease": false, "draft": false }
+        ]);
+        let picked = pick_release(feed, false).expect("music release picked");
+        assert_eq!(picked["tag_name"], "cobham-music-v0.8.0");
+        assert!(wanted("cobham-music-v0.8.0", "0.7.0", false));
+        assert!(!wanted("cobham-music-v0.8.0", "0.8.0", false));
+    }
+
+    #[test]
+    fn bilingual_release_body_extracts_matching_language() {
+        let body = "## Tiếng Việt (vi)\n\n- Tính năng A\n\n## English (en)\n\n- Feature A\n";
+        assert_eq!(extract_bilingual_body(body, "vi-VN"), "- Tính năng A");
+        assert_eq!(extract_bilingual_body(body, "en-US"), "- Feature A");
+        assert_eq!(extract_bilingual_body("Plain notes", "vi-VN"), "Plain notes");
+    }
+
+    #[test]
+    fn tar_zst_unpack_extracts_binary_and_manifest() {
+        let base = std::env::temp_dir().join(format!("cobham-update-tarzst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let bin_name = if cfg!(windows) { "cobham-music.exe" } else { "cobham-music" };
+        let mut tar_bytes = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_bytes);
+            let exe_payload = b"new-binary-payload";
+            let mut exe_hdr = tar::Header::new_gnu();
+            exe_hdr.set_size(exe_payload.len() as u64);
+            exe_hdr.set_mode(0o755);
+            exe_hdr.set_cksum();
+            builder.append_data(&mut exe_hdr, format!("./{bin_name}"), &exe_payload[..]).unwrap();
+
+            let manifest_payload = br#"{"version":"0.9.0"}"#;
+            let mut man_hdr = tar::Header::new_gnu();
+            man_hdr.set_size(manifest_payload.len() as u64);
+            man_hdr.set_mode(0o644);
+            man_hdr.set_cksum();
+            builder.append_data(&mut man_hdr, "./cobham-app.json", &manifest_payload[..]).unwrap();
+            builder.finish().unwrap();
+        }
+        let compressed = ruzstd::encoding::compress_to_vec(&tar_bytes[..], ruzstd::encoding::CompressionLevel::Fastest);
+        let archive = base.join("bundle.tar.zst");
+        std::fs::write(&archive, compressed).unwrap();
+
+        let out_dir = base.join("unpacked");
+        let extracted_exe = unpack_tar_zst(&archive, &out_dir).unwrap();
+        assert_eq!(std::fs::read(&extracted_exe).unwrap(), b"new-binary-payload");
+        assert_eq!(std::fs::read(out_dir.join("cobham-app.json")).unwrap(), br#"{"version":"0.9.0"}"#);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sync_bundle_files_updates_manifest_only_when_present() {
+        let base = std::env::temp_dir().join(format!("cobham-update-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        let dst_with = base.join("dst_with");
+        let dst_bare = base.join("dst_bare");
+        std::fs::create_dir_all(src.join("build")).unwrap();
+        std::fs::create_dir_all(dst_with.join("build")).unwrap();
+        std::fs::create_dir_all(&dst_bare).unwrap();
+
+        std::fs::write(src.join("cobham-music.exe"), b"new").unwrap();
+        std::fs::write(src.join("cobham-app.json"), b"{\"version\":\"0.9.0\"}").unwrap();
+        std::fs::write(src.join("build/appicon.png"), b"new-icon").unwrap();
+
+        std::fs::write(dst_with.join("cobham-music.exe"), b"old").unwrap();
+        std::fs::write(dst_with.join("cobham-app.json"), b"{\"version\":\"0.8.0\"}").unwrap();
+        std::fs::write(dst_with.join("build/appicon.png"), b"old-icon").unwrap();
+
+        std::fs::write(dst_bare.join("cobham-music.exe"), b"old").unwrap();
+
+        sync_bundle_files(&src.join("cobham-music.exe"), &dst_with.join("cobham-music.exe"));
+        assert_eq!(std::fs::read(dst_with.join("cobham-app.json")).unwrap(), b"{\"version\":\"0.9.0\"}");
+        assert_eq!(std::fs::read(dst_with.join("build/appicon.png")).unwrap(), b"new-icon");
+
+        sync_bundle_files(&src.join("cobham-music.exe"), &dst_bare.join("cobham-music.exe"));
+        assert!(!dst_bare.join("cobham-app.json").exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cargo_dev_build_detection() {
+        let base = std::env::temp_dir().join(format!("cobham-update-devcheck-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let debug_bin = repo.join("target/debug/cobham-music.exe");
+        let release_bin = repo.join("target/release/cobham-music.exe");
+        let standalone_bin = base.join("standalone/cobham-music.exe");
+        std::fs::create_dir_all(debug_bin.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(release_bin.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(standalone_bin.parent().unwrap()).unwrap();
+        std::fs::write(repo.join("Cargo.toml"), "[package]\nname=\"cobham-music\"\n").unwrap();
+
+        assert!(is_cargo_dev_build(&debug_bin));
+        assert!(is_cargo_dev_build(&release_bin));
+        assert!(!is_cargo_dev_build(&standalone_bin));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn in_place_binary_swap_replaces_file() {
+        let base = std::env::temp_dir().join(format!("cobham-update-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        let dst = base.join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+
+        let bin_name = if cfg!(windows) { "cobham-music.exe" } else { "cobham-music" };
+        let new_exe = src.join(bin_name);
+        let target_exe = dst.join(bin_name);
+        std::fs::write(&new_exe, b"new-exe-bytes").unwrap();
+        std::fs::write(src.join("cobham-app.json"), b"{\"version\":\"0.9.0\"}").unwrap();
+        std::fs::write(&target_exe, b"old-exe-bytes").unwrap();
+        std::fs::write(dst.join("cobham-app.json"), b"{\"version\":\"0.8.0\"}").unwrap();
+
+        #[cfg(windows)]
+        let ok = super::swap_exe(&new_exe, &target_exe, false);
+        #[cfg(unix)]
+        let ok = super::replace_binary(&new_exe, &target_exe, false);
+
+        assert!(ok);
+        assert_eq!(std::fs::read(&target_exe).unwrap(), b"new-exe-bytes");
+        assert_eq!(std::fs::read(dst.join("cobham-app.json")).unwrap(), b"{\"version\":\"0.9.0\"}");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

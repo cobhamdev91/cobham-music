@@ -80,6 +80,8 @@ flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs"] 
 # nodejs.org's .zip (Windows) or .tar.xz (macOS, Linux).
 zip = { version = "9.8.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tar = { version = "0.4.46", default-features = false }
+# Unpacks .tar.zst desktop self-updates natively without an external zstd CLI (update.rs).
+ruzstd = "0.9.1"
 liblzma = { version = "0.4.9", features = ["static"] }
 # AirPlay speakers (airplay.rs): finding them on the network (only with Settings ›
 # Network › Allow local network scan on).
