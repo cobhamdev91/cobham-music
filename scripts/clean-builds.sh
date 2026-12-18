@@ -203,3 +203,4 @@ for a in old_arts:
 print(f"  Artifacts: {verb} {deleted_arts} old artifacts (kept newest {keep_artifacts}; {freed_arts/1048576:.1f} MiB)")
 PY
 fi
+
