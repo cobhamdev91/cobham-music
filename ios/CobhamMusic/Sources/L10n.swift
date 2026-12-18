@@ -179,6 +179,7 @@ struct L10n {
     var showAllLabel: String { t("Show all", vi: "Xem tất cả", zhHans: "查看全部", zhHant: "查看全部") }
     var subscribersLabel: String { t("subscribers", vi: "người đăng ký", zhHans: "位订阅者", zhHant: "位訂閱者") }
     var syncedBadge: String { t("Synced", vi: "Đồng bộ", zhHans: "同步", zhHant: "同步") }
+    var fullscreenLyrics: String { t("Full screen", vi: "Toàn màn hình", zhHans: "全屏", zhHant: "全螢幕") }
     var noLyrics: String { t("No lyrics available for this track.", vi: "Chưa có lời bài hát cho bài này.", zhHans: "暂无该歌曲歌词。", zhHant: "暫無此歌曲歌詞。") }
     var queueEmpty: String { t("Queue is empty.", vi: "Hàng đợi trống.", zhHans: "播放队列为空。", zhHant: "播放佇列為空。") }
     var loading: String { t("Loading…", vi: "Đang tải…", zhHans: "加载中…", zhHant: "載入中…") }

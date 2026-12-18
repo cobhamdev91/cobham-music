@@ -2699,15 +2699,27 @@ impl eframe::App for App {
                     inner.set_clip_rect(r);
                     shell::queue_drawer(self, &mut inner);
                 });
-            } else if q > 0.01 {
-                // As wide as it was dragged, leaving the page room beside it.
+            } else if screen.width() >= 1000.0 && !self.np_open {
+                // Spotify-style collapsible right panel: shrinks smoothly to a slim inset rail
+                // (`QUEUE_RAIL_W`) with an arrow-left expand button instead of vanishing completely.
                 let room = screen.width() - side_w - shell::QUEUE_PAGE_MIN;
                 let w = shell::queue_w(self, room);
+                let cur_w = egui::lerp(shell::QUEUE_RAIL_W..=w, q);
+                let bg_alpha = egui::lerp(0.24..=0.42, q);
+                let h_margin = egui::lerp(6.0..=14.0, q).round() as i8;
                 let panel = egui::Panel::right("queue").resizable(false)
-                    .exact_size(w * q)
-                    .frame(egui::Frame::new().fill(theme::panel(0.42)).inner_margin(egui::Margin::symmetric(14, 16)))
+                    .exact_size(cur_w)
+                    .frame(egui::Frame::new().fill(theme::panel(bg_alpha)).inner_margin(egui::Margin::symmetric(h_margin, 16)))
                     .show_separator_line(false)
-                    .show(ui, |ui| shell::queue_drawer(self, ui));
+                    .show(ui, |ui| {
+                        if q < 0.25 {
+                            ui.multiply_opacity((1.0 - q / 0.25).clamp(0.0, 1.0));
+                            shell::queue_rail(self, ui);
+                        } else {
+                            ui.multiply_opacity(((q - 0.25) / 0.75).clamp(0.0, 1.0));
+                            shell::queue_drawer(self, ui);
+                        }
+                    });
                 // Once it's all the way out: the left edge drags.
                 if q >= 1.0 {
                     shell::queue_resize_handle(self, &ctx, panel.response.rect, room);

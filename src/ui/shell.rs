@@ -481,7 +481,7 @@ pub fn sidebar_w(app: &App, ctx: &egui::Context) -> f32 {
     let window = ctx.content_rect().width();
     // As far as it's slid out, so the sidebar gives back its room as Up next goes.
     let q = theme::anim_bool(ctx, "queue-drawer", app.queue_open && !app.np_open, 0.25).min(1.0);
-    let queue = if window >= 1000.0 { QUEUE_W.0 * q } else { 0.0 };
+    let queue = if window >= 1000.0 { egui::lerp(QUEUE_RAIL_W..=QUEUE_W.0, q) } else { 0.0 };
     let theme = app.look().app.nav_item.width.unwrap_or(SIDEBAR_W);
     fitted_sidebar_w(dragged_w(app), theme, window - QUEUE_PAGE_MIN - queue)
 }
@@ -2838,6 +2838,8 @@ fn cover_least_x(transport_x: f32, fold: usize, look: [f32; 2], art_side: f32) -
 
 /// The side Up next's width: narrowest, as it starts, and widest.
 pub const QUEUE_W: (f32, f32, f32) = (300.0, 340.0, 720.0);
+/// The collapsed right panel's slim rail width on wide windows (Spotify-style inset toggle).
+pub const QUEUE_RAIL_W: f32 = 44.0;
 /// What the page keeps beside a widened Up next.
 pub const QUEUE_PAGE_MIN: f32 = 480.0;
 
@@ -2874,6 +2876,93 @@ pub fn queue_resize_handle(app: &mut App, ctx: &egui::Context, panel: Rect, room
     });
 }
 
+/// Draws a crisp inset arrow glyph for the right panel toggle:
+/// - `expand == true`: arrow pointing left out of a right-side inset bar (`←|`) to expand.
+/// - `expand == false`: arrow pointing right into a right-side inset bar (`→|`) to collapse.
+fn queue_toggle_icon(ui: &Ui, c: Pos2, expand: bool, color: Color32) {
+    let p = ui.painter();
+    let stroke = egui::Stroke::new(1.6, color);
+    // Vertical inset bar on the right edge of the glyph.
+    let bar_x = c.x + 6.0;
+    p.line_segment([pos2(bar_x, c.y - 5.5), pos2(bar_x, c.y + 5.5)], stroke);
+    // Horizontal shaft + arrowhead.
+    let shaft_l = c.x - 5.5;
+    let shaft_r = c.x + 2.5;
+    p.line_segment([pos2(shaft_l, c.y), pos2(shaft_r, c.y)], stroke);
+    if expand {
+        p.line_segment([pos2(shaft_l + 3.8, c.y - 3.6), pos2(shaft_l, c.y)], stroke);
+        p.line_segment([pos2(shaft_l + 3.8, c.y + 3.6), pos2(shaft_l, c.y)], stroke);
+    } else {
+        p.line_segment([pos2(shaft_r - 3.8, c.y - 3.6), pos2(shaft_r, c.y)], stroke);
+        p.line_segment([pos2(shaft_r - 3.8, c.y + 3.6), pos2(shaft_r, c.y)], stroke);
+    }
+}
+
+/// Collapsed right panel rail (Spotify-style): stays docked as a slim vertical strip on wide
+/// windows with an inset arrow-left expand button and a compact current-track / queue cue.
+pub fn queue_rail(app: &mut App, ui: &mut Ui) {
+    let panel = ui.max_rect();
+    // Subtle left hairline separating the rail from the central page.
+    ui.painter().line_segment([pos2(panel.left(), panel.top()), pos2(panel.left(), panel.bottom())], egui::Stroke::new(1.0, theme::glass(0.08)));
+
+    let top = ui.cursor().min.y;
+    if let Some(b) = super::titlebar::buttons_rect(ui.ctx()).filter(|b| b.left() < panel.right() && b.bottom() > top) {
+        ui.add_space(b.bottom() + 8.0 - top);
+    }
+
+    ui.vertical_centered(|ui| {
+        let (r, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+        let label = crate::tr!("ui-up-next");
+        let resp = named(resp, label).on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || resp.has_focus(), 0.14);
+        ui.painter().circle_filled(r.center(), 15.0, theme::glass(0.06 + 0.10 * h));
+        if h > 0.01 {
+            ui.painter().circle_stroke(r.center(), 15.0, egui::Stroke::new(1.0, theme::glass(0.14 * h)));
+        }
+        let fg = theme::lerp_color(theme::text_dim(), theme::text(), h);
+        queue_toggle_icon(ui, r.center(), true, fg);
+        widgets::focus_ring(ui, &resp, r, 15.0);
+        if resp.clicked() {
+            app.queue_open = true;
+        }
+
+        ui.add_space(12.0);
+        let count = app.queue.entries.len();
+        if let Some(t) = app.current().cloned() {
+            let (art_r, art_resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+            let art_resp = named(art_resp, label).on_hover_text(&t.title).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let ah = theme::anim_bool(ui.ctx(), art_resp.id.with("h"), art_resp.hovered(), 0.14);
+            widgets::paint_cover(ui, art_r, &t.thumbs, 6.0, 1.0);
+            if ah > 0.01 {
+                ui.painter().rect_stroke(art_r, 6.0, egui::Stroke::new(1.5, theme::with_alpha(app.accent_color(), 0.85 * ah)), egui::StrokeKind::Outside);
+            }
+            if art_resp.clicked() {
+                app.queue_open = true;
+            }
+            if count > 1 {
+                ui.add_space(6.0);
+                let badge = if count > 99 { "99+".to_owned() } else { count.to_string() };
+                let g = widgets::galley(ui, &badge, theme::semibold(10.0), theme::text_faint(), 32.0);
+                let (br, bresp) = ui.allocate_exact_size(vec2(30.0, g.size().y + 6.0), Sense::click());
+                let bresp = bresp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.painter().rect_filled(br, 7.0, theme::glass(0.08));
+                ui.painter().galley(br.center() - g.size() * 0.5, g, theme::text_faint());
+                if bresp.clicked() {
+                    app.queue_open = true;
+                }
+            }
+        } else {
+            let (ir, iresp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+            let iresp = named(iresp, label).on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let ih = theme::anim_bool(ui.ctx(), iresp.id.with("h"), iresp.hovered(), 0.14);
+            icon_at(ui, ir.center(), icon::LIST_MUSIC, 15.0, theme::lerp_color(theme::text_faint(), theme::text(), ih));
+            if iresp.clicked() {
+                app.queue_open = true;
+            }
+        }
+    });
+}
+
 pub fn queue_drawer(app: &mut App, ui: &mut Ui) {
     // Below the window buttons when they're over the drawer's top, not beside them: its
     // Close next to the window's own was easy to mix up.
@@ -2895,13 +2984,20 @@ pub fn queue_drawer(app: &mut App, ui: &mut Ui) {
     }
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let close = if white_on_card {
+            let docked = ui.ctx().content_rect().width() >= 1000.0;
+            let close = if white_on_card || docked {
                 let (r, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
                 let resp = named(resp, crate::tr!("ui-close-queue")).on_hover_text(crate::tr!("ui-close-queue")).on_hover_cursor(egui::CursorIcon::PointingHand);
-                let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
-                ui.painter().circle_filled(r.center(), 16.0, theme::with_alpha(Color32::WHITE, 0.15 * h));
-                widgets::focus_ring(ui, &resp, r, 16.0);
-                icon_at(ui, r.center(), icon::X, 16.0, Color32::WHITE);
+                let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || resp.has_focus(), 0.15);
+                let fill = if white_on_card { theme::with_alpha(Color32::WHITE, 0.15 * h) } else { theme::glass(0.10 * h) };
+                ui.painter().circle_filled(r.center(), 15.0, fill);
+                widgets::focus_ring(ui, &resp, r, 15.0);
+                let fg = if white_on_card { Color32::WHITE } else { theme::lerp_color(theme::text_dim(), theme::text(), h) };
+                if docked {
+                    queue_toggle_icon(ui, r.center(), false, fg);
+                } else {
+                    icon_at(ui, r.center(), icon::X, 16.0, fg);
+                }
                 resp
             } else {
                 icon_button(ui, icon::X, 16.0, crate::tr!("ui-close-queue"), false)

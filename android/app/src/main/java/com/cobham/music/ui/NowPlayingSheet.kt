@@ -2,8 +2,14 @@ package com.cobham.music.ui
 
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -14,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +51,7 @@ import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.FastForward
@@ -54,6 +62,7 @@ import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -290,6 +299,7 @@ fun NowPlayingScreen(
     var showQueueSheet by remember { mutableStateOf(false) }
     var showActionsSheet by remember { mutableStateOf(false) }
     var showLyricsLookSheet by remember { mutableStateOf(false) }
+    var showFullscreenLyrics by remember { mutableStateOf(false) }
     var draggingSlider by remember { mutableStateOf(false) }
     var sliderVal by remember { mutableFloatStateOf(0f) }
 
@@ -878,6 +888,7 @@ fun NowPlayingScreen(
                     controller = controller,
                     lang = lang,
                     onOpenLyricsLook = { showLyricsLookSheet = true },
+                    onOpenFullscreenLyrics = { showFullscreenLyrics = true },
                 )
 
                 Spacer(Modifier.height(16.dp))
@@ -888,6 +899,22 @@ fun NowPlayingScreen(
                     lang = lang,
                 )
             }
+        }
+
+        AnimatedVisibility(
+            visible = showFullscreenLyrics,
+            enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 6 },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(220)) { it / 6 },
+        ) {
+            FullscreenLyricsOverlay(
+                track = track,
+                topAmbient = topAmbient,
+                midAmbient = midAmbient,
+                controller = controller,
+                lang = lang,
+                onOpenLyricsLook = { showLyricsLookSheet = true },
+                onDismiss = { showFullscreenLyrics = false },
+            )
         }
     }
 
@@ -972,6 +999,7 @@ private fun InlineLyricsCard(
     controller: PlayerController,
     lang: AppLanguage,
     onOpenLyricsLook: () -> Unit,
+    onOpenFullscreenLyrics: () -> Unit,
 ) {
     val palette = LocalCobhamPalette.current
     val lyrics by controller.lyrics.collectAsState()
@@ -1042,6 +1070,21 @@ private fun InlineLyricsCard(
                         active = false,
                         onClick = onOpenLyricsLook,
                     )
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .clickable(onClick = onOpenFullscreenLyrics)
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInFull,
+                            contentDescription = L10n.t("fullscreen_lyrics", lang),
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1216,6 +1259,458 @@ private fun InlineLyricsCard(
                                 Text(text = tr, color = palette.accent, fontSize = 13.sp)
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullscreenLyricsOverlay(
+    track: MusicItem,
+    topAmbient: Color,
+    midAmbient: Color,
+    controller: PlayerController,
+    lang: AppLanguage,
+    onOpenLyricsLook: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    BackHandler(onBack = onDismiss)
+
+    val palette = LocalCobhamPalette.current
+    val haptic = LocalHapticFeedback.current
+    val lyrics by controller.lyrics.collectAsState()
+    val extras by controller.lyricsExtras.collectAsState()
+    val offsetMs by controller.lyricsOffsetMs.collectAsState()
+    val showTrans by controller.showTranslation.collectAsState()
+    val showRoman by controller.showRomanization.collectAsState()
+    val translating by controller.translatingLyrics.collectAsState()
+    val posSecs by controller.positionSecs.collectAsState()
+    val durSecs by controller.durationSecs.collectAsState()
+    val isPlaying by controller.isPlaying.collectAsState()
+    val isLoading by controller.isLoading.collectAsState()
+    val liked by controller.liked.collectAsState()
+    val fontScale by controller.lyricsFontScale.collectAsState()
+    val centered by controller.lyricsCentered.collectAsState()
+
+    var draggingSlider by remember { mutableStateOf(false) }
+    var sliderVal by remember { mutableFloatStateOf(0f) }
+    val displayPos = if (draggingSlider) sliderVal.toDouble() else posSecs
+    val safeDur = durSecs.coerceAtLeast(1.0)
+
+    val activeFontSp = when (fontScale) {
+        0 -> 24.sp
+        2 -> 31.sp
+        else -> 27.sp
+    }
+    val inactiveFontSp = when (fontScale) {
+        0 -> 19.sp
+        2 -> 24.sp
+        else -> 21.sp
+    }
+    val textAlign = if (centered) TextAlign.Center else TextAlign.Start
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0E0E11))
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to topAmbient,
+                        0.55f to midAmbient,
+                        1.0f to Color(0xFF0E0E11),
+                    ),
+                ),
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .captionBarPadding()
+                .navigationBarsPadding(),
+        ) {
+            // Compact Spotify-style header: mini artwork + title/artist + collapse button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CoverArtwork(
+                    url = track.thumbnail,
+                    size = 40.dp,
+                    cornerRadius = 8.dp,
+                    imagePx = 160,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = track.artists.ifBlank { track.subtitle },
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CloseFullscreen,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            // Quick controls strip (Translate, Romanize, AA, Sync offset)
+            val data = lyrics
+            if (data != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LyricsHeaderChip(
+                        label = L10n.t("translate", lang),
+                        active = showTrans,
+                        onClick = { controller.toggleTranslation() },
+                    )
+                    LyricsHeaderChip(
+                        label = L10n.t("romanize", lang),
+                        active = showRoman,
+                        onClick = { controller.toggleRomanization() },
+                    )
+                    LyricsHeaderChip(
+                        label = "AA",
+                        active = false,
+                        onClick = onOpenLyricsLook,
+                    )
+                    if (data.isSynced) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "-0.2s",
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable { controller.adjustLyricsOffset(-200) },
+                            )
+                            Text(
+                                text = if (offsetMs == 0) "0.0s" else "%+.1fs".format(offsetMs / 1000.0),
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable { controller.resetLyricsOffset() },
+                            )
+                            Text(
+                                text = "+0.2s",
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable { controller.adjustLyricsOffset(200) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (translating) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                }
+            }
+
+            // Fullscreen Lyrics Stage
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            ) {
+                if (data == null || (!data.isSynced && data.plain.isBlank())) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FormatQuote,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.42f),
+                            modifier = Modifier.size(40.dp),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = L10n.t("no_lyrics", lang),
+                            color = Color.White.copy(alpha = 0.68f),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                } else if (data.isSynced) {
+                    val activeIdx = remember(data, posSecs, offsetMs) { data.activeIndex(posSecs, offsetMs) }
+                    val listState = rememberLazyListState()
+                    LaunchedEffect(activeIdx) {
+                        if (activeIdx != null && activeIdx >= 0) {
+                            listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+                        }
+                    }
+
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 72.dp),
+                        verticalArrangement = Arrangement.spacedBy(22.dp),
+                    ) {
+                        itemsIndexed(data.lines) { idx, line ->
+                            val isCur = idx == activeIdx
+                            val isPast = activeIdx != null && idx < activeIdx
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        controller.seekTo(line.timeSecs)
+                                    }
+                                    .padding(vertical = 2.dp),
+                                horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
+                            ) {
+                                Text(
+                                    text = line.text,
+                                    color = Color.White.copy(
+                                        alpha = when {
+                                            isCur -> 1f
+                                            isPast -> 0.38f
+                                            else -> 0.62f
+                                        },
+                                    ),
+                                    fontSize = if (isCur) activeFontSp else inactiveFontSp,
+                                    lineHeight = if (isCur) (activeFontSp.value * 1.24f).sp else (inactiveFontSp.value * 1.24f).sp,
+                                    fontWeight = if (isCur) FontWeight.ExtraBold else FontWeight.Bold,
+                                    style = if (isCur && palette.lyricGlow) {
+                                        TextStyle(
+                                            shadow = Shadow(
+                                                color = palette.accent.copy(alpha = 0.85f),
+                                                offset = Offset.Zero,
+                                                blurRadius = 22f,
+                                            ),
+                                        )
+                                    } else {
+                                        TextStyle.Default
+                                    },
+                                    textAlign = textAlign,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (showRoman) {
+                                    extras?.roman?.getOrNull(idx)?.takeIf { it.isNotBlank() }?.let { rom ->
+                                        Spacer(Modifier.height(5.dp))
+                                        Text(
+                                            text = rom,
+                                            color = Color.White.copy(alpha = if (isCur) 0.88f else 0.48f),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Color.White.copy(alpha = if (isCur) 0.16f else 0.08f))
+                                                .padding(horizontal = 10.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+                                if (showTrans) {
+                                    extras?.trans?.getOrNull(idx)?.takeIf { it.isNotBlank() }?.let { tr ->
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = tr,
+                                            color = Color.White.copy(alpha = if (isCur) 0.86f else 0.45f),
+                                            fontSize = 15.sp,
+                                            textAlign = textAlign,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val plainLines = remember(data.plain) { data.plain.lines() }
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 40.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        itemsIndexed(plainLines) { idx, line ->
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = line,
+                                    color = Color.White.copy(alpha = 0.92f),
+                                    fontSize = inactiveFontSp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = textAlign,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                if (showRoman) {
+                                    extras?.roman?.getOrNull(idx)?.takeIf { it.isNotBlank() }?.let { rom ->
+                                        Text(text = rom, color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
+                                    }
+                                }
+                                if (showTrans) {
+                                    extras?.trans?.getOrNull(idx)?.takeIf { it.isNotBlank() }?.let { tr ->
+                                        Text(text = tr, color = palette.accent, fontSize = 14.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Soft top & bottom gradient edge fades
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(32.dp)
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(listOf(topAmbient.copy(alpha = 0.85f), Color.Transparent)),
+                        ),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(listOf(Color.Transparent, Color(0xFF0E0E11).copy(alpha = 0.90f))),
+                        ),
+                )
+            }
+
+            // Pinned minimal bottom transport dock (Spotify-style)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+            ) {
+                IosSlider(
+                    value = displayPos.toFloat().coerceIn(0f, safeDur.toFloat()),
+                    valueRange = 0f..safeDur.toFloat(),
+                    onValueChange = {
+                        draggingSlider = true
+                        sliderVal = it
+                    },
+                    onValueChangeFinished = {
+                        controller.seekTo(sliderVal.toDouble())
+                        draggingSlider = false
+                    },
+                    activeColor = Color.White,
+                    inactiveColor = Color.White.copy(alpha = 0.22f),
+                    thumbColor = Color.White,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(text = formatDuration(displayPos), color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp)
+                    Text(text = formatDuration(durSecs), color = Color.White.copy(alpha = 0.65f), fontSize = 11.sp)
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    IconButton(onClick = { controller.toggleLike() }) {
+                        Icon(
+                            imageVector = if (liked == true) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = null,
+                            tint = if (liked == true) palette.accent else Color.White.copy(alpha = 0.75f),
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+
+                    IconButton(onClick = { controller.previous() }) {
+                        Icon(
+                            imageVector = Icons.Rounded.FastRewind,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(30.dp),
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .clickable { controller.togglePlayPause() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(color = Color.Black, strokeWidth = 2.5.dp, modifier = Modifier.size(24.dp))
+                        } else {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.Black,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+                    }
+
+                    IconButton(onClick = { controller.next() }) {
+                        Icon(
+                            imageVector = Icons.Rounded.FastForward,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(30.dp),
+                        )
+                    }
+
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.8f),
+                            modifier = Modifier.size(26.dp),
+                        )
                     }
                 }
             }
