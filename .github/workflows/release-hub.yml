@@ -14,6 +14,14 @@ on:
         options:
           - stable
           - beta
+      platforms:
+        description: "Desktop targets to build (all | windows-linux-amd64)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows-linux-amd64
 
 permissions:
   contents: read
@@ -30,6 +38,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       channel: ${{ steps.meta.outputs.channel }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
+      matrix: ${{ steps.meta.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
 
@@ -37,6 +46,7 @@ jobs:
         id: meta
         env:
           INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_REF_TYPE: ${{ github.ref_type }}
         run: |
@@ -54,12 +64,24 @@ jobs:
           channel = (os.environ.get("INPUT_CHANNEL") or "").strip()
           if not channel:
               channel = "beta" if "-" in version else "stable"
+          all_targets = [
+              {"platform": "linux-amd64", "os": "ubuntu-24.04", "target": "x86_64-unknown-linux-gnu", "bin": "cobham-music"},
+              {"platform": "windows-amd64", "os": "windows-latest", "target": "x86_64-pc-windows-msvc", "bin": "cobham-music.exe"},
+              {"platform": "darwin-arm64", "os": "macos-latest", "target": "aarch64-apple-darwin", "bin": "cobham-music"},
+              {"platform": "darwin-amd64", "os": "macos-latest", "target": "x86_64-apple-darwin", "bin": "cobham-music"},
+          ]
+          platforms_mode = (os.environ.get("INPUT_PLATFORMS") or "all").strip()
+          if platforms_mode == "windows-linux-amd64":
+              selected = [t for t in all_targets if t["platform"] in ("linux-amd64", "windows-amd64")]
+          else:
+              selected = all_targets
           release_tag = f"{app_id}-v{version}"
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"app_id={app_id}\n")
               fh.write(f"version={version}\n")
               fh.write(f"channel={channel}\n")
               fh.write(f"release_tag={release_tag}\n")
+              fh.write(f"matrix={json.dumps({'include': selected})}\n")
           PY
 
   checks:
@@ -92,24 +114,7 @@ jobs:
     needs: meta
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: linux-amd64
-            os: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            bin: cobham-music
-          - platform: windows-amd64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bin: cobham-music.exe
-          - platform: darwin-arm64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            bin: cobham-music
-          - platform: darwin-amd64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            bin: cobham-music
+      matrix: ${{ fromJson(needs.meta.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
