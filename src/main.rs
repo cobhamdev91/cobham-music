@@ -300,6 +300,17 @@ fn main() -> eframe::Result {
                 // eframe sets only the small icon; the taskbar button wants the big one.
                 appicon::set_window_icon(appicon::get(appicon::load(backend.data_dir())));
             }
+            #[cfg(target_os = "linux")]
+            if let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(cc) {
+                let xid = match h.as_raw() {
+                    raw_window_handle::RawWindowHandle::Xlib(h) => Some(h.window as u32),
+                    raw_window_handle::RawWindowHandle::Xcb(h) => Some(h.window.get()),
+                    _ => None,
+                };
+                if let Some(xid) = xid {
+                    fullscreen::set_x11_window(xid);
+                }
+            }
             #[cfg(target_os = "macos")]
             if let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(cc)
                 && let raw_window_handle::RawWindowHandle::AppKit(h) = h.as_raw()

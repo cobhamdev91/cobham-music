@@ -43,10 +43,10 @@ const RATING_ICON_SIZE: f32 = 17.0;
 /// Unison's credit shows at least this long before a song's end (or its crossfade), even
 /// when the last line is timed to the very end.
 const CREDIT_SECS: f64 = 6.0;
-/// The open pill's button that grows it into a card with more of the song: only where the
-/// window can be clipped to a shape (Windows). Elsewhere a window big enough for the card
-/// would take the clicks meant for what's around the pill.
-const CARD: bool = cfg!(windows);
+/// The open pill's button that grows it into a card with more of the song: Windows and
+/// Linux (X11 clips the input region with XShape; Wayland resizes dynamically between the
+/// pill and card heights).
+const CARD: bool = cfg!(any(windows, target_os = "linux"));
 const PILL_REST: f32 = 216.0;
 const PILL_OPEN: f32 = 290.0 + if CARD { 26.0 } else { 0.0 };
 const PILL_HEIGHT: f32 = 56.0;
@@ -650,7 +650,7 @@ impl Mini {
             restored_max: None,
             shape: None,
             card: false,
-            up: true,
+            up: crate::fullscreen::can_move_window(),
             tall: false,
             lifted: false,
             grown: false,
@@ -756,10 +756,13 @@ impl Mini {
     }
 
     /// Whether the card would open upwards from the pill's window where it is now: unless
-    /// only below has room.
+    /// only below has room, or the platform cannot move windows (e.g. native Wayland).
     fn opens_up(&self, ctx: &egui::Context) -> bool {
+        if !crate::fullscreen::can_move_window() {
+            return false;
+        }
         let outer = ctx.input(|i| i.viewport().outer_rect);
-        let (Some(outer), Some(area)) = (outer, (self.screens.work_area)()) else { return self.up };
+        let (Some(outer), Some(area)) = (outer, (self.screens.work_area)()) else { return false };
         let ppp = ctx.pixels_per_point();
         let pill_top = (outer.min.y + 1.0) * ppp;
         let fits_up = pill_top - CARD_TRAVEL * ppp >= area.top();
@@ -770,7 +773,11 @@ impl Mini {
     /// Move the window up for the card (the pill now at its bottom), or back down, keeping
     /// the pill where it is on screen.
     fn lift(&mut self, ctx: &egui::Context, up: bool) {
-        let Some(outer) = ctx.input(|i| i.viewport().outer_rect) else { return };
+        let Some(outer) = ctx.input(|i| i.viewport().outer_rect) else {
+            self.lifted = false;
+            self.up = false;
+            return;
+        };
         self.lifted = up;
         let ppp = ctx.pixels_per_point();
         let travel = travel(ppp) * if up { -1.0 } else { 1.0 };
@@ -1692,12 +1699,15 @@ fn pill_row(app: &mut App, ui: &mut Ui, rect: Rect, reveal: f32, toast: Option<S
     // With the wide lyrics pill the line gets the extended text area even at rest.
     let lyric_rest = if lyrics_on && app.mini.pill_extended { PILL_OPEN } else { PILL_REST };
     let lyric_area = Rect::from_min_max(pos2(rect.right() - lyric_rest + 57.0, rect.top() + 1.0), pos2(rect.right() - 14.0, rect.bottom() - 1.0));
+    // Clip the lyric line's right edge to the text slot while hover buttons slide in, so
+    // the active lyric never paints over Prev / Play / Next during the transition.
+    let lyric_clip = Rect::from_min_max(lyric_area.min, pos2(lyric_area.right().min(x0 + text_w), lyric_area.bottom()));
     if lyrics_on && toast.is_none() && credit.is_none() && (lyrics_k > 0.001 || !active) {
         let shifted = lyric_area.translate(vec2(0.0, (1.0 - lyrics_k) * 18.0));
         let mut lyric_ui = ui.new_child(egui::UiBuilder::new().max_rect(lyric_area));
-        lyric_ui.set_clip_rect(lyric_area);
-        lyric_ui.multiply_opacity(lyrics_k);
-        pill_lyrics(app, &mut lyric_ui, shifted, lyric_area, now);
+        lyric_ui.set_clip_rect(lyric_clip.intersect(ui.clip_rect()));
+        lyric_ui.multiply_opacity((lyrics_k * (1.0 - reveal)).clamp(0.0, 1.0));
+        pill_lyrics(app, &mut lyric_ui, shifted, lyric_clip, now);
     }
     let details_k = 1.0 - lyrics_k;
     if let Some(msg) = toast {
@@ -1739,7 +1749,13 @@ fn pill_row(app: &mut App, ui: &mut Ui, rect: Rect, reveal: f32, toast: Option<S
     let up = if app.mini.tall { app.mini.up } else { app.mini.opens_up(&ctx) };
     let mut buttons = vec![(113.0 + shift + extra, icon::SKIP_BACK, "prev", crate::tr!("ui-previous")), (47.0 + shift + extra, icon::SKIP_FORWARD, "next", crate::tr!("ui-next")), (21.0, icon::X, "close", crate::tr!("ui-close"))];
     if CARD {
-        let (glyph, name) = if in_card { (icon::CHEVRON_UP, crate::tr!("player-less")) } else if up { (icon::CHEVRON_UP, crate::tr!("player-more")) } else { (icon::CHEVRON_DOWN, crate::tr!("player-more")) };
+        let (glyph, name) = if in_card {
+            (if app.mini.up { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP }, crate::tr!("player-less"))
+        } else if up {
+            (icon::CHEVRON_UP, crate::tr!("player-more"))
+        } else {
+            (icon::CHEVRON_DOWN, crate::tr!("player-more"))
+        };
         buttons.push((47.0, glyph, "card", name));
     }
     if !in_card {

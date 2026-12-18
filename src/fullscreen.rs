@@ -14,6 +14,30 @@ pub fn set_hwnd(hwnd: *mut std::ffi::c_void) {
     imp::init(hwnd as usize);
 }
 
+/// The main X11 window ID on Linux (X11 / XWayland), from `main`. Native Wayland leaves
+/// this unset so callers degrade cleanly without assuming global coordinates.
+#[cfg(target_os = "linux")]
+pub fn set_x11_window(xid: u32) {
+    imp::init(xid);
+}
+
+/// Whether this platform/session lets the app move the window to exact screen coordinates
+/// synchronously (Windows, and Linux under X11/XWayland; not native Wayland).
+pub fn can_move_window() -> bool {
+    #[cfg(windows)]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        imp::has_window()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        false
+    }
+}
+
 /// Enter or leave full screen. False when this platform (or a missing window handle)
 /// leaves it to winit.
 pub fn set(on: bool) -> bool {
@@ -27,12 +51,16 @@ pub fn set(on: bool) -> bool {
 }
 
 /// The work area (the monitor less the taskbar) of the monitor the window is on, in
-/// physical pixels. None where the app can't ask (not Windows, no window handle yet).
+/// physical pixels. None where the app can't ask (Wayland, macOS, no window handle yet).
 pub fn work_area() -> Option<egui::Rect> {
-    #[cfg(windows)]
-    return imp::work_area();
-    #[cfg(not(windows))]
-    None
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        imp::work_area()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        None
+    }
 }
 
 /// The refresh rate (Hz) of the monitor the window is on. None where the app can't ask.
@@ -49,9 +77,11 @@ pub fn refresh_rate() -> Option<f64> {
 /// border, shadow and rounding are switched off for as long as there is a shape. Nothing
 /// where windows have no such frame. False when it couldn't be applied yet (no window handle).
 pub fn set_window_shape(shape: Option<(i32, i32, i32, i32, i32)>) -> bool {
-    #[cfg(windows)]
-    return imp::set_window_shape(shape);
-    #[cfg(not(windows))]
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        imp::set_window_shape(shape)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = shape;
         true
@@ -78,9 +108,9 @@ pub fn window_shaped() -> bool {
 /// Move the window's corner to `x`, `y` (pixels) now, not after the frame the way eframe
 /// does: with its shape set in the same frame, what's drawn moves with it.
 pub fn move_window(x: i32, y: i32) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     imp::move_window(x, y);
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = (x, y);
 }
 
@@ -309,5 +339,156 @@ mod imp {
             let _ = RedrawWindow(Some(hwnd), None, None, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
         }
         true
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::sync::{Mutex, OnceLock};
+
+    use x11rb::connection::Connection;
+    use x11rb::protocol::shape::{self, ConnectionExt as ShapeExt, SK, SO};
+    use x11rb::protocol::xproto::{AtomEnum, ClipOrdering, ConfigureWindowAux, ConnectionExt, Rectangle, Window};
+    use x11rb::rust_connection::RustConnection;
+
+    struct X11State {
+        conn: RustConnection,
+        root: Window,
+        win: Window,
+        has_shape: bool,
+    }
+
+    static X11: OnceLock<Option<Mutex<X11State>>> = OnceLock::new();
+
+    pub fn init(xid: u32) {
+        let _ = X11.get_or_init(|| {
+            let (conn, screen_num) = RustConnection::connect(None).ok()?;
+            let root = conn.setup().roots.get(screen_num)?.root;
+            let has_shape = conn.shape_query_version().ok().and_then(|c| c.reply().ok()).is_some();
+            if !has_shape {
+                log::debug!("mini player: X11 SHAPE extension unavailable");
+            }
+            Some(Mutex::new(X11State { conn, root, win: xid, has_shape }))
+        });
+    }
+
+    pub fn has_window() -> bool {
+        X11.get().and_then(Option::as_ref).is_some()
+    }
+
+    /// Approximate a rounded rectangle as non-overlapping horizontal scanline strips in
+    /// strictly ascending Y order (`ClipOrdering::YX_BANDED`) for X11 `XShape` input masking.
+    pub(super) fn rounded_rect_strips(left: i32, top: i32, right: i32, bottom: i32, diameter: i32) -> Vec<Rectangle> {
+        let w = (right - left).max(1);
+        let h = (bottom - top).max(1);
+        let r = (diameter / 2).clamp(0, (w / 2).min(h / 2));
+        let clamp_i16 = |v: i32| v.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        let clamp_u16 = |v: i32| v.clamp(1, u16::MAX as i32) as u16;
+        if r <= 1 {
+            return vec![Rectangle { x: clamp_i16(left), y: clamp_i16(top), width: clamp_u16(w), height: clamp_u16(h) }];
+        }
+        let rf = r as f32;
+        let mut rects = Vec::with_capacity((r as usize) * 2 + 1);
+        // Top rounded cap
+        for row in 0..r {
+            let dy = rf - (row as f32 + 0.5);
+            let dx = (rf - (rf * rf - dy * dy).max(0.0).sqrt()).floor() as i32;
+            let sw = (w - 2 * dx).max(1);
+            rects.push(Rectangle { x: clamp_i16(left + dx), y: clamp_i16(top + row), width: clamp_u16(sw), height: 1 });
+        }
+        // Solid middle band
+        let mid_h = h - 2 * r;
+        if mid_h > 0 {
+            rects.push(Rectangle { x: clamp_i16(left), y: clamp_i16(top + r), width: clamp_u16(w), height: clamp_u16(mid_h) });
+        }
+        // Bottom rounded cap
+        for row in 0..r {
+            let dy = row as f32 + 0.5;
+            let dx = (rf - (rf * rf - dy * dy).max(0.0).sqrt()).floor() as i32;
+            let sw = (w - 2 * dx).max(1);
+            rects.push(Rectangle { x: clamp_i16(left + dx), y: clamp_i16(bottom - r + row), width: clamp_u16(sw), height: 1 });
+        }
+        rects
+    }
+
+    pub fn set_window_shape(shape: Option<(i32, i32, i32, i32, i32)>) -> bool {
+        let Some(state) = X11.get().and_then(Option::as_ref) else {
+            // Native Wayland: no X11 window handle; transparent OpenGL surface handles visuals.
+            return true;
+        };
+        let Ok(st) = state.lock() else { return true };
+        if !st.has_shape {
+            return true;
+        }
+        // Only mask the input region (`SK::INPUT`) so clicks outside the pill pass through to
+        // windows behind it while keeping smooth OpenGL-antialiased rounded corners visually.
+        match shape {
+            Some((left, top, right, bottom, diameter)) => {
+                let rects = rounded_rect_strips(left, top, right, bottom, diameter);
+                let _ = shape::rectangles(&st.conn, SO::SET, SK::INPUT, ClipOrdering::YX_BANDED, st.win, 0, 0, &rects);
+            }
+            None => {
+                let _ = shape::mask(&st.conn, SO::SET, SK::INPUT, st.win, 0, 0, x11rb::NONE);
+            }
+        }
+        let _ = st.conn.flush();
+        true
+    }
+
+    pub fn move_window(x: i32, y: i32) {
+        let Some(state) = X11.get().and_then(Option::as_ref) else { return };
+        let Ok(st) = state.lock() else { return };
+        let _ = st.conn.configure_window(st.win, &ConfigureWindowAux::new().x(x).y(y));
+        let _ = st.conn.flush();
+    }
+
+    pub fn work_area() -> Option<egui::Rect> {
+        let state = X11.get().and_then(Option::as_ref)?;
+        let st = state.lock().ok()?;
+        let atom_work = st.conn.intern_atom(false, b"_NET_WORKAREA").ok()?.reply().ok()?.atom;
+        let atom_desk = st.conn.intern_atom(false, b"_NET_CURRENT_DESKTOP").ok()?.reply().ok()?.atom;
+        let desktop = st
+            .conn
+            .get_property(false, st.root, atom_desk, AtomEnum::CARDINAL, 0, 1)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32()?.next())
+            .unwrap_or(0) as usize;
+        let reply = st.conn.get_property(false, st.root, atom_work, AtomEnum::CARDINAL, 0, 64).ok()?.reply().ok()?;
+        let vals: Vec<u32> = reply.value32()?.collect();
+        let base = if (desktop + 1) * 4 <= vals.len() { desktop * 4 } else { 0 };
+        if vals.len() < base + 4 || vals[base + 2] == 0 || vals[base + 3] == 0 {
+            return None;
+        }
+        let (x, y, w, h) = (vals[base] as f32, vals[base + 1] as f32, vals[base + 2] as f32, vals[base + 3] as f32);
+        Some(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::imp::rounded_rect_strips;
+
+    #[test]
+    fn xshape_rounded_rect_strips_are_yx_banded_and_symmetric() {
+        let rects = rounded_rect_strips(10, 2, 230, 60, 58);
+        assert!(rects.len() > 3);
+        // Strictly ascending, contiguous Y bands with no overlaps.
+        for pair in rects.windows(2) {
+            assert_eq!(pair[0].y + pair[0].height as i16, pair[1].y);
+        }
+        assert_eq!(rects.first().unwrap().y, 2);
+        let last = rects.last().unwrap();
+        assert_eq!(last.y + last.height as i16, 60);
+        // Top and bottom caps mirror each other.
+        assert_eq!(rects.first().unwrap().x, last.x);
+        assert_eq!(rects.first().unwrap().width, last.width);
+    }
+
+    #[test]
+    fn xshape_zero_radius_emits_single_rectangle() {
+        let rects = rounded_rect_strips(0, 0, 300, 250, 0);
+        assert_eq!(rects.len(), 1);
+        assert_eq!((rects[0].x, rects[0].y, rects[0].width, rects[0].height), (0, 0, 300, 250));
     }
 }
