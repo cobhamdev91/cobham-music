@@ -19,12 +19,12 @@
       "versions": [
         {
           "version": "0.8.6",
-          "buildVersion": "66",
-          "date": "2026-12-19T09:44:04Z",
-          "localizedDescription": "Build 66 (9b7cc0f) — unified 5-tab navigation (Explore + Library/Downloads), 5 alternate app icons, Spotify playlist sync, synced lyrics, offline downloads, and SideStore auto-updates.",
-          "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/ios-latest/CobhamMusic-iOS.ipa",
+          "buildVersion": "67",
+          "date": "2026-12-19T09:59:20Z",
+          "localizedDescription": "Build 67 (307bef0) — unified 5-tab navigation (Explore + Library/Downloads), 5 alternate app icons, Spotify playlist sync, synced lyrics, offline downloads, and SideStore auto-updates.",
+          "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/v0.8.6/CobhamMusic-iOS.ipa",
           "size": 5255098,
-          "sha256": "d4ccc1893e01d1dd004676185c58d48e2da82bac7800fdc3f027fc0e74493edf",
+          "sha256": "6e1aaa6e6130e0b1611ebaacf1d26aa50b7191c3e24a01b67845c74ada3e5e84",
           "minOSVersion": "16.0"
         },
         {
