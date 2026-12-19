@@ -284,6 +284,13 @@ class TestAndroidLogoIntegration(unittest.TestCase):
         self.assertIn("CobhamBrandLogo(", settings)
         self.assertIn("L10n.appIconName(", settings)
 
+    def test_android_icon_picker_tile_has_headroom_for_tall_seasonal_hats(self) -> None:
+        settings = (REPO_ROOT / "android/app/src/main/java/com/cobham/music/ui/SettingsScreen.kt").read_text(encoding="utf-8")
+        picker_idx = settings.index("private fun AppIconPickerSheet(")
+        picker_body = settings[picker_idx:]
+        # Birthday hat pom-pom extends ~13.63dp above a 58dp logo; tile must provide >= 18.dp top padding
+        self.assertIn("top = 18.dp", picker_body)
+
 
 if __name__ == "__main__":
     unittest.main()

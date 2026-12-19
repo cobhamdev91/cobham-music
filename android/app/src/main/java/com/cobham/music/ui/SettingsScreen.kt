@@ -1088,7 +1088,7 @@ private fun AppIconPickerSheet(
                                             shape = RoundedCornerShape(14.dp),
                                         )
                                         .clickable { onSelect(choice) }
-                                        .padding(vertical = 12.dp),
+                                        .padding(top = 18.dp, bottom = 12.dp, start = 4.dp, end = 4.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     Box(contentAlignment = Alignment.BottomEnd) {
