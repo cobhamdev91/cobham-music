@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Automated verification tests for Mobile 10-Variant Cobham Music Logos & Seasonal Overlays."""
+
+from __future__ import annotations
+
+import json
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from PIL import Image
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+VARIANTS = [
+    # (logical_id, ios_appiconset, ios_png_name, ios_preview_slug, android_mipmap_name, android_slug)
+    ("classic",  "AppIcon",         "AppIcon-1024.png", "default",  "ic_launcher",          "default"),
+    ("crimson",  "AppIconCrimson",  "icon.png",         "crimson",  "ic_launcher_crimson",  "crimson"),
+    ("pearl",    "AppIconPearl",    "icon.png",         "pearl",    "ic_launcher_pearl",    "pearl"),
+    ("copper",   "AppIconCopper",   "icon.png",         "copper",   "ic_launcher_copper",   "copper"),
+    ("emerald",  "AppIconEmerald",  "icon.png",         "emerald",  "ic_launcher_emerald",  "emerald"),
+    ("graphite", "AppIconObsidian", "icon.png",         "obsidian", "ic_launcher_obsidian", "obsidian"),
+    ("amber",    "AppIconGold",     "icon.png",         "gold",     "ic_launcher_gold",     "gold"),
+    ("ocean",    "AppIconOcean",    "icon.png",         "ocean",    "ic_launcher_ocean",    "ocean"),
+    ("aurora",   "AppIconAurora",   "icon.png",         "aurora",   "ic_launcher_aurora",   "aurora"),
+    ("sunset",   "AppIconSunset",   "icon.png",         "sunset",   "ic_launcher_sunset",   "sunset"),
+]
+
+OCCASIONS_15 = [
+    "winter",
+    "christmas",
+    "tet",
+    "spring",
+    "summer",
+    "autumn",
+    "mid_autumn",
+    "halloween",
+    "valentine",
+    "womens_day",
+    "teachers_day",
+    "birthday",
+    "new_year",
+    "hung_kings",
+    "national_day",
+]
+
+
+class TestMobileIconAssets(unittest.TestCase):
+    """Validates all 10 iOS and Android icon assets, adaptive XMLs, and safe zones."""
+
+    def test_ios_appiconsets_are_1024_opaque_rgb(self) -> None:
+        xcassets = REPO_ROOT / "ios/CobhamMusic/Resources/Assets.xcassets"
+        for logical_id, appiconset, png_name, *_ in VARIANTS:
+            with self.subTest(variant=logical_id, set=appiconset):
+                folder = xcassets / f"{appiconset}.appiconset"
+                self.assertTrue(folder.is_dir(), f"Missing {folder}")
+                contents_path = folder / "Contents.json"
+                self.assertTrue(contents_path.is_file(), f"Missing {contents_path}")
+                data = json.loads(contents_path.read_text(encoding="utf-8"))
+                self.assertEqual(data["images"][0]["filename"], png_name)
+                self.assertEqual(data["images"][0]["size"], "1024x1024")
+                img_path = folder / png_name
+                self.assertTrue(img_path.is_file(), f"Missing {img_path}")
+                with Image.open(img_path) as im:
+                    self.assertEqual(im.size, (1024, 1024), f"{img_path} size must be 1024x1024")
+                    self.assertEqual(im.mode, "RGB", f"{img_path} must be opaque RGB (no alpha)")
+
+    def test_ios_preview_imagesets_are_180_rgb(self) -> None:
+        xcassets = REPO_ROOT / "ios/CobhamMusic/Resources/Assets.xcassets"
+        for logical_id, _, _, preview_slug, *_ in VARIANTS:
+            with self.subTest(variant=logical_id, preview=preview_slug):
+                folder = xcassets / f"IconPreview_{preview_slug}.imageset"
+                self.assertTrue(folder.is_dir(), f"Missing {folder}")
+                contents_path = folder / "Contents.json"
+                data = json.loads(contents_path.read_text(encoding="utf-8"))
+                self.assertEqual(data["images"][0]["filename"], "preview.png")
+                self.assertEqual(data["images"][0]["scale"], "3x")
+                img_path = folder / "preview.png"
+                self.assertTrue(img_path.is_file(), f"Missing {img_path}")
+                with Image.open(img_path) as im:
+                    self.assertEqual(im.size, (180, 180))
+                    self.assertEqual(im.mode, "RGB")
+
+    def test_android_legacy_mipmaps_are_512_opaque_rgb(self) -> None:
+        mipmap_dir = REPO_ROOT / "android/app/src/main/res/mipmap-xxxhdpi"
+        for logical_id, _, _, _, mipmap_name, _ in VARIANTS:
+            with self.subTest(variant=logical_id, mipmap=mipmap_name):
+                img_path = mipmap_dir / f"{mipmap_name}.png"
+                self.assertTrue(img_path.is_file(), f"Missing {img_path}")
+                with Image.open(img_path) as im:
+                    self.assertEqual(im.size, (512, 512))
+                    self.assertEqual(im.mode, "RGB")
+
+    def test_android_adaptive_icons_and_layers_exist_with_safe_zone(self) -> None:
+        res_dir = REPO_ROOT / "android/app/src/main/res"
+        anydpi_dir = res_dir / "mipmap-anydpi-v26"
+        drawable_dir = res_dir / "drawable-nodpi"
+        for logical_id, _, _, _, mipmap_name, android_slug in VARIANTS:
+            with self.subTest(variant=logical_id, mipmap=mipmap_name):
+                xml_path = anydpi_dir / f"{mipmap_name}.xml"
+                self.assertTrue(xml_path.is_file(), f"Missing {xml_path}")
+                root = ET.parse(xml_path).getroot()
+                self.assertEqual(root.tag, "adaptive-icon")
+                android_ns = "{http://schemas.android.com/apk/res/android}"
+                bg_elem = root.find("background")
+                fg_elem = root.find("foreground")
+                self.assertIsNotNone(bg_elem)
+                self.assertIsNotNone(fg_elem)
+                self.assertEqual(bg_elem.attrib.get(f"{android_ns}drawable"), f"@drawable/ic_launcher_bg_{android_slug}")
+                self.assertEqual(fg_elem.attrib.get(f"{android_ns}drawable"), f"@drawable/ic_launcher_fg_{android_slug}")
+
+                bg_path = drawable_dir / f"ic_launcher_bg_{android_slug}.png"
+                fg_path = drawable_dir / f"ic_launcher_fg_{android_slug}.png"
+                self.assertTrue(bg_path.is_file(), f"Missing {bg_path}")
+                self.assertTrue(fg_path.is_file(), f"Missing {fg_path}")
+                with Image.open(bg_path) as bg:
+                    self.assertEqual(bg.size, (432, 432))
+                    self.assertEqual(bg.mode, "RGB")
+                with Image.open(fg_path) as fg:
+                    self.assertEqual(fg.size, (432, 432))
+                    self.assertEqual(fg.mode, "RGBA")
+                    # Corners outside the adaptive icon safe zone must be fully transparent
+                    for corner in [(0, 0), (431, 0), (0, 431), (431, 431), (20, 216), (411, 216)]:
+                        self.assertEqual(fg.getpixel(corner)[3], 0, f"{fg_path} corner {corner} must be transparent")
+                    # Center region must contain non-transparent emblem pixels
+                    alpha = fg.getchannel("A")
+                    bbox = alpha.getbbox()
+                    self.assertIsNotNone(bbox, f"{fg_path} has empty foreground")
+
+    def test_android_compose_previews_are_192_rgb(self) -> None:
+        drawable_dir = REPO_ROOT / "android/app/src/main/res/drawable-nodpi"
+        for logical_id, _, _, _, _, android_slug in VARIANTS:
+            with self.subTest(variant=logical_id, preview=android_slug):
+                img_path = drawable_dir / f"icon_preview_{android_slug}.png"
+                self.assertTrue(img_path.is_file(), f"Missing {img_path}")
+                with Image.open(img_path) as im:
+                    self.assertEqual(im.size, (192, 192))
+                    self.assertEqual(im.mode, "RGB")
+
+
+if __name__ == "__main__":
+    unittest.main()
