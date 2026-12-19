@@ -3615,6 +3615,22 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 app.audio.set_spectrum(app.visualizer);
             }
         });
+        if app.visualizer {
+            divider(ui);
+            let title = tr!("settings-visualizer-style");
+            setting_row(ui, title, Some(tr!("settings-visualizer-style-desc")), |ui| {
+                let btn = dropdown_button(ui, app.visualizer_style.label(), 160.0, title);
+                widgets::menu_popup(&btn).show(|ui| {
+                    widgets::menu_body(ui, 160.0);
+                    for style in super::nowplaying::VisualizerStyle::ALL {
+                        if option_row(ui, style.label(), style == app.visualizer_style).clicked() {
+                            app.visualizer_style = style;
+                            ui.close();
+                        }
+                    }
+                });
+            });
+        }
         divider(ui);
         setting_row(ui, tr!("settings-dim-bright-covers"), Some(tr!("settings-dim-bright-covers-desc")), |ui| {
             toggle(ui, &mut app.dim_bright, tr!("settings-dim-bright-covers"));

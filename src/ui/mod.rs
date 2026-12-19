@@ -853,6 +853,7 @@ pub struct App {
     reactive_bg: bool,
     /// Bars along the bottom of now playing that move with the music (off unless switched on).
     visualizer: bool,
+    visualizer_style: nowplaying::VisualizerStyle,
     /// Whether spectrum DSP is currently useful on a visible, playing surface.
     spectrum_running: bool,
     /// Last visualizer preference seen by the visibility sync, including settings changes.
@@ -1471,6 +1472,7 @@ impl App {
             classic_titlebar: get("classic_titlebar").is_some_and(|v| v == "1"),
             reactive_bg: get("reactive_bg").is_none_or(|v| v == "1"),
             visualizer: get("visualizer").is_some_and(|v| v == "1"),
+            visualizer_style: get("visualizer_style").as_deref().map(nowplaying::VisualizerStyle::from_key).unwrap_or_default(),
             spectrum_running: false,
             spectrum_setting: get("visualizer").is_some_and(|v| v == "1"),
             dim_bright: get("dim_bright").is_none_or(|v| v == "1"),
@@ -3022,6 +3024,7 @@ impl eframe::App for App {
         storage.set_string("classic_titlebar", b(self.classic_titlebar));
         storage.set_string("reactive_bg", b(self.reactive_bg));
         storage.set_string("visualizer", b(self.visualizer));
+        storage.set_string("visualizer_style", self.visualizer_style.key().to_owned());
         storage.set_string("dim_bright", b(self.dim_bright));
         storage.set_string("smooth_scroll", b(self.smooth_scroll));
         storage.set_string("rubber_band", b(self.rubber_band));

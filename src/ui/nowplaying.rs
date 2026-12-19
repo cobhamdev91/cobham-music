@@ -237,26 +237,254 @@ fn backdrop(app: &mut App, ui: &mut Ui, rect: Rect, clip: Rect, now: f64, behind
         paint_glow(app, ui, rect, clip);
     }
     if app.visualizer && app.playing() && app.shown_video().is_none() {
-        visualizer(app, &painter, rect);
-        // The bars change every ~21 ms: 30 fps, like the animated layer, without drawing
-        // Now playing at the screen's full rate.
-        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        visualizer(app, &ctx, &painter, rect);
+        // Smooth 60 fps UI interpolation on top of the ~21 ms spectrum windows.
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
 }
 
-/// Settings › Appearance › Visualizer: a bar per band along the bottom, in the accent
-/// colour, faint enough for the lyrics and art over it.
-fn visualizer(app: &App, painter: &egui::Painter, rect: Rect) {
-    let bars = app.audio.status.spectrum();
-    // On the content's bottom edge: the player bar covers the backdrop below it.
+/// Visual style for Settings › Appearance › Visualizer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum VisualizerStyle {
+    #[default]
+    FluidWave,
+    SlimBars,
+    Centered,
+}
+
+impl VisualizerStyle {
+    pub const ALL: [Self; 3] = [Self::FluidWave, Self::SlimBars, Self::Centered];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::FluidWave => "fluid",
+            Self::SlimBars => "bars",
+            Self::Centered => "centered",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "bars" => Self::SlimBars,
+            "centered" => Self::Centered,
+            _ => Self::FluidWave,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FluidWave => crate::tr!("settings-visualizer-fluid"),
+            Self::SlimBars => crate::tr!("settings-visualizer-bars"),
+            Self::Centered => crate::tr!("settings-visualizer-centered"),
+        }
+    }
+}
+
+const VIZ_BARS: usize = 68;
+
+#[derive(Clone)]
+struct VizState {
+    bands: [f32; crate::audio::spectrum::BARS],
+    bars: [f32; VIZ_BARS],
+    peaks: [f32; VIZ_BARS],
+    last_t: f64,
+}
+
+impl Default for VizState {
+    fn default() -> Self {
+        Self {
+            bands: [0.0; crate::audio::spectrum::BARS],
+            bars: [0.0; VIZ_BARS],
+            peaks: [0.0; VIZ_BARS],
+            last_t: 0.0,
+        }
+    }
+}
+
+fn catmull_rom(arr: &[f32], x_norm: f32) -> f32 {
+    let n = arr.len();
+    if n == 0 {
+        return 0.0;
+    }
+    let t = x_norm.clamp(0.0, 1.0) * (n - 1) as f32;
+    let i = t.floor() as usize;
+    let f = t - i as f32;
+    let p0 = arr[i.saturating_sub(1)];
+    let p1 = arr[i.min(n - 1)];
+    let p2 = arr[(i + 1).min(n - 1)];
+    let p3 = arr[(i + 2).min(n - 1)];
+    let f2 = f * f;
+    let f3 = f2 * f;
+    0.5 * ((2.0 * p1) + (-p0 + p2) * f + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * f2 + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * f3)
+}
+
+fn edge_env(u: f32) -> f32 {
+    (u * std::f32::consts::PI).sin().max(0.0).powf(1.45)
+}
+
+fn mix_white(c: Color32, t: f32) -> Color32 {
+    theme::lerp_color(c, Color32::WHITE, t)
+}
+
+fn paint_wave_ribbon(
+    painter: &egui::Painter,
+    pts: &[egui::Pos2],
+    bottom: f32,
+    top_color: Color32,
+    bot_color: Color32,
+    halo_stroke: Option<egui::Stroke>,
+    core_stroke: Option<egui::Stroke>,
+) {
+    if pts.len() < 2 {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    mesh.reserve_vertices(pts.len() * 2);
+    mesh.reserve_triangles((pts.len() - 1) * 2);
+    for p in pts {
+        mesh.colored_vertex(*p, top_color);
+        mesh.colored_vertex(pos2(p.x, bottom), bot_color);
+    }
+    for i in 0..(pts.len() - 1) as u32 {
+        let a = i * 2;
+        mesh.add_triangle(a, a + 1, a + 2);
+        mesh.add_triangle(a + 1, a + 3, a + 2);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    if let Some(stroke) = halo_stroke {
+        painter.add(egui::Shape::line(pts.to_vec(), stroke));
+    }
+    if let Some(stroke) = core_stroke {
+        painter.add(egui::Shape::line(pts.to_vec(), stroke));
+    }
+}
+
+/// Settings › Appearance › Visualizer: renders the chosen smooth audio visualizer style
+/// along the bottom edge of Now playing, sized to stay clear of the lyrics above.
+fn visualizer(app: &App, ctx: &egui::Context, painter: &egui::Painter, rect: Rect) {
+    let raw = app.audio.status.spectrum();
+    let now = ctx.input(|i| i.time);
+    let id = egui::Id::unique("np-viz-state");
+    let mut state = ctx.data_mut(|d| d.get_temp::<VizState>(id)).unwrap_or_default();
+    let dt = if state.last_t <= 0.0 { 1.0 / 60.0 } else { (now - state.last_t).clamp(0.0, 0.05) as f32 };
+    state.last_t = now;
+
+    // Frame-rate-independent fast-attack / slow-decay easing.
+    let frame_mul = dt * 60.0;
+    let attack = 1.0 - (1.0 - 0.34_f32).powf(frame_mul);
+    let decay = 1.0 - (1.0 - 0.11_f32).powf(frame_mul);
+    for (cur, &target) in state.bands.iter_mut().zip(&raw) {
+        let k = if target > *cur { attack } else { decay };
+        *cur += (target - *cur) * k;
+    }
+
+    let n = state.bands.len();
+    for i in 0..VIZ_BARS {
+        let pos = (i as f32 / (VIZ_BARS - 1) as f32) * (n - 1) as f32;
+        let i0 = pos.floor() as usize;
+        let i1 = (i0 + 1).min(n - 1);
+        let frac = pos - i0 as f32;
+        let target = (state.bands[i0] * (1.0 - frac) + state.bands[i1] * frac).max(0.0).powf(1.45);
+        let k = if target > state.bars[i] { 1.0 - (1.0 - 0.40_f32).powf(frame_mul) } else { 1.0 - (1.0 - 0.16_f32).powf(frame_mul) };
+        state.bars[i] += (target - state.bars[i]) * k;
+        if state.bars[i] >= state.peaks[i] {
+            state.peaks[i] = state.bars[i];
+        } else {
+            state.peaks[i] = (state.peaks[i] - dt * 0.24).max(0.0);
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(id, state.clone()));
+
     let bottom = if app.fullscreen { rect.bottom() } else { rect.bottom() - app.bar_height() };
-    let (gap, max_h) = (4.0, rect.height() * 0.22);
-    let w = (rect.width() - gap * (bars.len() + 1) as f32) / bars.len() as f32;
-    let color = theme::with_alpha(app.accent_color(), 0.35);
-    for (i, v) in bars.iter().enumerate() {
-        let h = (v * max_h).max(2.0);
-        let x = rect.left() + gap + i as f32 * (w + gap);
-        painter.rect_filled(Rect::from_min_max(pos2(x, bottom - h), pos2(x + w, bottom)), w.min(6.0) / 2.0, color);
+    let accent = app.accent_color();
+    let hi = mix_white(accent, 0.46);
+    let t = now as f32;
+
+    match app.visualizer_style {
+        VisualizerStyle::FluidWave => {
+            let max_h = rect.height() * 0.14;
+            let steps = 110usize;
+            let layers: [(f32, f32, f32, f32, f32, f32, f32); 3] = [
+                (0.7, 0.0, 1.00, 0.16, 0.0, 2.2, 0.00),
+                (1.2, 1.9, 0.80, 0.22, 0.24, 3.1, 0.05),
+                (1.7, 3.8, 0.62, 0.30, 0.60, 4.0, -0.04),
+            ];
+            let mut pts = Vec::with_capacity(steps + 1);
+            for (speed, phase, scale, top_a, stroke_a, freq, shift) in layers {
+                pts.clear();
+                for s in 0..=steps {
+                    let u = s as f32 / steps as f32;
+                    let x = rect.left() + u * rect.width();
+                    let spec = catmull_rom(&state.bands, (u + shift).clamp(0.0, 1.0)).max(0.0);
+                    let energy = spec.powf(1.4);
+                    let wave = 0.78 + 0.22 * (u * std::f32::consts::PI * freq * 2.0 - t * speed + phase).sin();
+                    let env = 0.22 + 0.78 * edge_env(u);
+                    let h = (energy * wave * env * max_h * scale).max(1.5);
+                    pts.push(pos2(x, bottom - h));
+                }
+                let top_c = theme::with_alpha(if stroke_a > 0.4 { hi } else { accent }, top_a);
+                let halo = (stroke_a > 0.4).then(|| egui::Stroke::new(4.5, theme::with_alpha(hi, 0.16)));
+                let core = (stroke_a > 0.0).then(|| egui::Stroke::new(if stroke_a > 0.4 { 1.5 } else { 1.0 }, theme::with_alpha(hi, stroke_a)));
+                paint_wave_ribbon(painter, &pts, bottom, top_c, Color32::TRANSPARENT, halo, core);
+            }
+        }
+        VisualizerStyle::SlimBars => {
+            let max_h = rect.height() * 0.14;
+            let pad = 16.0;
+            let usable = (rect.width() - pad * 2.0).max(1.0);
+            let slot = usable / VIZ_BARS as f32;
+            let bw = (slot * 0.56).max(2.5);
+            for i in 0..VIZ_BARS {
+                let u = i as f32 / (VIZ_BARS - 1) as f32;
+                let env = 0.28 + 0.72 * edge_env(u);
+                let v = state.bars[i] * env;
+                let bh = (v * max_h).max(2.5);
+                let x = rect.left() + pad + i as f32 * slot + (slot - bw) * 0.5;
+                let y = bottom - bh;
+                let r = bw * 0.5;
+
+                // Vertical gradient body + crisp rounded top cap.
+                let mut mesh = egui::Mesh::default();
+                let top_c = theme::with_alpha(hi, 0.72);
+                let bot_c = theme::with_alpha(accent, 0.05);
+                let body_top = (y + r).min(bottom);
+                mesh.colored_vertex(pos2(x, body_top), top_c);
+                mesh.colored_vertex(pos2(x + bw, body_top), top_c);
+                mesh.colored_vertex(pos2(x, bottom), bot_c);
+                mesh.colored_vertex(pos2(x + bw, bottom), bot_c);
+                mesh.add_triangle(0, 1, 2);
+                mesh.add_triangle(1, 3, 2);
+                painter.add(egui::Shape::mesh(mesh));
+                painter.circle_filled(pos2(x + r, body_top), r, top_c);
+
+                let peak = state.peaks[i] * env;
+                if peak > 0.04 {
+                    let py = bottom - (peak * max_h).max(3.0) - 4.0;
+                    painter.circle_filled(pos2(x + r, py), (bw * 0.46).min(2.2), theme::with_alpha(hi, 0.78));
+                }
+            }
+        }
+        VisualizerStyle::Centered => {
+            let max_h = rect.height() * 0.15;
+            let steps = 120usize;
+            let mut pts = Vec::with_capacity(steps + 1);
+            for (scale, top_a, stroke_a, freq, phase) in [(1.0_f32, 0.15_f32, 0.20_f32, 3.0_f32, 0.0_f32), (0.74, 0.28, 0.68, 4.5, 1.7)] {
+                pts.clear();
+                for s in 0..=steps {
+                    let u = s as f32 / steps as f32;
+                    let dist = (u - 0.5).abs() * 2.0;
+                    let spec = catmull_rom(&state.bands, dist * 0.85).max(0.0);
+                    let energy = spec.powf(1.35);
+                    let arch = (dist * std::f32::consts::FRAC_PI_2).cos().max(0.0).powf(1.3);
+                    let ripple = 0.82 + 0.18 * (dist * std::f32::consts::PI * freq - t * 2.2 + phase).cos();
+                    let h = (energy * arch * ripple * max_h * scale).max(1.5);
+                    pts.push(pos2(rect.left() + u * rect.width(), bottom - h));
+                }
+                let halo = (stroke_a > 0.5).then(|| egui::Stroke::new(4.0, theme::with_alpha(hi, 0.15)));
+                let core = egui::Stroke::new(if stroke_a > 0.5 { 1.6 } else { 1.0 }, theme::with_alpha(hi, stroke_a));
+                paint_wave_ribbon(painter, &pts, bottom, theme::with_alpha(hi, top_a), Color32::TRANSPARENT, halo, Some(core));
+            }
+        }
     }
 }
 
