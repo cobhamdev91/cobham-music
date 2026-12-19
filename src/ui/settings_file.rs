@@ -32,7 +32,7 @@ pub const KEYS: &[&str] = &[
     "download_liked", "kept_cleanup", "download_folder_per_list", "download_lyrics", "download_format", "download_opus_only",
     // Look
     "language", "appearance", "custom_accent", "theme", "font", "accent_controls", "anim_bg", "bg_speed", "bg_brightness",
-    "anim_speed", "flat_bg", "flat_color", "glass_on", "classic_titlebar", "reactive_bg", "visualizer", "dim_bright",
+    "anim_speed", "flat_bg", "flat_color", "glass_on", "classic_titlebar", "reactive_bg", "visualizer", "visualizer_style", "dim_bright",
     "smooth_scroll", "rubber_band", "seek_knob_always", "centered_search_bar", "time_left", "sidebar_collapsed", "np_art",
     "seasonal_mode", "seasonal_effect", "seasonal_intensity", "birthday_mmdd",
     // Lyrics
@@ -57,7 +57,7 @@ const NUMBERS: &[&str] = &[
 const TEXT: &[&str] = &[
     "normalize", "crossfade_style", "crossfeed", "reverb_room", "content_language", "content_country", "start_page", "download_lyrics",
     "download_format", "language", "appearance", "custom_accent", "theme", "font", "lyric_providers", "lyric_lang", "lyric_weight",
-    "lyric_look", "update_channel", "seasonal_mode", "seasonal_effect", "seasonal_intensity", "birthday_mmdd",
+    "lyric_look", "update_channel", "seasonal_mode", "seasonal_effect", "seasonal_intensity", "birthday_mmdd", "visualizer_style",
 ];
 /// No text preference comes close to this long.
 const MAX_TEXT: usize = 1000;

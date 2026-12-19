@@ -7,7 +7,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
-val appVersionName = providers.gradleProperty("COBHAM_VERSION_NAME").orElse("0.8.4").get()
+val appVersionName = providers.gradleProperty("COBHAM_VERSION_NAME").orElse("0.8.5").get()
 val appVersionCode = providers.gradleProperty("COBHAM_VERSION_CODE").orElse("1").get().toIntOrNull() ?: 1
 
 android {
