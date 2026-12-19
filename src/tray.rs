@@ -121,6 +121,21 @@ impl Tray {
         }
     }
 
+    /// Update the tray icon bitmap (e.g. when the user changes app icon or seasonal theme).
+    pub fn set_rgba(&mut self, img: image::RgbaImage) {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let (w, h) = img.dimensions();
+            if let Ok(ti) = tray_icon::Icon::from_rgba(img.into_raw(), w, h) {
+                let _ = self.icon.icon.set_icon(Some(ti));
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = gtk_thread::show(img);
+        }
+    }
+
     /// Say "Hide YT Music" while the window is on screen, else "Show YT Music".
     pub fn set_shown(&mut self, shown: bool) {
         if shown == self.shown {

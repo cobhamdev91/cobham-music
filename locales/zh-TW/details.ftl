@@ -39,3 +39,5 @@ backend-channel-not-saved = 無法儲存頻道選擇
 status-another-channel = 另一個頻道
 audio-no-device = 沒有可用的音訊輸出裝置
 audio-seek-failed = 跳轉失敗：{ $error }
+
+backend-cookie-no-sapisid = 這些 Cookie 不包含 SAPISID，並非來自已登入的工作階段；請重新登入

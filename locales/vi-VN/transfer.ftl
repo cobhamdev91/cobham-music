@@ -158,3 +158,74 @@ transfer-error-no-songs = Danh sách phát Spotify đó không có bài hát nà
 transfer-error-library-sign-in = Spotify không trả về thư viện của bạn; hãy đăng nhập lại Spotify
 transfer-error-liked-sign-in = Spotify không trả về Bài hát đã thích; hãy đăng nhập lại Spotify
 transfer-error-expired = Phiên đăng nhập Spotify của bạn đã hết hạn. Hãy đăng nhập lại Spotify
+
+transfer-start-batch = Bắt đầu { $count } lượt chuyển
+transfer-batch-destination = Mỗi danh sách phát sẽ tạo một danh sách riêng tư riêng. Bài hát đã thích trên Spotify sẽ chuyển vào Nhạc đã thích trên YouTube Music.
+transfer-batch-sequence = Các lượt chuyển chạy lần lượt và tạm dừng khi có bài cần xem lại.
+transfer-batch-pending = { $count ->
+    [one] 1 lượt chuyển đang chờ
+   *[other] { $count } lượt chuyển đang chờ
+}
+transfer-sp-dc-desc = Dán cookie sp_dc từ open.spotify.com trong trình duyệt của bạn.
+transfer-paste-sp-dc = Dán cookie sp_dc
+transfer-sp-dc-instructions = Mở open.spotify.com trong trình duyệt và mở công cụ dành cho nhà phát triển (F12, hoặc ⌥⌘I trên Mac). Trong Application (Storage trên Firefox) › Cookies, sao chép giá trị sp_dc.
+transfer-sp-dc-hint = Giá trị cookie sp_dc
+transfer-open-playlist-part = Mở phần { $part }
+transfer-batch-complete = Đã hoàn tất chuyển hàng loạt
+sync-title = Danh sách phát đã đồng bộ
+sync-keep = Giữ đồng bộ
+sync-keep-desc = Các bài mới thêm trên Spotify sau này cũng sẽ được thêm vào đây.
+sync-check-now = Kiểm tra ngay
+sync-open-playlist = Mở danh sách phát
+sync-stop = Dừng đồng bộ
+sync-review = Xem lại
+sync-use-sign-in = Dùng phiên đăng nhập này
+sync-other-sign-in = Được tạo bằng phiên đăng nhập YouTube Music khác
+sync-checking = Đang kiểm tra Spotify…
+sync-up-to-date = Đã cập nhật mới nhất
+sync-never-checked = chưa kiểm tra lần nào
+sync-checked-now = vừa kiểm tra xong
+sync-checked-minutes = kiểm tra { $count } phút trước
+sync-checked-hours = { $count ->
+    [one] kiểm tra 1 giờ trước
+   *[other] kiểm tra { $count } giờ trước
+}
+sync-checked-days = { $count ->
+    [one] kiểm tra hôm qua
+   *[other] kiểm tra { $count } ngày trước
+}
+sync-added = { $count ->
+    [one] Đã thêm 1 bài hát
+   *[other] Đã thêm { $count } bài hát
+}
+sync-to-review = { $count ->
+    [one] 1 bài mới cần xem lại
+   *[other] { $count } bài mới cần xem lại
+}
+sync-nothing-to-review = Không có bài hát nào đang chờ xem lại
+sync-error-other-account = Danh sách phát này được đồng bộ bằng phiên đăng nhập YouTube Music khác
+sync-paused-sign-in = Tạm dừng · hãy đăng nhập lại Spotify
+sync-unreadable = Không đọc được: danh sách phát Spotify đã bị xóa hoặc chuyển sang riêng tư
+sync-playlist-gone = Danh sách phát YouTube Music đã bị xóa
+sync-needs-you = Cần kiểm tra
+sync-notice = { $count ->
+    [one] Đã thêm 1 bài hát vào { $name }
+   *[other] Đã thêm { $count } bài hát vào { $name }
+}
+sync-auto = Kiểm tra danh sách đã đồng bộ
+sync-auto-desc = Tự tìm bài mới trên Spotify khi ứng dụng đang mở.
+sync-auto-off = Tắt
+sync-auto-start = Khi mở ứng dụng
+sync-auto-hours = Mỗi 6 giờ
+sync-remove = Xóa bài đã bị xóa trên Spotify
+sync-removed = { $count ->
+    [one] Đã xóa 1 bài hát
+   *[other] Đã xóa { $count } bài hát
+}
+sync-notice-removed = { $count ->
+    [one] Đã xóa 1 bài hát khỏi { $name }
+   *[other] Đã xóa { $count } bài hát khỏi { $name }
+}
+sync-error-empty = Spotify trả về danh sách trống nên chưa có bài nào bị xóa
+sync-error-remove = Không thể xóa bài hát khỏi danh sách phát YouTube Music
+sync-tag = Đồng bộ từ Spotify

@@ -46,3 +46,23 @@ discord-view-album = 查看專輯
 status-kept-downloaded = 已設為保留下載：加入這個播放清單的歌也會一起下載
 status-not-kept-downloaded = 已不再保留下載。已經下載的歌會留著
 status-resumed-at = 從上次停下的地方繼續，在 { $time }
+
+status-speed-dial-pinned = 已釘選至再次聆聽
+status-speed-dial-unpinned = 已取消釘選自再次聆聽
+status-hidden-from-sidebar = 已從側邊欄隱藏。可在媒體庫 › 播放清單選單中重新顯示。
+status-monthly-audience = { $count ->
+    [one] { $shown } 位月聽眾
+   *[other] { $shown } 位月聽眾
+}
+status-kept-cleaned-up = { $count ->
+    [one] 已刪除 1 首移出保留播放清單的歌曲
+   *[other] 已刪除 { $count } 首移出保留播放清單的歌曲
+}
+status-settings-exported = 設定已匯出
+status-settings-export-failed = 無法匯出設定：{ $error }
+status-settings-imported = 設定已匯入，正在重新啟動…
+status-settings-not-a-settings-file = 這不是本應用程式的設定檔，或檔案已損毀。未作任何變更。
+status-settings-from-newer-app = 該設定檔來自較新版本的應用程式。請先更新應用程式。未作任何變更。
+status-settings-file-empty = 該設定檔不包含任何設定。未作任何變更。
+status-settings-file-unreadable = 無法讀取該檔案。未作任何變更。
+status-settings-bad-value = 該設定檔中「{ $setting }」的值無效。未作任何變更。

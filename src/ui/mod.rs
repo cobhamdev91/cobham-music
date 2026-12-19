@@ -2822,6 +2822,7 @@ impl eframe::App for App {
         recognize::inline(self, &ctx);
         shell::toast(self, &ctx, now);
         crate::seasonal::paint_overlay(&ctx, &self.seasonal, now, self.anim_speed >= theme::ANIM_OFF);
+        self.sync_os_icon(&ctx);
 
         // Full screen may have come or gone this frame, and the buttons go with it.
         titlebar::set_fullscreen(&ctx, self.fullscreen);

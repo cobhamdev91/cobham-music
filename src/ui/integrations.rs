@@ -332,29 +332,43 @@ impl App {
         }
     }
 
+    /// Apply the chosen app icon + current seasonal overlay to OS window/taskbar/tray.
+    pub(crate) fn sync_os_icon(&mut self, ctx: &egui::Context) {
+        let occ = crate::seasonal::active_occasion_id(ctx);
+        let key = (self.app_icon, occ.clone());
+        let id = egui::Id::unique("os-icon-applied");
+        let prev = ctx.data(|d| d.get_temp::<(&'static str, Option<String>)>(id));
+        if prev.as_ref() == Some(&key) {
+            return;
+        }
+        ctx.data_mut(|d| d.insert_temp(id, key));
+        let v = crate::appicon::get(self.app_icon);
+        let occ_ref = occ.as_deref();
+        if cfg!(windows) {
+            crate::appicon::set_window_icon_seasonal(v, occ_ref);
+        } else if let Some(icon) = crate::appicon::icon_data_seasonal(v, occ_ref) {
+            #[cfg(target_os = "macos")]
+            crate::dock_icon::set(&icon);
+            #[cfg(not(target_os = "macos"))]
+            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(icon))));
+        }
+        if let Some(tray) = &mut self.tray
+            && let Some(img) = crate::appicon::rgba_seasonal(v, 32, occ_ref)
+        {
+            tray.set_rgba(img);
+        }
+    }
+
     /// Switch the window, tray and shortcuts to another icon.
     pub(crate) fn set_app_icon(&mut self, ctx: &egui::Context, id: &'static str) {
         if id == self.app_icon {
             return;
         }
         self.app_icon = id;
-        let v = crate::appicon::get(id);
         crate::appicon::save(self.backend.data_dir(), id);
-        if cfg!(windows) {
-            crate::appicon::set_window_icon(v);
-        } else if let Some(icon) = v.icon_data() {
-            // winit ignores the window icon on macOS; the Dock takes the application's.
-            #[cfg(target_os = "macos")]
-            {
-                let _ = ctx;
-                crate::dock_icon::set(&icon);
-            }
-            #[cfg(not(target_os = "macos"))]
-            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(icon))));
-        }
+        ctx.data_mut(|d| d.remove::<(&'static str, Option<String>)>(egui::Id::unique("os-icon-applied")));
+        self.sync_os_icon(ctx);
         crate::appicon::sync_shortcuts(id, self.backend.data_dir());
-        // `tray_window` makes it again with the new icon.
-        self.tray = None;
         log::info!("app icon: {id}");
     }
 

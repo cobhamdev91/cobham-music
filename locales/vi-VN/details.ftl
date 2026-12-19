@@ -39,3 +39,5 @@ backend-channel-not-saved = Không lưu được lựa chọn kênh
 status-another-channel = kênh khác
 audio-no-device = Không có thiết bị xuất âm thanh
 audio-seek-failed = Tua thất bại: { $error }
+
+backend-cookie-no-sapisid = các cookie này không chứa SAPISID nên không phải từ phiên đã đăng nhập; hãy đăng nhập lại

@@ -220,13 +220,13 @@ mod tests {
     /// no longer there is the theme's again.
     #[test]
     fn the_lyrics_look_is_the_themes_unless_another_is_picked() {
-        let theme = crate::preset::get("classic");
-        let spicy = crate::preset::get("spicy-for-ytm");
-        assert_eq!(spicy.id, "spicy-for-ytm");
+        let theme = crate::preset::get("cobham-music");
+        let alt = crate::preset::get("lyric-glow");
+        assert_eq!(alt.id, "lyric-glow");
         let p = Prefs::load(&|_| None);
         assert!(p.look.is_none() && std::ptr::eq(p.style(theme), &theme.lyrics));
-        let p = Prefs::load(&|k| (k == "lyric_look").then(|| "spicy-for-ytm".to_owned()));
-        assert!(std::ptr::eq(p.style(theme), &spicy.lyrics));
+        let p = Prefs::load(&|k| (k == "lyric_look").then(|| "lyric-glow".to_owned()));
+        assert!(std::ptr::eq(p.style(theme), &alt.lyrics));
         let p = Prefs::load(&|k| (k == "lyric_look").then(|| "gone".to_owned()));
         assert!(p.look.is_none());
     }

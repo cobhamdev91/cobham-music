@@ -93,3 +93,7 @@ ui-newest-first = 最新在前
 ui-oldest-first = 最舊在前
 ui-recent = 最近
 ui-search-filter = 搜尋…
+
+ui-resume = 繼續
+ui-resume-from = 從 { $title } 繼續
+ui-preview-album-cover = 預覽專輯封面

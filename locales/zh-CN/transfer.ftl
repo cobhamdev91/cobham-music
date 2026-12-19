@@ -158,3 +158,74 @@ transfer-error-no-songs = 该 Spotify 播放列表没有歌曲
 transfer-error-library-sign-in = Spotify 未返回您的音乐库；请重新登录 Spotify
 transfer-error-liked-sign-in = Spotify 未返回喜欢的歌曲；请重新登录 Spotify
 transfer-error-expired = 您的 Spotify 登录已过期。请重新登录 Spotify
+
+transfer-start-batch = 开始 { $count } 项传输
+transfer-batch-destination = 每个播放列表都会创建单独的私密播放列表。Spotify 喜欢的歌曲会转移到 YouTube Music 喜欢的音乐。
+transfer-batch-sequence = 传输将依次进行，遇到需要人工核对的匹配项时暂停。
+transfer-batch-pending = { $count ->
+    [one] 1 项传输排队中
+   *[other] { $count } 项传输排队中
+}
+transfer-sp-dc-desc = 从浏览器粘贴 open.spotify.com 的 sp_dc Cookie。
+transfer-paste-sp-dc = 粘贴 sp_dc Cookie
+transfer-sp-dc-instructions = 在浏览器打开 open.spotify.com 并打开开发者工具（F12，Mac 上为 ⌥⌘I）。在 Application（Firefox 为 Storage）› Cookies 中复制 sp_dc 的值。
+transfer-sp-dc-hint = sp_dc Cookie 值
+transfer-open-playlist-part = 打开第 { $part } 部分
+transfer-batch-complete = 批量传输完成
+sync-title = 已同步的播放列表
+sync-keep = 保持同步
+sync-keep-desc = 之后在 Spotify 添加的歌曲也会同步到这里。
+sync-check-now = 立即检查
+sync-open-playlist = 打开播放列表
+sync-stop = 停止同步
+sync-review = 核对
+sync-use-sign-in = 使用此登录状态
+sync-other-sign-in = 由另一个 YouTube Music 登录账号创建
+sync-checking = 正在检查 Spotify…
+sync-up-to-date = 已是最新
+sync-never-checked = 尚未检查
+sync-checked-now = 刚刚检查
+sync-checked-minutes = { $count } 分钟前检查
+sync-checked-hours = { $count ->
+    [one] 1 小时前检查
+   *[other] { $count } 小时前检查
+}
+sync-checked-days = { $count ->
+    [one] 昨天检查
+   *[other] { $count } 天前检查
+}
+sync-added = { $count ->
+    [one] 已添加 1 首歌曲
+   *[other] 已添加 { $count } 首歌曲
+}
+sync-to-review = { $count ->
+    [one] 1 首新歌曲需要核对
+   *[other] { $count } 首新歌曲需要核对
+}
+sync-nothing-to-review = 没有等待核对的歌曲
+sync-error-other-account = 此播放列表与另一个 YouTube Music 登录账号同步
+sync-paused-sign-in = 已暂停 · 请重新登录 Spotify
+sync-unreadable = 无法读取：Spotify 播放列表已被删除或设为私密
+sync-playlist-gone = YouTube Music 播放列表已被删除
+sync-needs-you = 需要处理
+sync-notice = { $count ->
+    [one] 已向 { $name } 添加 1 首歌曲
+   *[other] 已向 { $name } 添加 { $count } 首歌曲
+}
+sync-auto = 检查已同步的播放列表
+sync-auto-desc = 应用打开时查找 Spotify 中的新歌曲。
+sync-auto-off = 关闭
+sync-auto-start = 应用启动时
+sync-auto-hours = 每 6 小时
+sync-remove = 移除在 Spotify 中已删除的歌曲
+sync-removed = { $count ->
+    [one] 已移除 1 首歌曲
+   *[other] 已移除 { $count } 首歌曲
+}
+sync-notice-removed = { $count ->
+    [one] 已从 { $name } 移除 1 首歌曲
+   *[other] 已从 { $name } 移除 { $count } 首歌曲
+}
+sync-error-empty = Spotify 返回空播放列表，未移除任何歌曲
+sync-error-remove = 无法从 YouTube Music 播放列表中移除歌曲
+sync-tag = 同步自 Spotify

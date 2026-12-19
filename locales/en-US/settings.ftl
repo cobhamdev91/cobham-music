@@ -383,15 +383,15 @@ settings-app-icon = App icon
 settings-preview = Preview
 settings-preview-desc = How it looks on the taskbar and in the tray.
 settings-app-icon-named = App icon: { $name }
-# The app icons' names. "YT Music" and "Fluent" stay as they are.
-settings-app-icon-classic = Classic
-settings-app-icon-smile-ring = Smile ring
-settings-app-icon-rust-gear = Rust gear
-settings-app-icon-waveform = Waveform
-settings-app-icon-record = Record
-settings-app-icon-lit-line = Lit line
-settings-app-icon-duet = Duet
-settings-app-icon-warp = Warp
+# The app icons' names. "Crimson" and "Sunset" stay as they are.
+settings-app-icon-classic = Cobham
+settings-app-icon-smile-ring = Pearl
+settings-app-icon-rust-gear = Copper
+settings-app-icon-waveform = Emerald
+settings-app-icon-record = Graphite
+settings-app-icon-lit-line = Amber
+settings-app-icon-duet = Ocean
+settings-app-icon-warp = Aurora
 
 ## Connections
 
@@ -692,3 +692,5 @@ settings-seasonal-birthday = My birthday
 settings-seasonal-birthday-desc = Kept strictly on this device. Celebrates your birthday with floating confetti.
 settings-seasonal-birthday-unset = Off
 settings-seasonal-lunar-today = VN Lunar Calendar
+
+settings-app-icon-note-taskbar = A pinned taskbar icon can take a moment to catch up.

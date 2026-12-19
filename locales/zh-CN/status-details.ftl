@@ -46,3 +46,23 @@ discord-view-album = 查看相册
 status-kept-downloaded = 保持已下载：加入此播放列表的歌曲也会下载
 status-not-kept-downloaded = 不再保持已下载。已经下载的歌曲还在
 status-resumed-at = 从上次停下的地方继续，在 { $time }
+
+status-speed-dial-pinned = 已固定到再次收听
+status-speed-dial-unpinned = 已取消固定自再次收听
+status-hidden-from-sidebar = 已从侧边栏隐藏。可在媒体库 › 播放列表菜单中重新显示。
+status-monthly-audience = { $count ->
+    [one] { $shown } 位月听众
+   *[other] { $shown } 位月听众
+}
+status-kept-cleaned-up = { $count ->
+    [one] 已删除 1 首移出保留播放列表的歌曲
+   *[other] 已删除 { $count } 首移出保留播放列表的歌曲
+}
+status-settings-exported = 设置已导出
+status-settings-export-failed = 无法导出设置：{ $error }
+status-settings-imported = 设置已导入，正在重启…
+status-settings-not-a-settings-file = 这不是本应用的设置文件，或文件已损坏。未作任何更改。
+status-settings-from-newer-app = 该设置文件来自更新版本的应用。请先更新应用。未作任何更改。
+status-settings-file-empty = 该设置文件不包含任何设置。未作任何更改。
+status-settings-file-unreadable = 无法读取该文件。未作任何更改。
+status-settings-bad-value = 该设置文件中“{ $setting }”的值无效。未作任何更改。

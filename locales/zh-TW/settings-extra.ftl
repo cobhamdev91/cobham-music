@@ -19,3 +19,8 @@ extra-shortcuts-blocked = 系統不允許 Cobham Music 設定快速鍵。
 extra-unavailable-here = 在這裡無法使用
 extra-shortcut-app-conflict = 可能有別的應用程式也在用這組快速鍵
 extra-reset = 重設
+
+extra-shortcut-clear = 清除
+extra-shortcuts-on = 使用系統全域快捷鍵
+extra-shortcuts-focused = 僅在此視窗位於前景時生效
+extra-shortcuts-focused-desc = 其他應用程式位於前景時將由其接收這些按鍵。顯示或隱藏視窗仍可使用。

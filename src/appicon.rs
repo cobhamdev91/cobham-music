@@ -30,7 +30,7 @@ pub const CLASSIC: &str = "classic";
 
 pub static ALL: &[Variant] = &[
     Variant { id: CLASSIC, label: || crate::tr!("settings-app-icon-classic"), ico: include_bytes!("../assets/icon/icon.ico"), badge: include_bytes!("../site/badge/classic.png") },
-    variant!("official", || "YT Music"),
+    variant!("official", || "Crimson"),
     variant!("smilering", || crate::tr!("settings-app-icon-smile-ring")),
     variant!("gear", || crate::tr!("settings-app-icon-rust-gear")),
     variant!("wave", || crate::tr!("settings-app-icon-waveform")),
@@ -38,7 +38,7 @@ pub static ALL: &[Variant] = &[
     variant!("lyrics", || crate::tr!("settings-app-icon-lit-line")),
     variant!("duet", || crate::tr!("settings-app-icon-duet")),
     variant!("kawarp", || crate::tr!("settings-app-icon-warp")),
-    variant!("fluent", || "Fluent"),
+    variant!("fluent", || "Sunset"),
 ];
 
 /// Where the website serves the icons' badges (`site/badge`).
@@ -97,9 +97,8 @@ const ICON_CANVAS: u32 = 256;
 /// Apple's icon grid puts the body at about 80% of the canvas (824 of 1024 px); the other icons
 /// are full-bleed squares, so they shrink to this.
 const DOCK_BODY: u32 = 208;
-/// The classic logo is already padded inside its canvas and wider than tall (about 242 px of 256
-/// wide), so it shrinks by 0.85 to land at the same visible width as the others.
-const CLASSIC_BODY: u32 = 218;
+/// The classic logo is now a full-bleed squircle matching every other variant.
+const CLASSIC_BODY: u32 = DOCK_BODY;
 
 /// `img` shrunk to `body` px square and centered on a transparent canvas of its own size.
 fn inset(img: &image::RgbaImage, body: u32) -> image::RgbaImage {
@@ -140,11 +139,33 @@ pub fn save(data_dir: &Path, id: &str) {
 }
 
 /// Show `v` on the window: its title bar (small icon) and taskbar button (big icon).
-/// egui's icon command only sets the small one, so the taskbar kept the old icon.
+/// Optionally composites a seasonal occasion overlay (`winter`, `christmas`, etc.).
 #[cfg_attr(not(windows), allow(unused_variables))]
 pub fn set_window_icon(v: &Variant) {
     #[cfg(windows)]
-    window::set(v);
+    window::set(v, None);
+}
+
+#[cfg_attr(not(windows), allow(unused_variables))]
+pub fn set_window_icon_seasonal(v: &Variant, occasion_id: Option<&str>) {
+    #[cfg(windows)]
+    window::set(v, occasion_id);
+}
+
+/// Build an `RgbaImage` for `v` at `size` px with an optional seasonal overlay.
+pub fn rgba_seasonal(v: &Variant, size: u32, occasion_id: Option<&str>) -> Option<image::RgbaImage> {
+    let mut img = v.rgba(size)?;
+    if let Some(id) = occasion_id {
+        crate::seasonal::apply_logo_overlay_rgba(&mut img, id);
+    }
+    Some(img)
+}
+
+/// Build `egui::IconData` for `v` with an optional seasonal overlay.
+pub fn icon_data_seasonal(v: &Variant, occasion_id: Option<&str>) -> Option<egui::IconData> {
+    let img = rgba_seasonal(v, ICON_CANVAS, occasion_id)?;
+    let img = if cfg!(target_os = "macos") { inset(&img, v.dock_body()) } else { img };
+    Some(egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() })
 }
 
 /// The main window's handle, from `main`.
@@ -170,7 +191,7 @@ mod window {
     /// The icons set last (as raw handles), destroyed once replaced.
     static OURS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
-    pub fn set(v: &Variant) {
+    pub fn set(v: &Variant, occasion_id: Option<&str>) {
         let Some(&h) = WINDOW.get() else { return };
         let hwnd = HWND(h as *mut _);
         let mut made = Vec::new();
@@ -179,8 +200,18 @@ mod window {
         unsafe {
             let dpi = GetDpiForWindow(hwnd);
             for (kind, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
-                let px = GetSystemMetricsForDpi(metric, dpi).max(16);
-                match CreateIconFromResourceEx(v.png(px as u32), true, 0x0003_0000, px, px, LR_DEFAULTCOLOR) {
+                let px = GetSystemMetricsForDpi(metric, dpi).max(16) as u32;
+                let png_bytes = if let Some(id) = occasion_id
+                    && let Some(mut img) = v.rgba(px)
+                {
+                    crate::seasonal::apply_logo_overlay_rgba(&mut img, id);
+                    let mut buf = Vec::new();
+                    let _ = img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png);
+                    buf
+                } else {
+                    v.png(px).to_vec()
+                };
+                match CreateIconFromResourceEx(&png_bytes, true, 0x0003_0000, px as i32, px as i32, LR_DEFAULTCOLOR) {
                     Ok(icon) => {
                         SendMessageW(hwnd, WM_SETICON, Some(WPARAM(kind as usize)), Some(LPARAM(icon.0 as isize)));
                         made.push(icon.0 as usize);

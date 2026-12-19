@@ -46,3 +46,23 @@ discord-view-album = Xem album
 status-kept-downloaded = Giữ đã tải: bài thêm vào danh sách phát này cũng được tải
 status-not-kept-downloaded = Không còn giữ đã tải. Bài đã tải vẫn còn
 status-resumed-at = Tiếp từ chỗ bạn dừng, tại { $time }
+
+status-speed-dial-pinned = Đã ghim vào Nghe lại
+status-speed-dial-unpinned = Đã bỏ ghim khỏi Nghe lại
+status-hidden-from-sidebar = Đã ẩn khỏi thanh bên. Hiện lại từ menu của nó trong Thư viện › Danh sách phát.
+status-monthly-audience = { $count ->
+    [one] { $shown } người nghe hàng tháng
+   *[other] { $shown } người nghe hàng tháng
+}
+status-kept-cleaned-up = { $count ->
+    [one] Đã xóa 1 bài hát rời khỏi danh sách giữ ngoại tuyến
+   *[other] Đã xóa { $count } bài hát rời khỏi danh sách giữ ngoại tuyến
+}
+status-settings-exported = Đã xuất cài đặt
+status-settings-export-failed = Không thể xuất cài đặt: { $error }
+status-settings-imported = Đã nhập cài đặt. Đang khởi động lại…
+status-settings-not-a-settings-file = Đây không phải tệp cài đặt của ứng dụng hoặc tệp bị hỏng. Chưa có gì thay đổi.
+status-settings-from-newer-app = Cài đặt này từ phiên bản ứng dụng mới hơn. Hãy cập nhật trước. Chưa có gì thay đổi.
+status-settings-file-empty = Tệp cài đặt này không chứa tùy chọn nào. Chưa có gì thay đổi.
+status-settings-file-unreadable = Không thể đọc tệp đó. Chưa có gì thay đổi.
+status-settings-bad-value = Tệp cài đặt có giá trị không hợp lệ cho “{ $setting }”. Chưa có gì thay đổi.
