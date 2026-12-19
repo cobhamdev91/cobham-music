@@ -200,5 +200,90 @@ class TestIosLogoIntegration(unittest.TestCase):
         self.assertNotIn("5 alternate app icons", wf)
 
 
+class TestAndroidLogoIntegration(unittest.TestCase):
+    """Validates Android manifest aliases, adaptive preview decoupling, 15 overlays, and UI wiring."""
+
+    def test_android_manifest_declares_all_10_activity_aliases_cleanly(self) -> None:
+        manifest_path = REPO_ROOT / "android/app/src/main/AndroidManifest.xml"
+        root = ET.parse(manifest_path).getroot()
+        ns = "{http://schemas.android.com/apk/res/android}"
+        app = root.find("application")
+        self.assertIsNotNone(app)
+        aliases = app.findall("activity-alias")
+        self.assertEqual(len(aliases), 10, f"Expected 10 activity-alias entries, found {len(aliases)}")
+
+        expected = {
+            ".LauncherDefault": ("true", "@mipmap/ic_launcher"),
+            ".LauncherCrimson": ("false", "@mipmap/ic_launcher_crimson"),
+            ".LauncherPearl": ("false", "@mipmap/ic_launcher_pearl"),
+            ".LauncherCopper": ("false", "@mipmap/ic_launcher_copper"),
+            ".LauncherEmerald": ("false", "@mipmap/ic_launcher_emerald"),
+            ".LauncherObsidian": ("false", "@mipmap/ic_launcher_obsidian"),
+            ".LauncherGold": ("false", "@mipmap/ic_launcher_gold"),
+            ".LauncherOcean": ("false", "@mipmap/ic_launcher_ocean"),
+            ".LauncherAurora": ("false", "@mipmap/ic_launcher_aurora"),
+            ".LauncherSunset": ("false", "@mipmap/ic_launcher_sunset"),
+        }
+        seen = {}
+        for a in aliases:
+            name = a.attrib.get(f"{ns}name")
+            enabled = a.attrib.get(f"{ns}enabled")
+            icon = a.attrib.get(f"{ns}icon")
+            round_icon = a.attrib.get(f"{ns}roundIcon")
+            self.assertEqual(icon, round_icon, f"Alias {name} icon != roundIcon")
+            seen[name] = (enabled, icon)
+        self.assertEqual(seen, expected)
+
+    def test_app_icon_manager_uses_drawable_previews_never_adaptive_mipmaps(self) -> None:
+        src = (REPO_ROOT / "android/app/src/main/java/com/cobham/music/core/AppIconManager.kt").read_text(encoding="utf-8")
+        # Crucial: painterResource() crashes on AdaptiveIconDrawable XML in R.mipmap.*
+        self.assertNotIn("R.mipmap.", src, "AppIconManager must use R.drawable.icon_preview_*, never R.mipmap.*")
+        for slug in ["default", "crimson", "pearl", "copper", "emerald", "obsidian", "gold", "ocean", "aurora", "sunset"]:
+            self.assertIn(f"R.drawable.icon_preview_{slug}", src, f"Missing R.drawable.icon_preview_{slug}")
+        for alias in [
+            "com.cobham.music.LauncherDefault",
+            "com.cobham.music.LauncherCrimson",
+            "com.cobham.music.LauncherPearl",
+            "com.cobham.music.LauncherCopper",
+            "com.cobham.music.LauncherEmerald",
+            "com.cobham.music.LauncherObsidian",
+            "com.cobham.music.LauncherGold",
+            "com.cobham.music.LauncherOcean",
+            "com.cobham.music.LauncherAurora",
+            "com.cobham.music.LauncherSunset",
+        ]:
+            self.assertIn(alias, src, f"Missing alias {alias}")
+
+    def test_android_cobham_brand_logo_covers_all_15_occasions_unclipped(self) -> None:
+        logo_kt = REPO_ROOT / "android/app/src/main/java/com/cobham/music/ui/CobhamBrandLogo.kt"
+        self.assertTrue(logo_kt.is_file(), "Missing CobhamBrandLogo.kt")
+        text = logo_kt.read_text(encoding="utf-8")
+        self.assertIn("fun CobhamBrandLogo(", text)
+        self.assertIn("clip = false", text)
+        for occ in OCCASIONS_15:
+            with self.subTest(occasion=occ):
+                self.assertIn(f'"{occ}"', text, f"Occasion {occ} missing in CobhamBrandLogo.kt")
+
+    def test_android_l10n_has_all_10_icon_keys_across_all_4_languages(self) -> None:
+        src = (REPO_ROOT / "android/app/src/main/java/com/cobham/music/core/L10n.kt").read_text(encoding="utf-8")
+        self.assertIn("fun appIconName(", src)
+        for key in [
+            "icon_cobham", "icon_crimson", "icon_pearl", "icon_copper", "icon_emerald",
+            "icon_graphite", "icon_amber", "icon_ocean", "icon_aurora", "icon_sunset",
+        ]:
+            count = src.count(f'"{key}" to ')
+            self.assertEqual(count, 4, f"Expected key {key} in all 4 locale maps, found {count}")
+
+    def test_android_player_home_and_settings_wire_cobham_brand_logo(self) -> None:
+        player = (REPO_ROOT / "android/app/src/main/java/com/cobham/music/player/PlayerController.kt").read_text(encoding="utf-8")
+        home = (REPO_ROOT / "android/app/src/main/java/com/cobham/music/ui/HomeScreen.kt").read_text(encoding="utf-8")
+        settings = (REPO_ROOT / "android/app/src/main/java/com/cobham/music/ui/SettingsScreen.kt").read_text(encoding="utf-8")
+        self.assertIn("val appIconChoice: StateFlow<AppIconChoice>", player)
+        self.assertIn("fun setAppIcon(choice: AppIconChoice)", player)
+        self.assertIn("CobhamBrandLogo(", home)
+        self.assertIn("CobhamBrandLogo(", settings)
+        self.assertIn("L10n.appIconName(", settings)
+
+
 if __name__ == "__main__":
     unittest.main()
