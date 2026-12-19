@@ -68,6 +68,12 @@ pub enum Req {
     /// Act as another of them from now on: a brand channel's page id, or `None` for the
     /// account's own channel. `epoch`: the list's, picked from.
     SwitchChannel { page_id: Option<String>, epoch: u64 },
+    /// List all saved Google accounts (non-secret metadata only).
+    SavedAccounts,
+    /// Switch the active session to another saved Google account by `id`.
+    SwitchAccount { id: String },
+    /// Remove a saved Google account by `id` (signs out if it's the active one).
+    RemoveAccount { id: String },
     /// The queue another device left off with (YouTube Music's own cross-device queue).
     ServerQueue,
     SongRating { video_id: String, round: u64 },
@@ -191,6 +197,9 @@ impl Req {
             Req::Account => crate::tr!("settings-account"),
             Req::Channels => crate::tr!("settings-channel"),
             Req::SwitchChannel { .. } => crate::tr!("backend-channel-switch"),
+            Req::SavedAccounts => crate::tr!("settings-switch-account"),
+            Req::SwitchAccount { .. } => crate::tr!("backend-account-switch"),
+            Req::RemoveAccount { .. } => crate::tr!("settings-remove-account"),
             Req::ServerQueue => crate::tr!("ui-queue"),
             Req::SongRating { .. } => crate::tr!("backend-rating"),
             Req::Upload(_) => crate::tr!("nav-upload-music"),
@@ -237,7 +246,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::Segments { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::SavedAccounts | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::Segments { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. })
     }
 }
 
@@ -546,6 +555,10 @@ pub enum Resp {
     Channels(Channels),
     /// A `Req::SwitchChannel` is done (requests go as `epoch` now), or `error` says why it isn't.
     SwitchedChannel { page_id: Option<String>, epoch: u64, error: Option<String> },
+    /// Non-secret metadata for all saved Google accounts.
+    SavedAccounts(Vec<webmusic::SavedAccount>),
+    /// A `Req::SwitchAccount` is done, or `error` says why it isn't.
+    SwitchedAccount { name: Option<String>, error: Option<String> },
     ServerQueue(ytm::ServerQueue),
     /// Upload finished: how many files went up, and which failed.
     Uploaded { done: usize, failed: Vec<String> },
@@ -1342,6 +1355,19 @@ impl Backend {
         Ok(epoch)
     }
 
+    /// Switch to another saved Google account. Guarded by the same `LIKES` and `premium`
+    /// locks as `switch_channel` so in-flight writes never spill onto the new account.
+    async fn switch_account(&self, id: &str) -> anyhow::Result<Option<String>> {
+        let _likes = LIKES.try_lock().map_err(|_| anyhow::anyhow!(crate::tr!("backend-channel-wait-likes")))?;
+        let mut premium = self.premium.lock().await;
+        let name = self.api.switch_account(id)?;
+        *premium = Err(None);
+        drop(premium);
+        self.warm_signed_in();
+        log::info!("switched Google account");
+        Ok(name)
+    }
+
     async fn forget_session(&self) {
         self.api.sign_out();
         self.forget_signed_in().await;
@@ -1618,6 +1644,8 @@ impl Backend {
                 Req::Uploads => Resp::Uploads(ytm::uploads(api).await?),
                 Req::Account => {
                     let (name, photo) = ytm::account(api).await?;
+                    let saved = api.update_account_meta(name.as_deref(), photo.as_deref());
+                    let _ = self.tx.send(Resp::SavedAccounts(saved));
                     Resp::Account { name, photo }
                 }
                 Req::Channels => {
@@ -1632,6 +1660,24 @@ impl Backend {
                         Resp::SwitchedChannel { page_id, epoch, error: Some(e.to_string()) }
                     }
                 },
+                Req::SavedAccounts => Resp::SavedAccounts(api.saved_accounts()),
+                Req::SwitchAccount { id } => match self.switch_account(&id).await {
+                    Ok(name) => Resp::SwitchedAccount { name, error: None },
+                    Err(e) => {
+                        log::warn!("switching account failed: {e:#}");
+                        Resp::SwitchedAccount { name: None, error: Some(e.to_string()) }
+                    }
+                },
+                Req::RemoveAccount { id } => {
+                    let (was_active, list) = api.remove_saved_account(&id);
+                    if was_active {
+                        self.forget_signed_in().await;
+                        let _ = self.tx.send(Resp::SavedAccounts(list));
+                        Resp::LoggedIn(false)
+                    } else {
+                        Resp::SavedAccounts(list)
+                    }
+                }
                 Req::ServerQueue => match ytm::server_queue(api).await? {
                     Some(q) => Resp::ServerQueue(q),
                     None => return Ok(None),

@@ -56,6 +56,12 @@ settings-no-channel = { $name } (No channel)
 settings-another-channel = Another channel
 settings-channel-not-during-transfer = Not while a transfer runs
 settings-switching = Switching…
+settings-switch-account = Switch account
+settings-switch-account-desc = Keep multiple Google accounts signed in and switch between them instantly.
+settings-add-account = Add account
+settings-active-account = Active
+settings-switch = Switch
+settings-remove-account = Remove account
 
 ## Playback
 

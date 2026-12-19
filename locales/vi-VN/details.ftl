@@ -28,6 +28,7 @@ backend-session-expired = Đăng nhập YouTube của bạn đã hết hạn. Đ
 backend-empty-download = “{ $title }” không có bài hát nào để tải xuống
 backend-rating = Xếp hạng bài hát
 backend-channel-switch = Chuyển kênh
+backend-account-switch = Chuyển tài khoản
 backend-move-playlist = Di chuyển trong danh sách phát
 backend-remove-failed = Không gỡ được khỏi danh sách phát: { $error }
 backend-delete-playlist-failed = Không xóa được danh sách phát: { $error }

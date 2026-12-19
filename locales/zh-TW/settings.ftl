@@ -49,6 +49,12 @@ settings-no-channel = { $name }（沒有頻道）
 settings-another-channel = 另一個頻道
 settings-channel-not-during-transfer = 轉移執行時不能切換
 settings-switching = 切換中…
+settings-switch-account = 切換帳號
+settings-switch-account-desc = 保留多個已登入的 Google 帳號並即時切換。
+settings-add-account = 新增帳號
+settings-active-account = 使用中
+settings-switch = 切換
+settings-remove-account = 移除帳號
 
 ## Playback
 

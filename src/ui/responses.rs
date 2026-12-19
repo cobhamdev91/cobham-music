@@ -812,6 +812,21 @@ impl App {
                 self.account_avatar = photo.or(self.account_avatar.take());
             }
             Resp::Channels(c) => self.channels = Some(c),
+            Resp::SavedAccounts(list) => {
+                self.saved_accounts = list;
+                self.accounts_loaded = true;
+            }
+            Resp::SwitchedAccount { name, error } => {
+                self.switching_account = None;
+                match error {
+                    Some(e) => self.toast(e),
+                    None => {
+                        self.on_logged_in(true, now);
+                        let shown = name.unwrap_or_else(|| "YouTube Music".to_owned());
+                        self.toast(crate::tr!("status-switched-account", name = shown.as_str()));
+                    }
+                }
+            }
             Resp::SwitchedChannel { page_id, epoch, error } => {
                 let name = self.switching_to.take().unwrap_or_else(|| crate::tr!("status-another-channel").to_owned());
                 match error {
@@ -1202,6 +1217,7 @@ impl App {
             self.request_liked(false);
             self.backend.request(Req::Account);
         }
+        self.backend.request(Req::SavedAccounts);
         self.toast(if v { crate::tr!("status-signed-in") } else { crate::tr!("status-signed-out") });
     }
 
