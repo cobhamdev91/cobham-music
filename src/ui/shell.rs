@@ -3321,10 +3321,14 @@ mod tests {
     /// open sidebar has it at its top already (#414).
     #[test]
     fn the_apps_name_shows_once() {
-        let bar = crate::preset::all().iter().map(|p| &p.app.top_bar).find(|tb| tb.logo_in_bar).expect("a theme with the name in the bar");
-        assert!(logo_in_bar(bar, true, 1200.0));
-        assert!(!logo_in_bar(bar, false, 1200.0));
-        assert!(!logo_in_bar(bar, true, 500.0));
+        let bar = crate::preset::TopBarLook {
+            logo_in_bar: true,
+            logo_text: "Cobham Music".to_owned(),
+            ..Default::default()
+        };
+        assert!(logo_in_bar(&bar, true, 1200.0));
+        assert!(!logo_in_bar(&bar, false, 1200.0));
+        assert!(!logo_in_bar(&bar, true, 500.0));
     }
 
     /// A long translation of the autoplay toggle stays inside Up next: wider, it would push
