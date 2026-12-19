@@ -48,8 +48,10 @@ pub fn paint_app_icon(ui: &Ui, v: &crate::appicon::Variant, rect: Rect) {
     let px = (rect.width() * ui.ctx().pixels_per_point()).ceil() as u32;
     let png = v.png(px);
     egui::Image::from_bytes(format!("bytes://app-icon/{}-{}.png", v.id, png.len()), png)
-        .corner_radius(theme::corner((rect.width() * 0.22).min(8.0)))
         .paint_at(ui, rect);
+    if let Some(occ_id) = crate::seasonal::active_occasion_id(ui.ctx()) {
+        crate::seasonal::paint_logo_overlay(ui.painter(), rect, &occ_id);
+    }
 }
 
 /// [`galley`], read right to left or not as `base` says (`None`: by its first letter

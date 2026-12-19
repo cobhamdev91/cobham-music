@@ -93,3 +93,7 @@ ui-newest-first = Mới nhất trước
 ui-oldest-first = Cũ nhất trước
 ui-recent = Gần đây
 ui-search-filter = Tìm kiếm…
+
+ui-resume = Tiếp tục
+ui-resume-from = Tiếp tục từ { $title }
+ui-preview-album-cover = Xem trước bìa album

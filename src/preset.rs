@@ -2067,7 +2067,7 @@ pub fn hex(s: &str) -> Option<Color32> {
 
 const FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/theme_presets.rs"));
 
-/// Every theme: the app's own and Classic first, then the rest by name.
+/// Every theme: the app's own first, then the rest by name.
 pub fn all() -> &'static [Preset] {
     static ALL: OnceLock<Vec<Preset>> = OnceLock::new();
     ALL.get_or_init(|| {
@@ -2083,8 +2083,7 @@ pub fn all() -> &'static [Preset] {
             .collect();
         let rank = |p: &Preset| match p.id.as_str() {
             DEFAULT_ID => 0,
-            "classic" => 1,
-            _ => 2,
+            _ => 1,
         };
         v.sort_by_key(|p| (rank(p), p.name.to_lowercase()));
         v
@@ -2139,7 +2138,6 @@ mod tests {
         assert_eq!(all().len(), FILES.len());
         assert_eq!(get("nope").id, DEFAULT_ID);
         assert_eq!(all()[0].id, DEFAULT_ID);
-        assert_eq!(all()[1].id, "classic");
     }
 
     /// Every theme has a cover for its card in Settings.

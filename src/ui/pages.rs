@@ -3678,7 +3678,7 @@ fn settings_seasonal(app: &mut App, ui: &mut Ui) {
         if lunar.is_leap { "*" } else { "" }
     );
 
-    settings_section(ui, tr!("settings-seasonal"), Some(tr!("settings-seasonal-desc")), Some(&lunar_badge), |ui| {
+    settings_section(ui, tr!("settings-seasonal"), Some(&lunar_badge), Some(tr!("settings-seasonal-desc")), |ui| {
         let mode_label = |m: SeasonalMode| match m {
             SeasonalMode::Auto => tr!("settings-seasonal-mode-auto"),
             SeasonalMode::Manual => tr!("settings-seasonal-mode-manual"),
@@ -4265,9 +4265,9 @@ fn settings_app_icon(app: &mut App, ui: &mut Ui) {
     let (what, more) = if cfg!(target_os = "linux") {
         (tr!("settings-app-icon-note-linux"), "")
     } else {
-        (tr!("settings-app-icon-note"), " A pinned taskbar icon can take a moment to catch up.")
+        (tr!("settings-app-icon-note"), tr!("settings-app-icon-note-taskbar"))
     };
-    settings_section(ui, tr!("settings-app-icon"), Some(crate::appicon::get(app.app_icon).name()), Some(&format!("{what}.{more}")), |ui| {
+    settings_section(ui, tr!("settings-app-icon"), Some(crate::appicon::get(app.app_icon).name()), Some(&if more.is_empty() { format!("{what}.") } else { format!("{what}. {more}") }), |ui| {
         if filter_show(ui, what) {
             ui.add_space(14.0);
             app_icons(app, ui);
