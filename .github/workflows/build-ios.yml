@@ -202,7 +202,7 @@ jobs:
               "version": app_ver,
               "buildVersion": str(build_num),
               "date": now_iso,
-              "localizedDescription": f"Build {build_num} ({short_sha}) — unified 5-tab navigation (Explore + Library/Downloads), 5 alternate app icons, Spotify playlist sync, synced lyrics, offline downloads, and SideStore auto-updates.",
+              "localizedDescription": f"Build {build_num} ({short_sha}) — unified 5-tab navigation (Explore + Library/Downloads), 10 alternate app icons, live seasonal logo overlays, Spotify playlist sync, synced lyrics, offline downloads, and SideStore auto-updates.",
               "downloadURL": f"https://github.com/{repo}/releases/download/{tag}/CobhamMusic-iOS.ipa",
               "size": size,
               "sha256": sha256,

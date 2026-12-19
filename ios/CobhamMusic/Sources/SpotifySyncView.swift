@@ -3,31 +3,47 @@ import UIKit
 import WebKit
 
 enum AppIconOption: String, CaseIterable, Identifiable {
-    case classic = "default"
-    case obsidian = "obsidian"
-    case ocean = "ocean"
+    case cobham = "default"
+    case crimson = "crimson"
+    case pearl = "pearl"
+    case copper = "copper"
     case emerald = "emerald"
-    case gold = "gold"
+    case graphite = "obsidian"
+    case amber = "gold"
+    case ocean = "ocean"
+    case aurora = "aurora"
+    case sunset = "sunset"
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
-        case .classic: return "Classic"
-        case .obsidian: return "Obsidian"
-        case .ocean: return "Ocean"
+        case .cobham: return "Cobham"
+        case .crimson: return "Crimson"
+        case .pearl: return "Pearl"
+        case .copper: return "Copper"
         case .emerald: return "Emerald"
-        case .gold: return "Gold Vinyl"
+        case .graphite: return "Graphite"
+        case .amber: return "Amber"
+        case .ocean: return "Ocean"
+        case .aurora: return "Aurora"
+        case .sunset: return "Sunset"
         }
     }
 
+    /// Maps to Xcode `.appiconset` names while preserving all 5 legacy alternate icon names.
     var alternateIconName: String? {
         switch self {
-        case .classic: return nil
-        case .obsidian: return "AppIconObsidian"
-        case .ocean: return "AppIconOcean"
+        case .cobham: return nil
+        case .crimson: return "AppIconCrimson"
+        case .pearl: return "AppIconPearl"
+        case .copper: return "AppIconCopper"
         case .emerald: return "AppIconEmerald"
-        case .gold: return "AppIconGold"
+        case .graphite: return "AppIconObsidian"
+        case .amber: return "AppIconGold"
+        case .ocean: return "AppIconOcean"
+        case .aurora: return "AppIconAurora"
+        case .sunset: return "AppIconSunset"
         }
     }
 
@@ -37,14 +53,13 @@ enum AppIconOption: String, CaseIterable, Identifiable {
 
     static var current: AppIconOption {
         let active = UIApplication.shared.alternateIconName
-        return allCases.first(where: { $0.alternateIconName == active }) ?? .classic
+        return allCases.first(where: { $0.alternateIconName == active }) ?? .cobham
     }
 }
 
 /// Reusable iOS SwiftUI App Icon switcher embedded in Settings -> Themes.
 struct AppIconPickerSection: View {
     @EnvironmentObject private var player: AudioPlayerManager
-    @State private var selected: AppIconOption = .current
     @State private var errorMsg: String?
 
     private let columns = [
@@ -54,25 +69,24 @@ struct AppIconPickerSection: View {
     ]
 
     var body: some View {
-        let isVi = player.language == .vi || (player.language == .auto && Locale.preferredLanguages.first?.hasPrefix("vi") == true)
-        Section(isVi ? "Biểu tượng ứng dụng" : "App Icon") {
-            LazyVGrid(columns: columns, spacing: 12) {
+        let l10n = player.l10n
+        Section(l10n.appIconSectionTitle) {
+            LazyVGrid(columns: columns, spacing: 14) {
                 ForEach(AppIconOption.allCases) { option in
-                    let active = selected == option
+                    let active = player.selectedAppIcon == option
                     Button {
                         applyIcon(option)
                     } label: {
                         VStack(spacing: 6) {
                             ZStack(alignment: .bottomTrailing) {
-                                Image(option.previewAssetName)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 58, height: 58)
-                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .stroke(active ? player.accent : Color.white.opacity(0.12), lineWidth: active ? 2 : 0.6)
-                                    )
+                                CobhamBrandLogo(
+                                    option: option,
+                                    occasionId: player.activeLogoOccasionId,
+                                    size: 58,
+                                    cornerRadius: 14,
+                                    borderColor: active ? player.accent : Color.white.opacity(0.14),
+                                    borderWidth: active ? 2 : 0.75
+                                )
                                 if active {
                                     Image(systemName: "checkmark.circle.fill")
                                         .font(.system(size: 16))
@@ -81,7 +95,7 @@ struct AppIconPickerSection: View {
                                         .offset(x: 3, y: 3)
                                 }
                             }
-                            Text(option.label)
+                            Text(l10n.appIconName(option))
                                 .font(.caption2.weight(active ? .semibold : .medium))
                                 .foregroundStyle(active ? player.accent : AppTheme.textPrimary)
                                 .lineLimit(1)
@@ -92,7 +106,7 @@ struct AppIconPickerSection: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 6)
 
             if let errorMsg {
                 Text(errorMsg)
@@ -101,13 +115,13 @@ struct AppIconPickerSection: View {
             }
         }
         .onAppear {
-            selected = .current
+            player.selectedAppIcon = .current
         }
     }
 
     private func applyIcon(_ option: AppIconOption) {
         guard UIApplication.shared.supportsAlternateIcons else {
-            errorMsg = "Alternate icons are not supported on this device."
+            errorMsg = player.l10n.appIconUnsupportedError
             return
         }
         errorMsg = nil
@@ -116,7 +130,7 @@ struct AppIconPickerSection: View {
                 if let err {
                     errorMsg = err.localizedDescription
                 } else {
-                    selected = option
+                    player.selectedAppIcon = option
                 }
             }
         }

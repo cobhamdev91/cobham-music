@@ -137,5 +137,68 @@ class TestMobileIconAssets(unittest.TestCase):
                     self.assertEqual(im.mode, "RGB")
 
 
+class TestIosLogoIntegration(unittest.TestCase):
+    """Validates iOS 10-icon catalog, reactive state, 15 seasonal overlays, and UI wiring."""
+
+    def test_cobham_brand_logo_covers_all_15_occasions_unclipped(self) -> None:
+        logo_swift = REPO_ROOT / "ios/CobhamMusic/Sources/CobhamBrandLogo.swift"
+        self.assertTrue(logo_swift.is_file(), "Missing CobhamBrandLogo.swift")
+        text = logo_swift.read_text(encoding="utf-8")
+        self.assertIn("struct CobhamBrandLogo: View", text)
+        self.assertIn("struct SeasonalLogoOverlay: View", text)
+        for occ in OCCASIONS_15:
+            with self.subTest(occasion=occ):
+                self.assertIn(f'"{occ}"', text, f"Occasion {occ} missing in CobhamBrandLogo.swift")
+        # Ensure canvas allows drawing outside [0, 1] bounds (hats/blossoms extend beyond top rim)
+        self.assertNotIn(".clipped()", text)
+
+    def test_app_icon_option_maps_all_10_variants_and_legacy_names(self) -> None:
+        src = (REPO_ROOT / "ios/CobhamMusic/Sources/SpotifySyncView.swift").read_text(encoding="utf-8")
+        for expected_alt in [
+            "AppIconCrimson",
+            "AppIconPearl",
+            "AppIconCopper",
+            "AppIconEmerald",
+            "AppIconObsidian",
+            "AppIconGold",
+            "AppIconOcean",
+            "AppIconAurora",
+            "AppIconSunset",
+        ]:
+            self.assertIn(f'"{expected_alt}"', src, f"Missing alternateIconName {expected_alt}")
+        for expected_raw in [
+            '"default"', '"crimson"', '"pearl"', '"copper"', '"emerald"',
+            '"obsidian"', '"gold"', '"ocean"', '"aurora"', '"sunset"',
+        ]:
+            self.assertIn(expected_raw, src, f"Missing rawValue {expected_raw}")
+        self.assertIn("CobhamBrandLogo(", src)
+        self.assertIn("player.selectedAppIcon", src)
+
+    def test_audio_player_publishes_selected_app_icon_and_logo_occasion(self) -> None:
+        src = (REPO_ROOT / "ios/CobhamMusic/Sources/AudioPlayerManager.swift").read_text(encoding="utf-8")
+        self.assertIn("@Published var selectedAppIcon: AppIconOption", src)
+        self.assertIn("var activeLogoOccasionId: String?", src)
+
+    def test_l10n_localizes_all_10_icon_names_and_section_title(self) -> None:
+        src = (REPO_ROOT / "ios/CobhamMusic/Sources/L10n.swift").read_text(encoding="utf-8")
+        self.assertIn("var appIconSectionTitle: String", src)
+        self.assertIn("func appIconName(_ option: AppIconOption) -> String", src)
+        for label in ["Cobham", "Crimson", "Ngọc trai", "Đồng ấm", "Ngọc lục", "Titan", "Hổ phách", "Đại dương", "Cực quang", "Hoàng hôn"]:
+            self.assertIn(label, src, f"Missing localized icon label {label}")
+
+    def test_home_and_about_render_cobham_brand_logo(self) -> None:
+        home = (REPO_ROOT / "ios/CobhamMusic/Sources/HomeView.swift").read_text(encoding="utf-8")
+        settings = (REPO_ROOT / "ios/CobhamMusic/Sources/SettingsView.swift").read_text(encoding="utf-8")
+        self.assertIn("CobhamBrandLogo(", home)
+        self.assertIn("player.activeLogoOccasionId", home)
+        self.assertIn("CobhamBrandLogo(", settings)
+        self.assertIn("player.activeLogoOccasionId", settings)
+
+    def test_ios_workflow_mentions_10_alternate_app_icons(self) -> None:
+        wf = (REPO_ROOT / ".github/workflows/build-ios.yml").read_text(encoding="utf-8")
+        self.assertIn("10 alternate app icons", wf)
+        self.assertNotIn("5 alternate app icons", wf)
+
+
 if __name__ == "__main__":
     unittest.main()
