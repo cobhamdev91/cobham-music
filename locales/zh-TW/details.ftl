@@ -28,6 +28,7 @@ backend-session-expired = 你的 YouTube 登入已過期。重新登入即可再
 backend-empty-download = 「{ $title }」沒有可下載的歌曲
 backend-rating = 歌曲評分
 backend-channel-switch = 正在切換頻道…
+backend-account-switch = 正在切換帳號…
 backend-move-playlist = 在播放清單中移動歌曲
 backend-remove-failed = 無法從播放清單中移除：{ $error }
 backend-delete-playlist-failed = 無法刪除播放清單：{ $error }

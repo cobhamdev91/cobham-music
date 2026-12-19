@@ -130,9 +130,53 @@ impl Api {
         saved
     }
 
-    /// Sign out: forget the session, saved copy included, under its lock.
+    /// Sign out: forget the active session, saved copy included, under its lock.
+    /// Other saved accounts remain in the vault for quick switching.
     pub fn sign_out(&self) {
         self.forget(self.account.write().unwrap());
+    }
+
+    /// All saved Google accounts (non-secret metadata only), ensuring the active one is listed.
+    pub fn saved_accounts(&self) -> Vec<webmusic::SavedAccount> {
+        let Some(dir) = self.file.parent() else { return Vec::new() };
+        let active_id = self.account().map(|a| a.cache_id().to_owned());
+        webmusic::SavedAccount::ensure_listed(dir, active_id.as_deref())
+    }
+
+    /// Persist fresh display metadata (name / avatar) for the active Google account.
+    pub fn update_account_meta(&self, name: Option<&str>, avatar: Option<&str>) -> Vec<webmusic::SavedAccount> {
+        let Some(dir) = self.file.parent() else { return Vec::new() };
+        let Some(active) = self.account() else { return webmusic::SavedAccount::load_all(dir) };
+        webmusic::SavedAccount::update_meta(dir, active.cache_id(), name, avatar)
+    }
+
+    /// Switch the active session to another saved Google account by `id`.
+    /// Returns the account's saved display name, if known.
+    pub fn switch_account(&self, id: &str) -> anyhow::Result<Option<String>> {
+        let dir = self.file.parent().ok_or_else(|| anyhow::anyhow!("missing data dir"))?;
+        let mut slot = self.account.write().unwrap();
+        let next = Session::load_saved(dir, id).ok_or_else(|| anyhow::anyhow!("saved account session not found"))?;
+        anyhow::ensure!(next.save(dir), "could not save switched session");
+        let name = webmusic::SavedAccount::load_all(dir).into_iter().find(|a| a.id == id).and_then(|a| a.name);
+        *slot = Some(Arc::new(next));
+        self.reset_session_state();
+        self.epoch.fetch_add(1, Relaxed);
+        Ok(name)
+    }
+
+    /// Remove a saved Google account by `id`. If it's the active one, signs out cleanly.
+    /// Returns `(was_active, remaining_accounts)`.
+    pub fn remove_saved_account(&self, id: &str) -> (bool, Vec<webmusic::SavedAccount>) {
+        let Some(dir) = self.file.parent() else { return (false, Vec::new()) };
+        let slot = self.account.write().unwrap();
+        let is_active = slot.as_ref().is_some_and(|a| a.cache_id() == id);
+        if is_active {
+            self.forget(slot);
+            return (true, webmusic::SavedAccount::load_all(dir));
+        }
+        drop(slot);
+        let list = Session::remove_saved(dir, id);
+        (false, list)
     }
 
     /// Sign out only while `login` is still the signed-in account, checked under the

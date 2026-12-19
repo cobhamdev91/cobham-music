@@ -2898,69 +2898,31 @@ fn queue_toggle_icon(ui: &Ui, c: Pos2, expand: bool, color: Color32) {
     }
 }
 
-/// Collapsed right panel rail (Spotify-style): stays docked as a slim vertical strip on wide
-/// windows with an inset arrow-left expand button and a compact current-track / queue cue.
+/// Collapsed right panel rail: occupies the full panel height as a single borderless
+/// chevron-left expand button with a subtle hover fill and directional nudge.
 pub fn queue_rail(app: &mut App, ui: &mut Ui) {
     let panel = ui.max_rect();
-    // Subtle left hairline separating the rail from the central page.
-    ui.painter().line_segment([pos2(panel.left(), panel.top()), pos2(panel.left(), panel.bottom())], egui::Stroke::new(1.0, theme::glass(0.08)));
-
-    let top = ui.cursor().min.y;
-    if let Some(b) = super::titlebar::buttons_rect(ui.ctx()).filter(|b| b.left() < panel.right() && b.bottom() > top) {
-        ui.add_space(b.bottom() + 8.0 - top);
+    let top = super::titlebar::buttons_rect(ui.ctx())
+        .filter(|b| b.left() < panel.right() && b.bottom() > panel.top())
+        .map_or(panel.top(), |b| b.bottom())
+        .min(panel.bottom());
+    let btn_rect = Rect::from_min_max(pos2(panel.left(), top), panel.max);
+    let label = crate::tr!("ui-up-next");
+    let resp = ui.allocate_rect(btn_rect, Sense::click());
+    let resp = named(resp, label).on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || resp.has_focus(), 0.16);
+    let p = theme::anim_bool(ui.ctx(), resp.id.with("p"), resp.is_pointer_button_down_on(), 0.08);
+    if h > 0.005 || p > 0.005 {
+        ui.painter().rect_filled(btn_rect, 0.0, theme::glass(0.06 * h + 0.05 * p));
     }
-
-    ui.vertical_centered(|ui| {
-        let (r, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
-        let label = crate::tr!("ui-up-next");
-        let resp = named(resp, label).on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || resp.has_focus(), 0.14);
-        ui.painter().circle_filled(r.center(), 15.0, theme::glass(0.06 + 0.10 * h));
-        if h > 0.01 {
-            ui.painter().circle_stroke(r.center(), 15.0, egui::Stroke::new(1.0, theme::glass(0.14 * h)));
-        }
-        let fg = theme::lerp_color(theme::text_dim(), theme::text(), h);
-        queue_toggle_icon(ui, r.center(), true, fg);
-        widgets::focus_ring(ui, &resp, r, 15.0);
-        if resp.clicked() {
-            app.queue_open = true;
-        }
-
-        ui.add_space(12.0);
-        let count = app.queue.entries.len();
-        if let Some(t) = app.current().cloned() {
-            let (art_r, art_resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-            let art_resp = named(art_resp, label).on_hover_text(&t.title).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let ah = theme::anim_bool(ui.ctx(), art_resp.id.with("h"), art_resp.hovered(), 0.14);
-            widgets::paint_cover(ui, art_r, &t.thumbs, 6.0, 1.0);
-            if ah > 0.01 {
-                ui.painter().rect_stroke(art_r, 6.0, egui::Stroke::new(1.5, theme::with_alpha(app.accent_color(), 0.85 * ah)), egui::StrokeKind::Outside);
-            }
-            if art_resp.clicked() {
-                app.queue_open = true;
-            }
-            if count > 1 {
-                ui.add_space(6.0);
-                let badge = if count > 99 { "99+".to_owned() } else { count.to_string() };
-                let g = widgets::galley(ui, &badge, theme::semibold(10.0), theme::text_faint(), 32.0);
-                let (br, bresp) = ui.allocate_exact_size(vec2(30.0, g.size().y + 6.0), Sense::click());
-                let bresp = bresp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
-                ui.painter().rect_filled(br, 7.0, theme::glass(0.08));
-                ui.painter().galley(br.center() - g.size() * 0.5, g, theme::text_faint());
-                if bresp.clicked() {
-                    app.queue_open = true;
-                }
-            }
-        } else {
-            let (ir, iresp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-            let iresp = named(iresp, label).on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let ih = theme::anim_bool(ui.ctx(), iresp.id.with("h"), iresp.hovered(), 0.14);
-            icon_at(ui, ir.center(), icon::LIST_MUSIC, 15.0, theme::lerp_color(theme::text_faint(), theme::text(), ih));
-            if iresp.clicked() {
-                app.queue_open = true;
-            }
-        }
-    });
+    let idle_fg = theme::lerp_color(theme::text_faint(), theme::text_dim(), 0.35);
+    let fg = theme::lerp_color(idle_fg, theme::text(), h);
+    let icon_center = pos2(btn_rect.center().x - 2.0 * h, btn_rect.center().y);
+    icon_at(ui, icon_center, icon::CHEVRON_LEFT, 18.0, fg);
+    widgets::focus_ring(ui, &resp, btn_rect.shrink(2.0), 6.0);
+    if resp.clicked() {
+        app.queue_open = true;
+    }
 }
 
 pub fn queue_drawer(app: &mut App, ui: &mut Ui) {

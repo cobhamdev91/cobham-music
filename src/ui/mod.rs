@@ -688,6 +688,12 @@ pub struct App {
     channels_asked: Option<f64>,
     /// The channel being switched to, named for the toast once it's done.
     switching_to: Option<String>,
+    /// All saved Google accounts (non-secret metadata only) for fast switching in Settings.
+    saved_accounts: Vec<crate::webmusic::SavedAccount>,
+    /// Whether `Req::SavedAccounts` has been requested in this session.
+    accounts_loaded: bool,
+    /// Account id currently being switched to (prevents double clicks).
+    switching_account: Option<String>,
     /// Last launch's playlists, shown in the sidebar until the library arrives.
     sidebar_cache: Option<Vec<Card>>,
     /// Playlists kept at the top of the sidebar and Library › Playlists, last pinned first.
@@ -1302,6 +1308,9 @@ impl App {
             channels: None,
             channels_asked: None,
             switching_to: None,
+            saved_accounts: Vec::new(),
+            accounts_loaded: false,
+            switching_account: None,
             sidebar_cache: None,
             pinned: get("pinned_playlists").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             hidden: get("hidden_playlists").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
@@ -2700,16 +2709,17 @@ impl eframe::App for App {
                     shell::queue_drawer(self, &mut inner);
                 });
             } else if screen.width() >= 1000.0 && !self.np_open {
-                // Spotify-style collapsible right panel: shrinks smoothly to a slim inset rail
-                // (`QUEUE_RAIL_W`) with an arrow-left expand button instead of vanishing completely.
+                // Collapsible right panel: shrinks smoothly to a borderless full-height
+                // chevron-left expand strip (`QUEUE_RAIL_W`) instead of vanishing completely.
                 let room = screen.width() - side_w - shell::QUEUE_PAGE_MIN;
                 let w = shell::queue_w(self, room);
                 let cur_w = egui::lerp(shell::QUEUE_RAIL_W..=w, q);
-                let bg_alpha = egui::lerp(0.24..=0.42, q);
-                let h_margin = egui::lerp(6.0..=14.0, q).round() as i8;
+                let bg_alpha = egui::lerp(0.0..=0.42, q);
+                let h_margin = egui::lerp(0.0..=14.0, q).round() as i8;
+                let v_margin = egui::lerp(0.0..=16.0, q).round() as i8;
                 let panel = egui::Panel::right("queue").resizable(false)
                     .exact_size(cur_w)
-                    .frame(egui::Frame::new().fill(theme::panel(bg_alpha)).inner_margin(egui::Margin::symmetric(h_margin, 16)))
+                    .frame(egui::Frame::new().fill(theme::panel(bg_alpha)).inner_margin(egui::Margin::symmetric(h_margin, v_margin)))
                     .show_separator_line(false)
                     .show(ui, |ui| {
                         if q < 0.25 {

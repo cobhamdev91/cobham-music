@@ -2608,6 +2608,10 @@ fn settings_account(app: &mut App, ui: &mut Ui) {
     let (mut sign_in, mut sign_out) = (false, false);
     // Asked again now and then while Settings shows: a failed ask, or a channel made since.
     let now = ui.input(|i| i.time);
+    if !app.accounts_loaded {
+        app.accounts_loaded = true;
+        app.backend.request(crate::backend::Req::SavedAccounts);
+    }
     if app.logged_in && app.channels_asked.is_none_or(|at| now - at > 60.0) {
         app.channels_asked = Some(now);
         app.backend.request(crate::backend::Req::Channels);
@@ -2660,6 +2664,13 @@ fn settings_account(app: &mut App, ui: &mut Ui) {
             }
         }
     });
+    if app.logged_in || !app.saved_accounts.is_empty() {
+        ui.add_space(12.0);
+        let add_clicked = account_switcher_section(app, ui, busy);
+        if add_clicked {
+            sign_in = true;
+        }
+    }
     if busy && !filtering() {
         ui.add_space(6.0);
         widgets::note(ui, tr!("settings-sign-in-finish"), theme::regular(12.5), theme::text_dim());
@@ -2671,6 +2682,132 @@ fn settings_account(app: &mut App, ui: &mut Ui) {
         app.settle_now();
         app.backend.request(crate::backend::Req::Logout);
     }
+}
+
+/// Multi-session Google account switcher inside Settings › Account.
+/// Returns `true` when the user clicks "Add account".
+fn account_switcher_section(app: &mut App, ui: &mut Ui, busy: bool) -> bool {
+    let mut add_account = false;
+    let mut switch_to: Option<String> = None;
+    let mut remove_id: Option<String> = None;
+    let transfer_busy = app.transfer.running();
+    let switching_any = app.switching_account.is_some();
+
+    let accounts = app.saved_accounts.clone();
+    let live_name = app.account_name.clone();
+    let live_avatar = app.account_avatar.clone();
+    let logged_in = app.logged_in;
+    let accent = app.accent_color();
+
+    settings_section(ui, tr!("settings-switch-account"), None, Some(tr!("settings-switch-account-desc")), |ui| {
+        for acc in &accounts {
+            let is_active = logged_in && acc.active;
+            let name = if is_active {
+                live_name.clone().or_else(|| acc.name.clone())
+            } else {
+                acc.name.clone()
+            }
+            .unwrap_or_else(|| "YouTube Music".to_owned());
+            let avatar = if is_active {
+                live_avatar.clone().or_else(|| acc.avatar.clone())
+            } else {
+                acc.avatar.clone()
+            };
+            let initial = name.chars().next().unwrap_or('?');
+            let is_switching_this = app.switching_account.as_deref() == Some(acc.id.as_str());
+
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::icon_button(ui, icon::TRASH_2, 14.0, tr!("settings-remove-account"), false).clicked() && !switching_any {
+                        remove_id = Some(acc.id.clone());
+                    }
+                    ui.add_space(6.0);
+                    if is_active {
+                        let (cr, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                        widgets::icon_at(ui, cr.center(), icon::CHECK, 16.0, accent);
+                    } else if transfer_busy {
+                        widgets::note(ui, tr!("settings-channel-not-during-transfer"), theme::regular(12.5), theme::text_dim());
+                    } else {
+                        let btn_label = if is_switching_this { tr!("settings-switching") } else { tr!("settings-switch") };
+                        if pill(ui, btn_label, None, false).clicked() && !switching_any {
+                            switch_to = Some(acc.id.clone());
+                        }
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let (ar, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                        ui.painter().circle_filled(ar.center(), 16.0, theme::lerp_color(accent, Color32::BLACK, 0.35));
+                        if let Some(url) = &avatar {
+                            widgets::paint_remote(ui, url, ar, 16.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        } else {
+                            ui.painter().text(ar.center(), Align2::CENTER_CENTER, initial, theme::bold(14.0), Color32::WHITE);
+                        }
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            ui.add(egui::Label::new(egui::RichText::new(&name).font(theme::semibold(14.0)).color(theme::text())).truncate());
+                            if is_active {
+                                ui.label(egui::RichText::new(tr!("settings-active-account")).font(theme::regular(12.0)).color(accent));
+                            }
+                        });
+                    });
+                });
+            });
+            ui.add_space(2.0);
+            divider(ui);
+        }
+
+        setting_row(ui, tr!("settings-add-account"), None, |ui| {
+            if busy {
+                widgets::loader(ui);
+            } else if pill(ui, tr!("settings-add-account"), Some(icon::CIRCLE_USER), false).clicked() {
+                add_account = true;
+            }
+        });
+
+        if logged_in {
+            divider(ui);
+            setting_row(ui, tr!("settings-sign-in-with-cookies"), Some(tr!("settings-sign-in-with-cookies-desc")), |ui| {
+                if pill(ui, tr!("settings-paste-cookies"), None, false).clicked() {
+                    app.cookie_import_open = !app.cookie_import_open;
+                }
+            });
+            if app.cookie_import_open {
+                ui.add_space(4.0);
+                if super::account::cookie_paste_box(
+                    ui,
+                    &mut app.cookie_input,
+                    tr!("settings-cookie-instructions"),
+                    tr!("settings-cookie-hint"),
+                    "https://www.youtube.com/",
+                    busy,
+                ) {
+                    let cookie = super::account::normalize_cookie_header(&app.cookie_input);
+                    if !cookie.is_empty() {
+                        app.backend.request(crate::backend::Req::SetCookie(cookie));
+                        app.cookie_input.clear();
+                        app.cookie_import_open = false;
+                    }
+                }
+            }
+        }
+    });
+
+    if let Some(id) = switch_to {
+        app.switching_account = Some(id.clone());
+        app.settle_now();
+        app.backend.request(crate::backend::Req::SwitchAccount { id });
+    }
+    if let Some(id) = remove_id {
+        let removing_active = app.saved_accounts.iter().any(|a| a.id == id && a.active) && app.logged_in;
+        if removing_active {
+            app.settle_now();
+        }
+        app.backend.request(crate::backend::Req::RemoveAccount { id });
+        if !removing_active {
+            app.toast(tr!("status-account-removed"));
+        }
+    }
+    add_account
 }
 
 fn channel_picker(app: &mut App, ui: &mut Ui) {

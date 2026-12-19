@@ -49,6 +49,12 @@ settings-no-channel = { $name } (Không có kênh)
 settings-another-channel = Một kênh khác
 settings-channel-not-during-transfer = Không trong khi quá trình truyền đang diễn ra
 settings-switching = Đang chuyển đổi…
+settings-switch-account = Chuyển đổi tài khoản
+settings-switch-account-desc = Lưu nhiều tài khoản Google và chuyển đổi qua lại tức thì.
+settings-add-account = Thêm tài khoản
+settings-active-account = Đang dùng
+settings-switch = Chuyển
+settings-remove-account = Xóa tài khoản
 
 ## Playback
 

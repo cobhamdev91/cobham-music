@@ -88,13 +88,138 @@ impl std::fmt::Display for Revoked {
 
 impl std::error::Error for Revoked {}
 
-/// The credential the session is saved under (see [`crate::vault`]).
+/// The credential the active session is saved under (see [`crate::vault`]).
 const VAULT: &str = "google session";
+/// Non-secret display metadata for every saved Google account (`id`, `name`, `avatar`, `active`).
+/// Each account's actual cookie session lives strictly in the OS credential store under
+/// `account_vault_key(id)`.
+const ACCOUNTS_FILE: &str = "accounts.json";
 /// Where versions up to 0.2.12 kept the session, in plain text; moved into the
 /// credential store on first launch.
 const FILE: &str = "account.json";
 /// Where versions up to 0.2.11 kept the session (rustypipe's cache).
 const LEGACY: &str = "rustypipe_cache.json";
+
+/// Display metadata for a saved Google account (never stores cookies or tokens).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedAccount {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub avatar: Option<String>,
+    #[serde(default)]
+    pub active: bool,
+}
+
+fn account_vault_key(id: &str) -> String {
+    format!("{VAULT}: {id}")
+}
+
+impl SavedAccount {
+    /// Load all saved account records from `accounts.json` (non-secret metadata only).
+    pub fn load_all(data_dir: &Path) -> Vec<Self> {
+        std::fs::read(data_dir.join(ACCOUNTS_FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<Self>>(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_all(data_dir: &Path, list: &[Self]) -> bool {
+        let _ = std::fs::create_dir_all(data_dir);
+        let bytes = serde_json::to_vec_pretty(list).unwrap_or_default();
+        std::fs::write(data_dir.join(ACCOUNTS_FILE), bytes).is_ok()
+    }
+
+    /// Insert or mark `id` as the active saved account, preserving other accounts and metadata.
+    pub fn mark_active(data_dir: &Path, id: &str) -> Vec<Self> {
+        let mut list = Self::load_all(data_dir);
+        let mut found = false;
+        for item in &mut list {
+            let is_target = item.id == id;
+            item.active = is_target;
+            found |= is_target;
+        }
+        if !found && !id.is_empty() {
+            list.push(Self { id: id.to_owned(), name: None, avatar: None, active: true });
+        }
+        Self::save_all(data_dir, &list);
+        list
+    }
+
+    /// Update display `name` / `avatar` for account `id`.
+    pub fn update_meta(data_dir: &Path, id: &str, name: Option<&str>, avatar: Option<&str>) -> Vec<Self> {
+        let mut list = Self::load_all(data_dir);
+        let mut changed = false;
+        match list.iter_mut().find(|a| a.id == id) {
+            Some(a) => {
+                if let Some(n) = name.filter(|s| !s.trim().is_empty())
+                    && a.name.as_deref() != Some(n)
+                {
+                    a.name = Some(n.to_owned());
+                    changed = true;
+                }
+                if let Some(p) = avatar.filter(|s| !s.trim().is_empty())
+                    && a.avatar.as_deref() != Some(p)
+                {
+                    a.avatar = Some(p.to_owned());
+                    changed = true;
+                }
+            }
+            None if !id.is_empty() => {
+                list.push(Self {
+                    id: id.to_owned(),
+                    name: name.map(str::to_owned),
+                    avatar: avatar.map(str::to_owned),
+                    active: true,
+                });
+                changed = true;
+            }
+            None => {}
+        }
+        if changed {
+            Self::save_all(data_dir, &list);
+        }
+        list
+    }
+
+    /// Remove account `id` from metadata and clear its active flag if present.
+    pub fn remove_meta(data_dir: &Path, id: &str) -> Vec<Self> {
+        let mut list = Self::load_all(data_dir);
+        let before = list.len();
+        list.retain(|a| a.id != id);
+        if list.len() != before {
+            Self::save_all(data_dir, &list);
+        }
+        list
+    }
+
+    /// Ensure an active session is represented in `accounts.json` (for seamless upgrade).
+    pub fn ensure_listed(data_dir: &Path, active_id: Option<&str>) -> Vec<Self> {
+        let mut list = Self::load_all(data_dir);
+        let Some(id) = active_id.filter(|s| !s.is_empty()) else {
+            if list.iter().any(|a| a.active) {
+                for a in &mut list {
+                    a.active = false;
+                }
+                Self::save_all(data_dir, &list);
+            }
+            return list;
+        };
+        let already = list.iter().any(|a| a.id == id);
+        let flags_ok = list.iter().all(|a| a.active == (a.id == id));
+        if !already || !flags_ok {
+            for a in &mut list {
+                a.active = a.id == id;
+            }
+            if !already {
+                list.push(Self { id: id.to_owned(), name: None, avatar: None, active: true });
+            }
+            Self::save_all(data_dir, &list);
+        }
+        list
+    }
+}
 
 impl Session {
     pub fn new(cookie: String, session_index: u32, page_id: Option<String>) -> Self {
@@ -133,6 +258,7 @@ impl Session {
             }
             // No plain copy may outlive the move (an interrupted one, or an older version run since).
             Self::forget_plain(data_dir);
+            SavedAccount::ensure_listed(data_dir, Some(s.cache_id()));
             return Some(s);
         }
         if let Some(mut s) = std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<Self>(&b).ok()) {
@@ -155,20 +281,53 @@ impl Session {
         Some(s)
     }
 
-    /// Save to the credential store; false when it refused.
+    /// Load a specific saved account's session from the credential store.
+    pub fn load_saved(data_dir: &Path, id: &str) -> Option<Self> {
+        if id.is_empty() {
+            return None;
+        }
+        let mut s = crate::vault::get(&account_vault_key(id), data_dir).and_then(|b| serde_json::from_slice::<Self>(&b).ok())?;
+        if s.cache_id.is_empty() {
+            s.cache_id = id.to_owned();
+        }
+        Some(s)
+    }
+
+    /// Save as the active session AND update its per-account vault entry.
     pub fn save(&self, data_dir: &Path) -> bool {
-        match crate::vault::set(VAULT, data_dir, &serde_json::to_vec(self).unwrap_or_default()) {
+        let bytes = serde_json::to_vec(self).unwrap_or_default();
+        let ok = match crate::vault::set(VAULT, data_dir, &bytes) {
             Ok(()) => true,
             Err(e) => {
                 log::warn!("couldn't save the session: {e:#}");
                 false
             }
+        };
+        if ok && !self.cache_id.is_empty() {
+            if let Err(e) = crate::vault::set(&account_vault_key(&self.cache_id), data_dir, &bytes) {
+                log::warn!("couldn't save account vault entry: {e:#}");
+            }
+            SavedAccount::mark_active(data_dir, &self.cache_id);
         }
+        ok
     }
 
-    /// Sign out: forget the session, including an older version's copy of it.
+    /// Delete a specific saved account's vault entry and metadata (without touching other accounts).
+    pub fn remove_saved(data_dir: &Path, id: &str) -> Vec<SavedAccount> {
+        if !id.is_empty() {
+            crate::vault::delete(&account_vault_key(id), data_dir);
+        }
+        SavedAccount::remove_meta(data_dir, id)
+    }
+
+    /// Sign out of the active session: forget active vault entry, its per-account entry,
+    /// metadata, and any legacy plain copy. Other saved accounts remain available.
     pub fn remove(data_dir: &Path) {
+        if let Some(active) = crate::vault::get(VAULT, data_dir).and_then(|b| serde_json::from_slice::<Self>(&b).ok()) {
+            Self::remove_saved(data_dir, active.cache_id());
+        }
         crate::vault::delete(VAULT, data_dir);
+        SavedAccount::ensure_listed(data_dir, None);
         Self::forget_plain(data_dir);
     }
 
@@ -656,6 +815,49 @@ mod tests {
         assert!(crate::vault::get(VAULT, &dir).is_none());
         let left: Value = serde_json::from_slice(&std::fs::read(dir.join(LEGACY)).unwrap()).unwrap();
         assert!(left.get("auth_cookie").is_none() && left.get("clients").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_account_save_switch_and_remove() {
+        let dir = std::env::temp_dir().join(format!("cobham-music-multi-account-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let a = Session::new("SAPISID=aaa; SID=1".into(), 0, Some("page-a".into()));
+        let b = Session::new("SAPISID=bbb; SID=2".into(), 0, None);
+        let id_a = a.cache_id().to_owned();
+        let id_b = b.cache_id().to_owned();
+
+        assert!(a.save(&dir));
+        SavedAccount::update_meta(&dir, &id_a, Some("Alice"), Some("https://example.com/a.png"));
+        assert!(b.save(&dir));
+        SavedAccount::update_meta(&dir, &id_b, Some("Bob"), None);
+
+        let all = SavedAccount::load_all(&dir);
+        assert_eq!(all.len(), 2);
+        assert!(!all.iter().find(|x| x.id == id_a).unwrap().active);
+        assert!(all.iter().find(|x| x.id == id_b).unwrap().active);
+
+        // Switching back to A restores both its cookie and brand channel.
+        let loaded_a = Session::load_saved(&dir, &id_a).unwrap();
+        assert_eq!(loaded_a.cookie, "SAPISID=aaa; SID=1");
+        assert_eq!(loaded_a.channel(), Some("page-a"));
+        assert!(loaded_a.save(&dir));
+
+        let active = Session::load(&dir).unwrap();
+        assert_eq!(active.cache_id(), id_a);
+
+        // Removing inactive account B keeps A active.
+        let rem = Session::remove_saved(&dir, &id_b);
+        assert_eq!(rem.len(), 1);
+        assert_eq!(rem[0].id, id_a);
+        assert!(rem[0].active);
+        assert!(Session::load_saved(&dir, &id_b).is_none());
+
+        // Cleanup all credentials from store and temp dir.
+        Session::remove(&dir);
+        assert!(SavedAccount::load_all(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

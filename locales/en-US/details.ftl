@@ -29,6 +29,7 @@ backend-cookie-no-sapisid = these cookies have no SAPISID cookie, so they aren't
 backend-empty-download = “{ $title }” has no songs to download
 backend-rating = Song rating
 backend-channel-switch = Switching channel
+backend-account-switch = Switching account
 backend-move-playlist = Move in playlist
 backend-remove-failed = Couldn't remove from the playlist: { $error }
 backend-delete-playlist-failed = Couldn't delete the playlist: { $error }
