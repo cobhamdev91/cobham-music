@@ -25,13 +25,13 @@ struct HomeView: View {
                     VStack(alignment: .leading, spacing: 18) {
                         HStack(spacing: 10) {
                             if mode == .home {
-                                HStack(spacing: 9) {
-                                    ZStack {
-                                        Circle().fill(player.accent).frame(width: 28, height: 28)
-                                        Image(systemName: "music.note")
-                                            .font(.system(size: 13, weight: .bold))
-                                            .foregroundStyle(.white)
-                                    }
+                                HStack(spacing: 10) {
+                                    CobhamBrandLogo(
+                                        option: player.selectedAppIcon,
+                                        occasionId: player.activeLogoOccasionId,
+                                        size: 32,
+                                        cornerRadius: 8
+                                    )
                                     Text(l10n.appTitle)
                                         .font(.title2.bold())
                                         .lineLimit(1)

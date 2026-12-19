@@ -354,6 +354,34 @@ struct L10n {
     }
     var lunarTodayLabel: String { t("VN Lunar Calendar", vi: "Âm lịch hôm nay", zhHans: "今日农历", zhHant: "今日農曆") }
 
+    var appIconSectionTitle: String {
+        t("App Icon", vi: "Biểu tượng ứng dụng", zhHans: "应用图标", zhHant: "應用程式圖示")
+    }
+
+    var appIconUnsupportedError: String {
+        t(
+            "Alternate icons are not supported on this device.",
+            vi: "Thiết bị này không hỗ trợ đổi biểu tượng ứng dụng.",
+            zhHans: "当前设备不支持更换应用图标。",
+            zhHant: "此裝置不支援更換應用程式圖示。"
+        )
+    }
+
+    func appIconName(_ option: AppIconOption) -> String {
+        switch option {
+        case .cobham: return "Cobham"
+        case .crimson: return t("Crimson", vi: "Đỏ thẫm", zhHans: "绯红", zhHant: "緋紅")
+        case .pearl: return t("Pearl", vi: "Ngọc trai", zhHans: "珍珠白", zhHant: "珍珠白")
+        case .copper: return t("Copper", vi: "Đồng ấm", zhHans: "暖铜", zhHant: "暖銅")
+        case .emerald: return t("Emerald", vi: "Ngọc lục", zhHans: "翡翠", zhHant: "翡翠")
+        case .graphite: return t("Graphite", vi: "Titan", zhHans: "石墨钛", zhHant: "石墨鈦")
+        case .amber: return t("Amber", vi: "Hổ phách", zhHans: "琥珀", zhHant: "琥珀")
+        case .ocean: return t("Ocean", vi: "Đại dương", zhHans: "海洋", zhHant: "海洋")
+        case .aurora: return t("Aurora", vi: "Cực quang", zhHans: "极光", zhHant: "極光")
+        case .sunset: return t("Sunset", vi: "Hoàng hôn", zhHans: "日落", zhHant: "日落")
+        }
+    }
+
     func filterLabel(_ filter: SearchFilterOption) -> String {
         switch filter {
         case .songs: return filterSongs

@@ -247,6 +247,8 @@ final class AudioPlayerManager: ObservableObject {
         }
     }
 
+    @Published var selectedAppIcon: AppIconOption = AppIconOption.current
+
     @Published var seasonalMode: SeasonalModeOption = {
         let raw = UserDefaults.standard.string(forKey: "seasonal_mode") ?? "auto"
         return SeasonalModeOption(rawValue: raw) ?? .auto
@@ -329,6 +331,11 @@ final class AudioPlayerManager: ObservableObject {
 
     var activeOccasion: OccasionSpec? {
         activeOccasionResult?.occasion
+    }
+
+    /// Active seasonal occasion id for in-app CobhamBrandLogo overlays (`nil` when seasonal mode is off).
+    var activeLogoOccasionId: String? {
+        seasonalMode == .off ? nil : activeOccasion?.id
     }
 
     var shouldShowOccasionBanner: Bool {

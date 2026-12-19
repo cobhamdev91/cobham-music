@@ -65,6 +65,7 @@ import com.cobham.music.core.MoodGroup
 import com.cobham.music.core.MusicFeed
 import com.cobham.music.core.MusicItem
 import com.cobham.music.core.MusicShelf
+import com.cobham.music.core.SeasonalModeOption
 import com.cobham.music.player.PlayerController
 import kotlinx.coroutines.launch
 
@@ -80,7 +81,10 @@ fun HomeScreen(
     val country by controller.country.collectAsState()
     val currentItem by controller.currentItem.collectAsState()
     val activeOccasionResult by controller.activeOccasionResult.collectAsState()
+    val seasonalMode by controller.seasonalMode.collectAsState()
+    val appIconChoice by controller.appIconChoice.collectAsState()
     val dismissedOccasionKey by controller.dismissedOccasionKey.collectAsState()
+    val logoOccasionId = if (seasonalMode == SeasonalModeOption.OFF) null else activeOccasionResult.occasion?.id
     val scope = rememberCoroutineScope()
 
     var selectedMoodParams by remember { mutableStateOf("") }
@@ -124,20 +128,12 @@ fun HomeScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(palette.accent),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
+                CobhamBrandLogo(
+                    choice = appIconChoice,
+                    occasionId = logoOccasionId,
+                    size = 32.dp,
+                    cornerRadius = 8.dp,
+                )
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = "Cobham Music",

@@ -950,6 +950,26 @@ private struct AboutSettingsPage: View {
         let l10n = player.l10n
         Form {
             Section {
+                VStack(spacing: 10) {
+                    CobhamBrandLogo(
+                        option: player.selectedAppIcon,
+                        occasionId: player.activeLogoOccasionId,
+                        size: 72,
+                        cornerRadius: 17
+                    )
+                    .padding(.top, 8)
+                    Text("Cobham Music")
+                        .font(.title3.bold())
+                        .foregroundStyle(AppTheme.textPrimary)
+                    Text("v\(updater.currentVersion) (build \(updater.currentBuild))")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.textSecondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+            }
+
+            Section {
                 HStack {
                     Text("Cobham Music")
                     Spacer()

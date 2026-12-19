@@ -26,8 +26,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Album
@@ -156,7 +158,8 @@ fun SettingsScreen(
     }
     var crashLog by remember { mutableStateOf(CrashLogger.readLastCrash(context)) }
     var activePicker by remember { mutableStateOf(PickerDialog.NONE) }
-    var currentIcon by remember { mutableStateOf(AppIconChoice.current(context)) }
+    val currentIcon by controller.appIconChoice.collectAsState()
+    val logoOccasionId = if (seasonalMode == SeasonalModeOption.OFF) null else activeOccasionResult.occasion?.id
     var showIconPicker by remember { mutableStateOf(false) }
     var showSpotifySheet by remember { mutableStateOf(false) }
 
@@ -435,12 +438,41 @@ fun SettingsScreen(
                         onClick = { activePicker = PickerDialog.NOW_PLAYING_STYLE },
                     )
                     IosRowDivider()
-                    IosNavRow(
-                        icon = Icons.Rounded.Apps,
-                        title = L10n.t("app_icon", lang),
-                        value = currentIcon.label,
-                        onClick = { showIconPicker = true },
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showIconPicker = true }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CobhamBrandLogo(
+                            choice = currentIcon,
+                            occasionId = logoOccasionId,
+                            size = 30.dp,
+                            cornerRadius = 8.dp,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = L10n.t("app_icon", lang),
+                            color = palette.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = L10n.appIconName(currentIcon, lang),
+                            color = palette.textSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
@@ -662,6 +694,35 @@ fun SettingsScreen(
             Column {
                 IosSectionHeader(title = L10n.t("settings_storage", lang))
                 IosGroupedCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CobhamBrandLogo(
+                            choice = currentIcon,
+                            occasionId = logoOccasionId,
+                            size = 48.dp,
+                            cornerRadius = 12.dp,
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Cobham Music",
+                                color = palette.textPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) • Rust JNI",
+                                color = palette.textSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                    IosRowDivider()
                     val updateValue = when (val st = updateState) {
                         is UpdateState.Checking -> L10n.t("checking_update", lang)
                         is UpdateState.UpToDate -> "v${BuildConfig.VERSION_NAME} ✓"
@@ -834,11 +895,11 @@ fun SettingsScreen(
     if (showIconPicker) {
         AppIconPickerSheet(
             selected = currentIcon,
+            occasionId = logoOccasionId,
             lang = lang,
             onSelect = { choice ->
-                currentIcon = choice
-                AppIconChoice.apply(context, choice)
-                controller.showToast("${L10n.t("app_icon_applied", lang)}: ${choice.label}")
+                controller.setAppIcon(choice)
+                controller.showToast("${L10n.t("app_icon_applied", lang)}: ${L10n.appIconName(choice, lang)}")
                 showIconPicker = false
             },
             onDismiss = { showIconPicker = false },
@@ -981,6 +1042,7 @@ private fun ThemePresetCard(
 @Composable
 private fun AppIconPickerSheet(
     selected: AppIconChoice,
+    occasionId: String?,
     lang: AppLanguage,
     onSelect: (AppIconChoice) -> Unit,
     onDismiss: () -> Unit,
@@ -994,6 +1056,7 @@ private fun AppIconPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 30.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -1013,6 +1076,7 @@ private fun AppIconPickerSheet(
                         ) {
                             rowItems.forEach { choice ->
                                 val active = choice == selected
+                                val localizedName = L10n.appIconName(choice, lang)
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
@@ -1024,17 +1088,15 @@ private fun AppIconPickerSheet(
                                             shape = RoundedCornerShape(14.dp),
                                         )
                                         .clickable { onSelect(choice) }
-                                        .padding(vertical = 12.dp),
+                                        .padding(top = 18.dp, bottom = 12.dp, start = 4.dp, end = 4.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     Box(contentAlignment = Alignment.BottomEnd) {
-                                        Image(
-                                            painter = painterResource(choice.previewRes),
-                                            contentDescription = choice.label,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(58.dp)
-                                                .clip(RoundedCornerShape(14.dp)),
+                                        CobhamBrandLogo(
+                                            choice = choice,
+                                            occasionId = occasionId,
+                                            size = 58.dp,
+                                            cornerRadius = 14.dp,
                                         )
                                         if (active) {
                                             Icon(
@@ -1050,7 +1112,7 @@ private fun AppIconPickerSheet(
                                     }
                                     Spacer(Modifier.height(7.dp))
                                     Text(
-                                        text = choice.label,
+                                        text = localizedName,
                                         color = if (active) palette.accent else palette.textPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,

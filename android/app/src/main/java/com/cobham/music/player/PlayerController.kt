@@ -21,6 +21,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.cobham.music.core.AccentPreset
+import com.cobham.music.core.AppIconChoice
 import com.cobham.music.core.AccountInfo
 import com.cobham.music.core.AcousticSpaceConfig
 import com.cobham.music.core.ActiveDownload
@@ -293,6 +294,9 @@ class PlayerController private constructor(private val appContext: Context) {
 
     private val _activeOccasionResult = MutableStateFlow(computeActiveOccasion())
     val activeOccasionResult: StateFlow<ActiveOccasionResult> = _activeOccasionResult.asStateFlow()
+
+    private val _appIconChoice = MutableStateFlow(AppIconChoice.current(appContext))
+    val appIconChoice: StateFlow<AppIconChoice> = _appIconChoice.asStateFlow()
 
     // Internal playback bookkeeping
     private var currentResolved: ResolvedStream? = null
@@ -1298,6 +1302,11 @@ class PlayerController private constructor(private val appContext: Context) {
 
     fun refreshActiveOccasion() {
         _activeOccasionResult.value = computeActiveOccasion()
+    }
+
+    fun setAppIcon(choice: AppIconChoice) {
+        _appIconChoice.value = choice
+        AppIconChoice.apply(appContext, choice)
     }
 
     fun dismissOccasionBanner(occasionId: String) {
