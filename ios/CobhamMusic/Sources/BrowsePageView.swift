@@ -37,8 +37,8 @@ struct BrowsePageView: View {
         .background(AmbientBackdrop(palette: player.ambientPalette, immersive: false, showGlow: player.ambientGlowEnabled))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if isUserPlaylist {
-                ToolbarItem(placement: .primaryAction) {
+            ToolbarItem(placement: .primaryAction) {
+                if isUserPlaylist {
                     Menu {
                         Button {
                             editTitle = page?.title ?? seed.title

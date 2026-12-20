@@ -238,8 +238,8 @@ struct DownloadsView: View {
         .navigationTitle(l10n.downloadsTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let selectedFolder {
-                ToolbarItem(placement: .primaryAction) {
+            ToolbarItem(placement: .primaryAction) {
+                if let selectedFolder {
                     Button(role: .destructive) {
                         player.removeFolderDownloads(folderName: selectedFolder)
                         self.selectedFolder = nil

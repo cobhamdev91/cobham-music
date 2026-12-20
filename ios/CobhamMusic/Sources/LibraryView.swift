@@ -39,8 +39,8 @@ struct LibraryView: View {
             .navigationTitle(l10n.tabLibrary)
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                if player.isSignedIn {
-                    ToolbarItem(placement: .primaryAction) {
+                ToolbarItem(placement: .primaryAction) {
+                    if player.isSignedIn {
                         Button {
                             newPlaylistTitle = ""
                             showCreatePlaylist = true
