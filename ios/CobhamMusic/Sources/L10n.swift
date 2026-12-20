@@ -354,6 +354,22 @@ struct L10n {
     }
     var lunarTodayLabel: String { t("VN Lunar Calendar", vi: "Âm lịch hôm nay", zhHans: "今日农历", zhHant: "今日農曆") }
 
+    // Multi-Account Switcher
+    var switchAccountTitle: String { t("Switch account", vi: "Chuyển đổi tài khoản", zhHans: "切换账号", zhHant: "切換帳號") }
+    var switchAccountDesc: String {
+        t(
+            "Keep multiple Google accounts signed in and switch between them instantly.",
+            vi: "Lưu nhiều tài khoản Google và chuyển đổi qua lại tức thì.",
+            zhHans: "保留多个已登录的 Google 账号并即时切换。",
+            zhHant: "保留多個已登入的 Google 帳號並即時切換。"
+        )
+    }
+    var addAccountLabel: String { t("Add account", vi: "Thêm tài khoản", zhHans: "添加账号", zhHant: "新增帳號") }
+    var switchAccountBtn: String { t("Switch", vi: "Chuyển", zhHans: "切换", zhHant: "切換") }
+    var activeAccountBadge: String { t("Active", vi: "Đang dùng", zhHans: "当前使用", zhHant: "使用中") }
+    var removeAccountLabel: String { t("Remove account", vi: "Xóa tài khoản", zhHans: "移除账号", zhHant: "移除帳號") }
+    var pasteCookiesBtn: String { t("Paste cookies", vi: "Dán cookie", zhHans: "粘贴 Cookie", zhHant: "貼上 Cookie") }
+
     var appIconSectionTitle: String {
         t("App Icon", vi: "Biểu tượng ứng dụng", zhHans: "应用图标", zhHant: "應用程式圖示")
     }

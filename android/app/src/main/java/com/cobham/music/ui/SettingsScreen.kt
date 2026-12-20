@@ -47,23 +47,28 @@ import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -127,12 +132,15 @@ fun SettingsScreen(
     controller: PlayerController,
     lang: AppLanguage,
     onRequestSignIn: () -> Unit,
+    onRequestAddAccount: () -> Unit,
     onOpenEffects: () -> Unit,
 ) {
     val palette = LocalCobhamPalette.current
     val context = LocalContext.current
     val cookie by controller.cookie.collectAsState()
     val account by controller.account.collectAsState()
+    val savedAccounts by controller.savedAccounts.collectAsState()
+    val activeAccountId by controller.activeAccountId.collectAsState()
     val country by controller.country.collectAsState()
     val quality by controller.quality.collectAsState()
     val normalize by controller.normalizeVolume.collectAsState()
@@ -166,6 +174,8 @@ fun SettingsScreen(
     val logoOccasionId = if (seasonalMode == SeasonalModeOption.OFF) null else activeOccasionResult.occasion?.id
     var showIconPicker by remember { mutableStateOf(false) }
     var showSpotifySheet by remember { mutableStateOf(false) }
+    var showPasteCookieDialog by remember { mutableStateOf(false) }
+    var cookieDraft by remember { mutableStateOf("") }
 
     val eqBadge = remember(eq, space, lang) {
         when {
@@ -254,6 +264,156 @@ fun SettingsScreen(
                         )
                     }
                 }
+                if (savedAccounts.isNotEmpty()) {
+                    IosRowDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = L10n.t("switch_account", lang),
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = L10n.t("switch_account_desc", lang),
+                            color = palette.textSecondary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    savedAccounts.forEach { saved ->
+                        val isActive = saved.id == activeAccountId && cookie.isNotBlank()
+                        val displayName = saved.name.ifBlank {
+                            saved.handle.ifBlank { L10n.t("signed_in_as", lang) }
+                        }
+                        val initial = displayName.firstOrNull()?.uppercaseChar()?.toString() ?: "G"
+                        IosRowDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isActive) {
+                                    controller.switchAccount(saved.id)
+                                    controller.showToast(L10n.t("account_switched", lang))
+                                }
+                                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (saved.avatar.isNotBlank()) {
+                                CoverArtwork(url = saved.avatar, size = 34.dp, cornerRadius = 17.dp, imagePx = 96)
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.accentSoft),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = initial,
+                                        color = palette.accent,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = displayName,
+                                        color = palette.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (isActive) {
+                                        Text(
+                                            text = L10n.t("active_account", lang),
+                                            color = palette.accent,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(palette.accentSoft)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                if (saved.handle.isNotBlank()) {
+                                    Text(
+                                        text = saved.handle,
+                                        color = palette.textSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            if (isActive) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = L10n.t("active_account", lang),
+                                    tint = palette.accent,
+                                    modifier = Modifier
+                                        .padding(horizontal = 6.dp)
+                                        .size(18.dp),
+                                )
+                            } else {
+                                Text(
+                                    text = L10n.t("switch_btn", lang),
+                                    color = palette.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.accentSoft)
+                                        .clickable {
+                                            controller.switchAccount(saved.id)
+                                            controller.showToast(L10n.t("account_switched", lang))
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { controller.removeAccount(saved.id) },
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = L10n.t("remove_account", lang),
+                                    tint = palette.textMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                IosRowDivider()
+                IosNavRow(
+                    icon = Icons.Rounded.PersonAdd,
+                    title = L10n.t("add_account", lang),
+                    iconTint = palette.accent,
+                    onClick = onRequestAddAccount,
+                )
+                IosRowDivider()
+                IosNavRow(
+                    icon = Icons.Rounded.Key,
+                    title = L10n.t("paste_cookies", lang),
+                    iconTint = palette.textSecondary,
+                    onClick = {
+                        cookieDraft = ""
+                        showPasteCookieDialog = true
+                    },
+                )
                 if (cookie.isNotBlank()) {
                     IosRowDivider()
                     IosNavRow(
@@ -928,6 +1088,50 @@ fun SettingsScreen(
             controller = controller,
             lang = lang,
             onDismiss = { showSpotifySheet = false },
+        )
+    }
+
+    if (showPasteCookieDialog) {
+        AlertDialog(
+            onDismissRequest = { showPasteCookieDialog = false },
+            title = { Text(L10n.t("paste_cookies", lang)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = L10n.t("paste_cookies_hint", lang),
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                    OutlinedTextField(
+                        value = cookieDraft,
+                        onValueChange = { cookieDraft = it },
+                        placeholder = { Text("SAPISID=...; __Secure-3PAPISID=...") },
+                        minLines = 3,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = cookieDraft.isNotBlank(),
+                    onClick = {
+                        val trimmed = cookieDraft.trim()
+                        if (trimmed.isNotBlank()) {
+                            controller.setCookie(trimmed)
+                            controller.showToast(L10n.t("signed_in_as", lang))
+                        }
+                        showPasteCookieDialog = false
+                    },
+                ) {
+                    Text(L10n.t("apply_cookie", lang))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasteCookieDialog = false }) {
+                    Text(L10n.t("cancel", lang))
+                }
+            },
         )
     }
 }

@@ -48,6 +48,7 @@ import com.cobham.music.core.NowPlayingStyleOption
 import com.cobham.music.core.OccasionSpec
 import com.cobham.music.core.RepeatOption
 import com.cobham.music.core.ResolvedStream
+import com.cobham.music.core.SavedGoogleAccount
 import com.cobham.music.core.SeasonalHomeIcon
 import com.cobham.music.core.SeasonalModeOption
 import com.cobham.music.core.SleepTimerState
@@ -73,6 +74,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.LocalDate
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.pow
 
@@ -232,6 +234,12 @@ class PlayerController private constructor(private val appContext: Context) {
     private val _account = MutableStateFlow<AccountInfo?>(null)
     val account: StateFlow<AccountInfo?> = _account.asStateFlow()
 
+    private val _savedAccounts = MutableStateFlow<List<SavedGoogleAccount>>(emptyList())
+    val savedAccounts: StateFlow<List<SavedGoogleAccount>> = _savedAccounts.asStateFlow()
+
+    private val _activeAccountId = MutableStateFlow<String?>(null)
+    val activeAccountId: StateFlow<String?> = _activeAccountId.asStateFlow()
+
     private val _language = MutableStateFlow(AppLanguage.fromCode(prefs.getString(KEY_LANG, null)))
     val language: StateFlow<AppLanguage> = _language.asStateFlow()
 
@@ -325,6 +333,7 @@ class PlayerController private constructor(private val appContext: Context) {
         attachPlayerListener()
         ensureMediaSessionConnected()
         startProgressLoop()
+        bootstrapSavedAccounts()
         if (_cookie.value.isNotBlank()) {
             refreshAccount()
         }
@@ -1148,19 +1157,129 @@ class PlayerController private constructor(private val appContext: Context) {
     fun totalDownloadsBytes(): Long = _downloads.value.sumOf { it.sizeBytes }
 
     // --- Account & Settings ---
+    private fun bootstrapSavedAccounts() {
+        val loaded = loadSavedAccounts().toMutableList()
+        var activeId = prefs.getString(KEY_ACTIVE_ACCOUNT_ID, null)?.takeIf { it.isNotBlank() }
+        val currentCookie = _cookie.value.trim()
+
+        if (loaded.isEmpty() && currentCookie.isNotBlank()) {
+            val migrated = SavedGoogleAccount(
+                id = UUID.randomUUID().toString(),
+                cookie = currentCookie,
+            )
+            loaded.add(migrated)
+            activeId = migrated.id
+            saveSavedAccounts(loaded)
+            prefs.edit().putString(KEY_ACTIVE_ACCOUNT_ID, activeId).apply()
+        } else if (currentCookie.isNotBlank() && loaded.none { it.id == activeId }) {
+            val existing = loaded.firstOrNull { it.cookie == currentCookie }
+            if (existing != null) {
+                activeId = existing.id
+            } else {
+                val entry = SavedGoogleAccount(
+                    id = UUID.randomUUID().toString(),
+                    cookie = currentCookie,
+                )
+                loaded.add(entry)
+                activeId = entry.id
+                saveSavedAccounts(loaded)
+            }
+            prefs.edit().putString(KEY_ACTIVE_ACCOUNT_ID, activeId).apply()
+        }
+
+        _savedAccounts.value = loaded
+        _activeAccountId.value = activeId
+
+        val active = activeId?.let { id -> loaded.firstOrNull { it.id == id } }
+        if (active != null) {
+            if (_cookie.value.isBlank() && active.cookie.isNotBlank()) {
+                _cookie.value = active.cookie
+                prefs.edit().putString(KEY_COOKIE, active.cookie).apply()
+            }
+            if (active.name.isNotBlank() || active.handle.isNotBlank()) {
+                _account.value = AccountInfo(
+                    name = active.name,
+                    handle = active.handle,
+                    avatar = active.avatar,
+                )
+            }
+        }
+    }
+
     fun setCookie(newCookie: String) {
         val trimmed = newCookie.trim()
-        _cookie.value = trimmed
-        prefs.edit().putString(KEY_COOKIE, trimmed).apply()
-        if (trimmed.isNotBlank()) {
-            refreshAccount()
+        if (trimmed.isBlank()) {
+            signOut()
+            return
+        }
+        val currentList = _savedAccounts.value.toMutableList()
+        val existing = currentList.firstOrNull { it.cookie == trimmed }
+        val targetId: String
+        if (existing != null) {
+            targetId = existing.id
+            _account.value = if (existing.name.isNotBlank() || existing.handle.isNotBlank()) {
+                AccountInfo(existing.name, existing.handle, existing.avatar)
+            } else {
+                null
+            }
         } else {
+            val entry = SavedGoogleAccount(
+                id = UUID.randomUUID().toString(),
+                cookie = trimmed,
+            )
+            currentList.add(entry)
+            _savedAccounts.value = currentList
+            saveSavedAccounts(currentList)
+            targetId = entry.id
             _account.value = null
+        }
+        _activeAccountId.value = targetId
+        _cookie.value = trimmed
+        prefs.edit()
+            .putString(KEY_ACTIVE_ACCOUNT_ID, targetId)
+            .putString(KEY_COOKIE, trimmed)
+            .apply()
+        refreshAccount()
+    }
+
+    fun switchAccount(id: String) {
+        val target = _savedAccounts.value.firstOrNull { it.id == id } ?: return
+        _activeAccountId.value = target.id
+        _cookie.value = target.cookie
+        prefs.edit()
+            .putString(KEY_ACTIVE_ACCOUNT_ID, target.id)
+            .putString(KEY_COOKIE, target.cookie)
+            .apply()
+        _account.value = if (target.name.isNotBlank() || target.handle.isNotBlank()) {
+            AccountInfo(target.name, target.handle, target.avatar)
+        } else {
+            null
+        }
+        refreshAccount()
+    }
+
+    fun removeAccount(id: String) {
+        val remaining = _savedAccounts.value.filterNot { it.id == id }
+        _savedAccounts.value = remaining
+        saveSavedAccounts(remaining)
+        if (_activeAccountId.value == id) {
+            val next = remaining.firstOrNull()
+            if (next != null) {
+                switchAccount(next.id)
+            } else {
+                signOut()
+            }
         }
     }
 
     fun signOut() {
-        setCookie("")
+        _activeAccountId.value = null
+        _cookie.value = ""
+        _account.value = null
+        prefs.edit()
+            .remove(KEY_ACTIVE_ACCOUNT_ID)
+            .putString(KEY_COOKIE, "")
+            .apply()
     }
 
     fun setSpotifyCred(cred: String) {
@@ -1177,7 +1296,24 @@ class PlayerController private constructor(private val appContext: Context) {
         }
         scope.launch {
             CoreBridge.account(c, effectiveLangCode).onSuccess { info ->
+                if (c != _cookie.value) return@onSuccess
                 _account.value = info
+                val activeId = _activeAccountId.value ?: return@onSuccess
+                val currentList = _savedAccounts.value.toMutableList()
+                val idx = currentList.indexOfFirst { it.id == activeId }
+                if (idx >= 0) {
+                    currentList[idx] = currentList[idx].copy(
+                        name = info.name,
+                        handle = info.handle,
+                        avatar = info.avatar,
+                    )
+                    val handleKey = info.handle.trim().lowercase()
+                    if (handleKey.isNotEmpty()) {
+                        currentList.removeAll { it.id != activeId && it.handle.trim().lowercase() == handleKey }
+                    }
+                    _savedAccounts.value = currentList
+                    saveSavedAccounts(currentList)
+                }
             }
         }
     }
@@ -1418,9 +1554,23 @@ class PlayerController private constructor(private val appContext: Context) {
         prefs.edit().putString(KEY_DOWNLOADS, raw).apply()
     }
 
+    private fun loadSavedAccounts(): List<SavedGoogleAccount> {
+        val raw = prefs.getString(KEY_SAVED_ACCOUNTS, null) ?: return emptyList()
+        return runCatching {
+            CoreBridge.json.decodeFromString(ListSerializer(SavedGoogleAccount.serializer()), raw)
+        }.getOrElse { emptyList() }
+    }
+
+    private fun saveSavedAccounts(items: List<SavedGoogleAccount>) {
+        val raw = CoreBridge.json.encodeToString(ListSerializer(SavedGoogleAccount.serializer()), items)
+        prefs.edit().putString(KEY_SAVED_ACCOUNTS, raw).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "cobham_music_prefs"
         private const val KEY_COOKIE = "cookie"
+        private const val KEY_SAVED_ACCOUNTS = "saved_accounts"
+        private const val KEY_ACTIVE_ACCOUNT_ID = "active_account_id"
         private const val KEY_SPOTIFY_CRED = "spotify_cred"
         private const val KEY_LANG = "lang"
         private const val KEY_COUNTRY = "country"

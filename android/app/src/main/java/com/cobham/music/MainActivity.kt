@@ -188,6 +188,7 @@ private fun CobhamRoot(controller: PlayerController) {
     var showNowPlaying by remember { mutableStateOf(false) }
     var showAudioEffects by remember { mutableStateOf(false) }
     var showSignIn by remember { mutableStateOf(false) }
+    var signInFreshSession by remember { mutableStateOf(false) }
     var playlistTarget by remember { mutableStateOf<MusicItem?>(null) }
     val browseStack = remember { mutableStateListOf<BrowseRoute>() }
 
@@ -302,14 +303,24 @@ private fun CobhamRoot(controller: PlayerController) {
                                 3 -> LibraryScreen(
                                     controller = controller,
                                     lang = lang,
-                                    onRequestSignIn = { showSignIn = true },
+                                    onRequestSignIn = {
+                                        signInFreshSession = false
+                                        showSignIn = true
+                                    },
                                     onOpenBrowse = openBrowse,
                                     onAddToPlaylist = { playlistTarget = it },
                                 )
                                 else -> SettingsScreen(
                                     controller = controller,
                                     lang = lang,
-                                    onRequestSignIn = { showSignIn = true },
+                                    onRequestSignIn = {
+                                        signInFreshSession = false
+                                        showSignIn = true
+                                    },
+                                    onRequestAddAccount = {
+                                        signInFreshSession = true
+                                        showSignIn = true
+                                    },
                                     onOpenEffects = { showAudioEffects = true },
                                 )
                             }
@@ -393,6 +404,7 @@ private fun CobhamRoot(controller: PlayerController) {
             if (showSignIn) {
                 GoogleSignInDialog(
                     lang = lang,
+                    freshSession = signInFreshSession,
                     onCookieCaptured = { capturedCookie ->
                         showSignIn = false
                         controller.setCookie(capturedCookie)

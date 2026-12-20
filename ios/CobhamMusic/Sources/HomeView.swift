@@ -156,6 +156,11 @@ struct HomeView: View {
             exploreFeed = nil
             Task { await loadActive(force: true) }
         }
+        .onChange(of: player.cookie) { _ in
+            homeFeed = nil
+            exploreFeed = nil
+            Task { await loadActive(force: true) }
+        }
     }
 
     @ViewBuilder

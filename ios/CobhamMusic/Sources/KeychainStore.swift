@@ -6,8 +6,46 @@ import Security
 enum KeychainStore {
     private static let service = "com.cobham.music.session"
     private static let cookieAccount = "ytm_cookie"
+    private static let savedAccountsKey = "ytm_saved_accounts"
+    private static let activeAccountIdKey = "ytm_active_account_id"
     private static let listenBrainzAccount = "listenbrainz_token"
     private static let legacyDefaultsKey = "ytm_cookie"
+
+    static func loadSavedAccounts() -> [SavedGoogleAccount] {
+        guard let raw = readItem(account: savedAccountsKey),
+              let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([SavedGoogleAccount].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    static func saveSavedAccounts(_ accounts: [SavedGoogleAccount]) {
+        if accounts.isEmpty {
+            deleteItem(account: savedAccountsKey)
+            return
+        }
+        guard let data = try? JSONEncoder().encode(accounts),
+              let raw = String(data: data, encoding: .utf8) else {
+            return
+        }
+        saveItem(raw, account: savedAccountsKey)
+    }
+
+    static func loadActiveAccountId() -> String? {
+        guard let raw = readItem(account: activeAccountIdKey), !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
+
+    static func saveActiveAccountId(_ id: String?) {
+        if let id, !id.isEmpty {
+            saveItem(id, account: activeAccountIdKey)
+        } else {
+            deleteItem(account: activeAccountIdKey)
+        }
+    }
 
     static func loadCookie() -> String {
         if let stored = readItem(account: cookieAccount), !stored.isEmpty {
