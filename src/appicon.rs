@@ -226,28 +226,84 @@ mod window {
     }
 }
 
-/// Point every shortcut to this exe at the chosen icon, in the background. The
-/// installer rewrites its shortcuts on each update, so this also runs at launch.
-pub fn sync_shortcuts(id: &'static str, data_dir: &Path) {
+/// Point every shortcut to this exe at the chosen icon (with optional seasonal overlay),
+/// in the background. The installer rewrites its shortcuts on each update, and seasonal
+/// occasions can change at launch or from Settings › Appearance.
+pub fn sync_shortcuts(id: &'static str, occasion_id: Option<String>, data_dir: &Path) {
     let data_dir = data_dir.to_owned();
     std::thread::Builder::new()
         .name("app-icon".into())
-        .spawn(move || match shortcuts::sync(get(id), &data_dir) {
-            Ok(0) => log::debug!("app icon {id}: shortcuts already up to date"),
-            Ok(n) => log::info!("app icon {id}: updated {n} shortcut(s)"),
-            Err(e) => log::warn!("app icon {id}: couldn't update shortcuts: {e:#}"),
+        .spawn(move || {
+            let occ_ref = occasion_id.as_deref();
+            match shortcuts::sync(get(id), occ_ref, &data_dir) {
+                Ok(0) => log::debug!("app icon {id} ({occ_ref:?}): shortcuts already up to date"),
+                Ok(n) => log::info!("app icon {id} ({occ_ref:?}): updated {n} shortcut(s)"),
+                Err(e) => log::warn!("app icon {id} ({occ_ref:?}): couldn't update shortcuts: {e:#}"),
+            }
         })
         .ok();
 }
 
+/// Sanitize an occasion id for safe inclusion in cached icon filenames (`[a-z0-9_]`).
+fn safe_occasion_slug(occasion_id: &str) -> String {
+    occasion_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect()
+}
+
+/// Encodes multi-size PNG frames (`16..=256 px`) of `v` with `occasion_id` overlay as a valid `.ico`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn build_seasonal_ico(v: &Variant, occasion_id: &str) -> anyhow::Result<Vec<u8>> {
+    const SIZES: &[u32] = &[16, 24, 32, 48, 64, 128, 256];
+    let mut frames: Vec<(u32, Vec<u8>)> = Vec::with_capacity(SIZES.len());
+    for &sz in SIZES {
+        let img = rgba_seasonal(v, sz, Some(occasion_id))
+            .ok_or_else(|| anyhow::anyhow!("couldn't rasterize icon {} at {sz}px", v.id))?;
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+        frames.push((sz, png));
+    }
+    let count = frames.len() as u16;
+    let mut out = Vec::new();
+    // ICONDIR header: reserved=0, type=1 (ICO), count
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    let mut offset = 6u32 + 16u32 * (count as u32);
+    for (sz, png) in &frames {
+        let dim = if *sz >= 256 { 0u8 } else { *sz as u8 };
+        let len = png.len() as u32;
+        out.push(dim); // width
+        out.push(dim); // height
+        out.push(0);   // color palette count
+        out.push(0);   // reserved
+        out.extend_from_slice(&1u16.to_le_bytes());  // color planes
+        out.extend_from_slice(&32u16.to_le_bytes()); // bits per pixel
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        offset += len;
+    }
+    for (_, png) in &frames {
+        out.extend_from_slice(png);
+    }
+    Ok(out)
+}
+
 /// Where the shortcuts' icon file lives: next to the settings, so updates keep it.
+/// Uses a distinct `<id>-<occasion>.ico` filename whenever a seasonal overlay is active
+/// so Explorer/Taskbar icon caches refresh immediately.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn icon_file(v: &Variant, data_dir: &Path) -> anyhow::Result<PathBuf> {
+fn icon_file(v: &Variant, occasion_id: Option<&str>, data_dir: &Path) -> anyhow::Result<PathBuf> {
     let dir = data_dir.join("icons");
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{}.ico", v.id));
-    if std::fs::read(&path).ok().as_deref() != Some(v.ico) {
-        std::fs::write(&path, v.ico)?;
+    let (filename, bytes): (String, Vec<u8>) = match occasion_id.filter(|s| !s.is_empty()) {
+        Some(occ) => (format!("{}-{}.ico", v.id, safe_occasion_slug(occ)), build_seasonal_ico(v, occ)?),
+        None => (format!("{}.ico", v.id), v.ico.to_vec()),
+    };
+    let path = dir.join(filename);
+    if std::fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
+        std::fs::write(&path, &bytes)?;
     }
     Ok(path)
 }
@@ -266,9 +322,13 @@ mod shortcuts {
     use super::Variant;
 
     /// How many shortcuts were changed.
-    pub fn sync(v: &Variant, data_dir: &Path) -> anyhow::Result<usize> {
+    pub fn sync(v: &Variant, occasion_id: Option<&str>, data_dir: &Path) -> anyhow::Result<usize> {
         let exe = std::env::current_exe()?;
-        let icon = if v.id == super::CLASSIC { exe.clone() } else { super::icon_file(v, data_dir)? };
+        let icon = if v.id == super::CLASSIC && occasion_id.is_none() {
+            exe.clone()
+        } else {
+            super::icon_file(v, occasion_id, data_dir)?
+        };
         // SAFETY: COM on this thread only, for the shell link objects below.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
         let mut changed = Vec::new();
@@ -539,13 +599,13 @@ mod shortcuts {
     const MARK: &str = "bundle_icon";
 
     /// How many bundles were changed (0 or 1).
-    pub fn sync(v: &Variant, data_dir: &Path) -> anyhow::Result<usize> {
+    pub fn sync(v: &Variant, occasion_id: Option<&str>, data_dir: &Path) -> anyhow::Result<usize> {
         let exe = std::env::current_exe()?;
         // Not from a bundle: a development build.
         let Some(bundle) = crate::update::bundle_of(&exe) else { return Ok(0) };
         let has_custom = bundle.join(CUSTOM_ICON).exists();
         let mark = data_dir.join(MARK);
-        if v.id == super::CLASSIC {
+        if v.id == super::CLASSIC && occasion_id.is_none() {
             if !has_custom {
                 return Ok(0);
             }
@@ -553,19 +613,23 @@ mod shortcuts {
             let _ = std::fs::remove_file(&mark);
             return Ok(1);
         }
-        if has_custom && std::fs::read_to_string(&mark).is_ok_and(|m| m == v.id) {
+        let stamp = match occasion_id.filter(|s| !s.is_empty()) {
+            Some(occ) => format!("{}-{}", v.id, super::safe_occasion_slug(occ)),
+            None => v.id.to_owned(),
+        };
+        if has_custom && std::fs::read_to_string(&mark).is_ok_and(|m| m == stamp) {
             return Ok(0);
         }
-        let icon = v.icon_data().ok_or_else(|| anyhow::anyhow!("no pixels for icon {}", v.id))?;
+        let icon = super::icon_data_seasonal(v, occasion_id).ok_or_else(|| anyhow::anyhow!("no pixels for icon {}", v.id))?;
         anyhow::ensure!(crate::dock_icon::set_bundle(Some(&icon), bundle), "macOS didn't set the icon of {}", bundle.display());
-        std::fs::write(&mark, v.id)?;
+        std::fs::write(&mark, &stamp)?;
         Ok(1)
     }
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod shortcuts {
-    pub fn sync(_: &super::Variant, _: &std::path::Path) -> anyhow::Result<usize> {
+    pub fn sync(_: &super::Variant, _: Option<&str>, _: &std::path::Path) -> anyhow::Result<usize> {
         Ok(0)
     }
 }
@@ -588,7 +652,7 @@ mod desktop {
     const COPY: &str = "X-cobham-music-Icon-Copy=true";
 
     /// How many entries were changed (0 or 1).
-    pub fn sync(v: &Variant, data_dir: &Path) -> anyhow::Result<usize> {
+    pub fn sync(v: &Variant, occasion_id: Option<&str>, data_dir: &Path) -> anyhow::Result<usize> {
         let data_home = std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
@@ -599,10 +663,11 @@ mod desktop {
         let apps = data_home.join("applications");
         let own = std::fs::read_to_string(apps.join(FILE)).ok();
         let hub_owned = own.as_deref().is_some_and(is_hub_launcher);
-        let icon = if v.id == super::CLASSIC && !hub_owned {
+        let has_seasonal = occasion_id.is_some_and(|s| !s.is_empty());
+        let icon = if v.id == super::CLASSIC && !hub_owned && !has_seasonal {
             None
         } else {
-            Some(icon_png(v, data_dir)?)
+            Some(icon_png(v, occasion_id, data_dir)?)
         };
         let changed = sync_at(icon.as_deref(), &apps, &system, &std::env::current_exe()?)?;
         if changed {
@@ -614,15 +679,33 @@ mod desktop {
         Ok(changed as usize)
     }
 
-    /// The icon as a PNG next to the settings, a file per icon so the desktop doesn't
-    /// show one it has cached.
-    fn icon_png(v: &Variant, data_dir: &Path) -> anyhow::Result<PathBuf> {
+    /// The icon as a PNG next to the settings, a distinct file per (variant, occasion) so
+    /// KDE Plasma / GNOME bust their icon caches immediately on menu & taskbar.
+    pub(super) fn icon_png(v: &Variant, occasion_id: Option<&str>, data_dir: &Path) -> anyhow::Result<PathBuf> {
         let dir = data_dir.join("icons");
         std::fs::create_dir_all(&dir)?;
-        let path = dir.join(format!("{}.png", v.id));
-        let png = v.png(256);
-        if std::fs::read(&path).ok().as_deref() != Some(png) {
-            std::fs::write(&path, png)?;
+        let (filename, png): (String, Vec<u8>) = match occasion_id.filter(|s| !s.is_empty()) {
+            Some(occ) => {
+                let img = super::rgba_seasonal(v, 256, Some(occ))
+                    .ok_or_else(|| anyhow::anyhow!("couldn't rasterize icon {} ({occ})", v.id))?;
+                let mut buf = Vec::new();
+                img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)?;
+                (format!("{}-{}.png", v.id, super::safe_occasion_slug(occ)), buf)
+            }
+            None => (format!("{}.png", v.id), v.png(256).to_vec()),
+        };
+        let path = dir.join(&filename);
+        if std::fs::read(&path).ok().as_deref() != Some(png.as_slice()) {
+            std::fs::write(&path, &png)?;
+        }
+        // Prune stale seasonal PNGs from previous occasions so icons/ stays clean.
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p != path && p.extension().is_some_and(|e| e == "png") {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
         }
         Ok(path)
     }
@@ -918,6 +1001,30 @@ mod tests {
         if let Some(((x, y, a), b)) = off {
             panic!("assets/icon/icon-macos.png is out of date at ({x}, {y}): {:?} against {:?}; {REGENERATE}", a.0, b.0);
         }
+    }
+
+    #[test]
+    fn seasonal_desktop_png_and_windows_ico_bake_overlay_with_cache_busting_names() {
+        let dir = std::env::temp_dir().join(format!("ytm-seasonal-shortcut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let v = get("wave");
+
+        let plain_png = desktop::icon_png(v, None, &dir).unwrap();
+        assert_eq!(plain_png.file_name().unwrap(), "wave.png");
+        let plain_bytes = std::fs::read(&plain_png).unwrap();
+
+        let xmas_png = desktop::icon_png(v, Some("christmas"), &dir).unwrap();
+        assert_eq!(xmas_png.file_name().unwrap(), "wave-christmas.png");
+        let xmas_bytes = std::fs::read(&xmas_png).unwrap();
+        assert_ne!(plain_bytes, xmas_bytes, "seasonal PNG must differ from plain PNG");
+        assert!(!plain_png.exists(), "stale plain PNG should be pruned when switching to seasonal");
+
+        let ico_bytes = build_seasonal_ico(v, "christmas").unwrap();
+        assert_eq!(&ico_bytes[0..4], &[0, 0, 1, 0], "valid ICO header");
+        assert_eq!(u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]), 7, "7 multi-size PNG frames");
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

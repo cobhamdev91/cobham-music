@@ -48,6 +48,7 @@ import com.cobham.music.core.NowPlayingStyleOption
 import com.cobham.music.core.OccasionSpec
 import com.cobham.music.core.RepeatOption
 import com.cobham.music.core.ResolvedStream
+import com.cobham.music.core.SeasonalHomeIcon
 import com.cobham.music.core.SeasonalModeOption
 import com.cobham.music.core.SleepTimerState
 import com.cobham.music.core.SponsorSegment
@@ -298,6 +299,12 @@ class PlayerController private constructor(private val appContext: Context) {
     private val _appIconChoice = MutableStateFlow(AppIconChoice.current(appContext))
     val appIconChoice: StateFlow<AppIconChoice> = _appIconChoice.asStateFlow()
 
+    private val _seasonalHomeIconAuto = MutableStateFlow(AppIconChoice.isAutoSeasonalHomeIcon(appContext))
+    val seasonalHomeIconAuto: StateFlow<Boolean> = _seasonalHomeIconAuto.asStateFlow()
+
+    private val _activeSeasonalHomeIcon = MutableStateFlow(AppIconChoice.activeSeasonalHomeIcon(appContext))
+    val activeSeasonalHomeIcon: StateFlow<SeasonalHomeIcon?> = _activeSeasonalHomeIcon.asStateFlow()
+
     // Internal playback bookkeeping
     private var currentResolved: ResolvedStream? = null
     private var sponsorSegments: List<SponsorSegment> = emptyList()
@@ -314,6 +321,7 @@ class PlayerController private constructor(private val appContext: Context) {
 
     init {
         dsp.update(_eqConfig.value, _spaceConfig.value)
+        syncSeasonalHomeIconIfNeeded()
         attachPlayerListener()
         ensureMediaSessionConnected()
         startProgressLoop()
@@ -1302,11 +1310,36 @@ class PlayerController private constructor(private val appContext: Context) {
 
     fun refreshActiveOccasion() {
         _activeOccasionResult.value = computeActiveOccasion()
+        syncSeasonalHomeIconIfNeeded()
+    }
+
+    private fun currentLogoOccasionId(): String? =
+        if (_seasonalMode.value == SeasonalModeOption.OFF) null else _activeOccasionResult.value.occasion?.id
+
+    private fun syncSeasonalHomeIconIfNeeded() {
+        if (_seasonalHomeIconAuto.value) {
+            _activeSeasonalHomeIcon.value = AppIconChoice.syncSeasonalHomeIcon(appContext, currentLogoOccasionId())
+        }
     }
 
     fun setAppIcon(choice: AppIconChoice) {
         _appIconChoice.value = choice
+        _seasonalHomeIconAuto.value = false
+        _activeSeasonalHomeIcon.value = null
         AppIconChoice.apply(appContext, choice)
+    }
+
+    fun setSeasonalHomeIconAuto(enabled: Boolean) {
+        _seasonalHomeIconAuto.value = enabled
+        if (enabled) _appIconChoice.value = AppIconChoice.COBHAM
+        _activeSeasonalHomeIcon.value = AppIconChoice.setAutoSeasonalHomeIcon(appContext, enabled, currentLogoOccasionId())
+    }
+
+    fun setSeasonalHomeIcon(icon: SeasonalHomeIcon) {
+        _appIconChoice.value = AppIconChoice.COBHAM
+        _seasonalHomeIconAuto.value = false
+        _activeSeasonalHomeIcon.value = icon
+        AppIconChoice.applySeasonalHomeIcon(appContext, icon, autoSync = false)
     }
 
     fun dismissOccasionBanner(occasionId: String) {

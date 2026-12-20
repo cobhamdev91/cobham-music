@@ -57,6 +57,61 @@ enum AppIconOption: String, CaseIterable, Identifiable {
     }
 }
 
+/// 15 seasonal & holiday Home Screen icon variants baked onto the flagship Cobham logo.
+enum SeasonalHomeIcon: String, CaseIterable, Identifiable {
+    case winter = "winter"
+    case christmas = "christmas"
+    case tet = "tet"
+    case spring = "spring"
+    case summer = "summer"
+    case autumn = "autumn"
+    case midAutumn = "mid_autumn"
+    case halloween = "halloween"
+    case valentine = "valentine"
+    case womensDay = "womens_day"
+    case teachersDay = "teachers_day"
+    case birthday = "birthday"
+    case newYear = "new_year"
+    case hungKings = "hung_kings"
+    case nationalDay = "national_day"
+
+    var id: String { rawValue }
+
+    var alternateIconName: String {
+        switch self {
+        case .winter: return "AppIconSeasonalWinter"
+        case .christmas: return "AppIconSeasonalChristmas"
+        case .tet: return "AppIconSeasonalTet"
+        case .spring: return "AppIconSeasonalSpring"
+        case .summer: return "AppIconSeasonalSummer"
+        case .autumn: return "AppIconSeasonalAutumn"
+        case .midAutumn: return "AppIconSeasonalMidAutumn"
+        case .halloween: return "AppIconSeasonalHalloween"
+        case .valentine: return "AppIconSeasonalValentine"
+        case .womensDay: return "AppIconSeasonalWomensDay"
+        case .teachersDay: return "AppIconSeasonalTeachersDay"
+        case .birthday: return "AppIconSeasonalBirthday"
+        case .newYear: return "AppIconSeasonalNewYear"
+        case .hungKings: return "AppIconSeasonalHungKings"
+        case .nationalDay: return "AppIconSeasonalNationalDay"
+        }
+    }
+
+    var previewAssetName: String {
+        "IconPreview_seasonal_\(rawValue)"
+    }
+
+    static func forOccasion(_ occasionId: String?) -> SeasonalHomeIcon? {
+        guard let occasionId else { return nil }
+        return allCases.first(where: { $0.rawValue == occasionId })
+    }
+
+    static var current: SeasonalHomeIcon? {
+        guard let active = UIApplication.shared.alternateIconName else { return nil }
+        return allCases.first(where: { $0.alternateIconName == active })
+    }
+}
+
 /// Reusable iOS SwiftUI App Icon switcher embedded in Settings -> Themes.
 struct AppIconPickerSection: View {
     @EnvironmentObject private var player: AudioPlayerManager
@@ -70,10 +125,11 @@ struct AppIconPickerSection: View {
 
     var body: some View {
         let l10n = player.l10n
-        Section(l10n.appIconSectionTitle) {
+        let activeSeasonal = SeasonalHomeIcon.forOccasion(player.activeLogoOccasionId)
+        Section {
             LazyVGrid(columns: columns, spacing: 14) {
                 ForEach(AppIconOption.allCases) { option in
-                    let active = player.selectedAppIcon == option
+                    let active = player.selectedSeasonalHomeIcon == nil && player.selectedAppIcon == option
                     Button {
                         applyIcon(option)
                     } label: {
@@ -108,15 +164,104 @@ struct AppIconPickerSection: View {
             }
             .padding(.vertical, 6)
 
+            if let activeSeasonal {
+                let occName = occasionDisplayName(activeSeasonal.rawValue, locale: l10n.locale)
+                let isApplied = player.selectedSeasonalHomeIcon == activeSeasonal
+                Button {
+                    applySeasonalHomeIcon(activeSeasonal)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(activeSeasonal.previewAssetName)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 44, height: 44)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(isApplied ? player.accent : Color.white.opacity(0.16), lineWidth: isApplied ? 2 : 0.75)
+                            )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(l10n.applyCurrentSeasonalHomeIcon)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.textPrimary)
+                            Text(occName)
+                                .font(.caption)
+                                .foregroundStyle(isApplied ? player.accent : AppTheme.textSecondary)
+                        }
+                        Spacer()
+                        Image(systemName: isApplied ? "checkmark.circle.fill" : "sparkles")
+                            .foregroundStyle(player.accent)
+                    }
+                    .padding(.vertical, 4)
+                }
+                .buttonStyle(.plain)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text(l10n.seasonalHomeIconSection)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.textSecondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(SeasonalHomeIcon.allCases) { sIcon in
+                            let active = player.selectedSeasonalHomeIcon == sIcon
+                            Button {
+                                applySeasonalHomeIcon(sIcon)
+                            } label: {
+                                VStack(spacing: 5) {
+                                    ZStack(alignment: .bottomTrailing) {
+                                        Image(sIcon.previewAssetName)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 54, height: 54)
+                                            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                                    .stroke(active ? player.accent : Color.white.opacity(0.14), lineWidth: active ? 2 : 0.75)
+                                            )
+                                        if active {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.system(size: 15))
+                                                .foregroundStyle(player.accent)
+                                                .background(Circle().fill(Color.black))
+                                                .offset(x: 3, y: 3)
+                                        }
+                                    }
+                                    Text(occasionDisplayName(sIcon.rawValue, locale: l10n.locale))
+                                        .font(.caption2.weight(active ? .semibold : .medium))
+                                        .foregroundStyle(active ? player.accent : AppTheme.textPrimary)
+                                        .lineLimit(1)
+                                        .frame(width: 68)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+
             if let errorMsg {
                 Text(errorMsg)
                     .font(.caption)
                     .foregroundStyle(player.accent)
             }
+        } header: {
+            Text(l10n.appIconSectionTitle)
+        } footer: {
+            Text(l10n.seasonalHomeIconIosHint)
         }
         .onAppear {
             player.selectedAppIcon = .current
+            player.selectedSeasonalHomeIcon = .current
         }
+    }
+
+    private func occasionDisplayName(_ id: String, locale: ResolvedLocale) -> String {
+        if let spec = player.occasionCatalog.first(where: { $0.id == id }) {
+            return "\(spec.emoji) \(spec.name.localized(for: locale))"
+        }
+        return id.replacingOccurrences(of: "_", with: " ").capitalized
     }
 
     private func applyIcon(_ option: AppIconOption) {
@@ -131,6 +276,25 @@ struct AppIconPickerSection: View {
                     errorMsg = err.localizedDescription
                 } else {
                     player.selectedAppIcon = option
+                    player.selectedSeasonalHomeIcon = nil
+                }
+            }
+        }
+    }
+
+    private func applySeasonalHomeIcon(_ icon: SeasonalHomeIcon) {
+        guard UIApplication.shared.supportsAlternateIcons else {
+            errorMsg = player.l10n.appIconUnsupportedError
+            return
+        }
+        errorMsg = nil
+        UIApplication.shared.setAlternateIconName(icon.alternateIconName) { err in
+            DispatchQueue.main.async {
+                if let err {
+                    errorMsg = err.localizedDescription
+                } else {
+                    player.selectedAppIcon = .cobham
+                    player.selectedSeasonalHomeIcon = icon
                 }
             }
         }

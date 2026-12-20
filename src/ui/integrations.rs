@@ -357,6 +357,9 @@ impl App {
         {
             tray.set_rgba(img);
         }
+        // Keep OS app menu, taskbar shortcuts (.desktop / .lnk), and macOS Dock bundle
+        // in sync with both the selected variant and the active seasonal overlay.
+        crate::appicon::sync_shortcuts(self.app_icon, occ, self.backend.data_dir());
     }
 
     /// Switch the window, tray and shortcuts to another icon.
@@ -368,7 +371,6 @@ impl App {
         crate::appicon::save(self.backend.data_dir(), id);
         ctx.data_mut(|d| d.remove::<(&'static str, Option<String>)>(egui::Id::unique("os-icon-applied")));
         self.sync_os_icon(ctx);
-        crate::appicon::sync_shortcuts(id, self.backend.data_dir());
         log::info!("app icon: {id}");
     }
 
