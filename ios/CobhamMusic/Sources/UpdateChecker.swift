@@ -23,7 +23,7 @@ struct AltStoreVersion: Decodable {
 @MainActor
 final class UpdateChecker: ObservableObject {
     static let sourceURLString =
-        "https://raw.githubusercontent.com/cobhamdev91/cobham-music/main/docs/ios/altstore-source.json"
+        "https://raw.githubusercontent.com/cobhamdev91/cobham-music/ios-15/docs/ios/altstore-source-ios15.json"
 
     static var sideStoreAddSourceURL: URL? {
         let encoded = sourceURLString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sourceURLString

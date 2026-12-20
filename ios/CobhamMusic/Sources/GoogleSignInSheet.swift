@@ -17,7 +17,7 @@ struct GoogleSignInSheet: View {
 
     var body: some View {
         let l10n = player.l10n
-        NavigationStack {
+        NavigationView {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     Image(systemName: "lock.shield.fill")
@@ -54,10 +54,11 @@ struct GoogleSignInSheet: View {
                     Button(l10n.signInDoneBtn) {
                         extractNow()
                     }
-                    .fontWeight(.semibold)
+                    .font(.body.weight(.semibold))
                 }
             }
         }
+        .navigationViewStyle(.stack)
     }
 
     private func extractNow() {

@@ -372,16 +372,7 @@ struct CoverArtwork: View {
         }
         .frame(width: size, height: size)
         .clipped()
-        .clipShape(shape)
-        .contentShape(shape)
-    }
-
-    private var shape: AnyShape {
-        if isCircle {
-            AnyShape(Circle())
-        } else {
-            AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        }
+        .compatCoverClip(isCircle: isCircle, cornerRadius: cornerRadius)
     }
 
     private var placeholder: some View {
@@ -493,5 +484,56 @@ struct SpinningVinylDisc: View {
             .rotationEffect(angle)
         }
         .frame(width: size, height: size)
+    }
+}
+
+// MARK: - iOS 15 Compatibility Helpers
+
+extension View {
+    /// Clips and sets hit-testing shape without relying on iOS 16's `AnyShape`.
+    @ViewBuilder
+    func compatCoverClip(isCircle: Bool, cornerRadius: CGFloat) -> some View {
+        if isCircle {
+            self
+                .clipShape(Circle())
+                .contentShape(Circle())
+        } else {
+            let rect = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            self
+                .clipShape(rect)
+                .contentShape(rect)
+        }
+    }
+
+    /// Hides List/Form scroll background on iOS 16+ (iOS 15 uses `UITableView.appearance()`).
+    @ViewBuilder
+    func compatHiddenScrollBackground() -> some View {
+        if #available(iOS 16.0, *) {
+            self.scrollContentBackground(.hidden)
+        } else {
+            self
+        }
+    }
+
+    /// Applies medium/large sheet detents and visible drag indicator on iOS 16+.
+    @ViewBuilder
+    func compatSheetDetents() -> some View {
+        if #available(iOS 16.0, *) {
+            self
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        } else {
+            self
+        }
+    }
+
+    /// Interactively dismisses keyboard on scroll when running on iOS 16+.
+    @ViewBuilder
+    func compatScrollDismissesKeyboard() -> some View {
+        if #available(iOS 16.0, *) {
+            self.scrollDismissesKeyboard(.interactively)
+        } else {
+            self
+        }
     }
 }

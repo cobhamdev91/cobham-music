@@ -9,7 +9,7 @@ struct EqualizerAndToneSheet: View {
 
     var body: some View {
         let l10n = player.l10n
-        NavigationStack {
+        NavigationView {
             EqualizerAndToneContent()
                 .navigationTitle(l10n.equalizerLabel)
                 .navigationBarTitleDisplayMode(.inline)
@@ -19,6 +19,7 @@ struct EqualizerAndToneSheet: View {
                     }
                 }
         }
+        .navigationViewStyle(.stack)
     }
 }
 
@@ -455,7 +456,7 @@ struct AddToPlaylistSheet: View {
 
     var body: some View {
         let l10n = player.l10n
-        NavigationStack {
+        NavigationView {
             List {
                 if player.isSignedIn {
                     Section {
@@ -522,7 +523,7 @@ struct AddToPlaylistSheet: View {
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
+            .compatHiddenScrollBackground()
             .background(AppTheme.obsidian.ignoresSafeArea())
             .navigationTitle(l10n.addToPlaylistLabel)
             .navigationBarTitleDisplayMode(.inline)
@@ -533,6 +534,7 @@ struct AddToPlaylistSheet: View {
             }
             .task { await loadPlaylists() }
         }
+        .navigationViewStyle(.stack)
     }
 
     private func loadPlaylists() async {
@@ -631,7 +633,7 @@ struct LyricsLookSheet: View {
 
     var body: some View {
         let l10n = player.l10n
-        NavigationStack {
+        NavigationView {
             Form {
                 Section(l10n.lyricsFontSizeLabel) {
                     Picker(l10n.lyricsFontSizeLabel, selection: $player.lyricsFontScale) {
@@ -651,7 +653,7 @@ struct LyricsLookSheet: View {
                         .tint(player.accent)
                 }
             }
-            .scrollContentBackground(.hidden)
+            .compatHiddenScrollBackground()
             .background(AppTheme.obsidian.ignoresSafeArea())
             .navigationTitle(l10n.lyricsLookLabel)
             .navigationBarTitleDisplayMode(.inline)
@@ -661,6 +663,7 @@ struct LyricsLookSheet: View {
                 }
             }
         }
+        .navigationViewStyle(.stack)
     }
 }
 
@@ -690,7 +693,9 @@ struct MoodsBrowserView: View {
                                 .font(.title3.bold())
                             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                                 ForEach(grp.moods) { tile in
-                                    NavigationLink(value: tile) {
+                                    NavigationLink {
+                                        MoodCategoryView(tile: tile)
+                                    } label: {
                                         HStack(spacing: 8) {
                                             RoundedRectangle(cornerRadius: 2)
                                                 .fill(stripeColor(tile.color))
@@ -718,9 +723,6 @@ struct MoodsBrowserView: View {
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(l10n.moodsGenresTitle)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: MoodTile.self) { tile in
-            MoodCategoryView(tile: tile)
-        }
         .task { await load() }
     }
 
@@ -782,7 +784,9 @@ struct MoodCategoryView: View {
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 14) {
                                         ForEach(shelf.items) { item in
-                                            NavigationLink(value: item) {
+                                            NavigationLink {
+                                                BrowsePageView(seed: item)
+                                            } label: {
                                                 VStack(alignment: .leading, spacing: 6) {
                                                     CoverArtwork(urlString: item.thumbnail, size: 136, cornerRadius: 10)
                                                     Text(item.title)
@@ -842,7 +846,7 @@ struct CountryPickerSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             List(filtered) { c in
                 Button {
                     player.contentCountry = c
@@ -860,7 +864,7 @@ struct CountryPickerSheet: View {
                 }
                 .listRowBackground(AppTheme.surface)
             }
-            .scrollContentBackground(.hidden)
+            .compatHiddenScrollBackground()
             .background(AppTheme.obsidian.ignoresSafeArea())
             .searchable(text: $filterText, placement: .navigationBarDrawer(displayMode: .always))
             .navigationTitle(player.l10n.contentCountryLabel)
@@ -871,5 +875,6 @@ struct CountryPickerSheet: View {
                 }
             }
         }
+        .navigationViewStyle(.stack)
     }
 }

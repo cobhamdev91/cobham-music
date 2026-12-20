@@ -230,7 +230,7 @@ struct DownloadsView: View {
                         }
                     }
                     .listStyle(.insetGrouped)
-                    .scrollContentBackground(.hidden)
+                    .compatHiddenScrollBackground()
                     .searchable(text: $filterText, prompt: l10n.searchDownloadsPrompt)
                 }
             }

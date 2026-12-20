@@ -9,10 +9,6 @@ struct LibraryView: View {
         case playlists, albums, artists, podcasts, uploads, history
     }
 
-    enum LibraryRoute: Hashable {
-        case downloads
-    }
-
     @State private var section: SectionTab = .playlists
     @State private var needsRefresh = false
     @State private var showSignIn = false
@@ -31,7 +27,7 @@ struct LibraryView: View {
 
     var body: some View {
         let l10n = player.l10n
-        NavigationStack {
+        NavigationView {
             Group {
                 if !player.isSignedIn {
                     signedOutState(l10n: l10n)
@@ -55,27 +51,39 @@ struct LibraryView: View {
                     }
                 }
             }
-            .alert(l10n.newPlaylistLabel, isPresented: $showCreatePlaylist) {
-                TextField(l10n.playlistTitleLabel, text: $newPlaylistTitle)
-                Button(l10n.cancel, role: .cancel) {}
-                Button(l10n.saveLabel) {
-                    Task { await createPlaylist() }
+            .sheet(isPresented: $showCreatePlaylist) {
+                NavigationView {
+                    Form {
+                        Section {
+                            TextField(l10n.playlistTitleLabel, text: $newPlaylistTitle)
+                        }
+                        .listRowBackground(AppTheme.surface)
+                    }
+                    .compatHiddenScrollBackground()
+                    .background(AppTheme.obsidian.ignoresSafeArea())
+                    .navigationTitle(l10n.newPlaylistLabel)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(l10n.cancel) { showCreatePlaylist = false }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(l10n.saveLabel) {
+                                showCreatePlaylist = false
+                                Task { await createPlaylist() }
+                            }
+                            .disabled(newPlaylistTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
                 }
-            }
-            .navigationDestination(for: MusicItem.self) { item in
-                BrowsePageView(seed: item)
-            }
-            .navigationDestination(for: LibraryRoute.self) { route in
-                switch route {
-                case .downloads:
-                    DownloadsView()
-                }
+                .navigationViewStyle(.stack)
             }
             .sheet(isPresented: $showSignIn) {
                 GoogleSignInSheet()
                     .environmentObject(player)
             }
         }
+        .navigationViewStyle(.stack)
         .task {
             if player.isSignedIn {
                 await loadLibrary(force: false)
@@ -148,7 +156,9 @@ struct LibraryView: View {
     }
 
     private func downloadsEntryCard(l10n: L10n) -> some View {
-        NavigationLink(value: LibraryRoute.downloads) {
+        NavigationLink {
+            DownloadsView()
+        } label: {
             HStack(spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -218,18 +228,20 @@ struct LibraryView: View {
                         .background(AppTheme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
-                    NavigationLink(value: MusicItem(
-                        kind: "Playlist",
-                        title: l10n.likedSongsTitle,
-                        artists: "",
-                        artistId: "",
-                        album: "",
-                        duration: "",
-                        subtitle: "",
-                        thumbnail: "",
-                        videoId: "",
-                        browseId: "VLLM"
-                    )) {
+                    NavigationLink {
+                        BrowsePageView(seed: MusicItem(
+                            kind: "Playlist",
+                            title: l10n.likedSongsTitle,
+                            artists: "",
+                            artistId: "",
+                            album: "",
+                            duration: "",
+                            subtitle: "",
+                            thumbnail: "",
+                            videoId: "",
+                            browseId: "VLLM"
+                        ))
+                    } label: {
                         HStack(spacing: 12) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -337,7 +349,9 @@ struct LibraryView: View {
         } else {
             LazyVStack(spacing: 4) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, it in
-                    NavigationLink(value: it) {
+                    NavigationLink {
+                        BrowsePageView(seed: it)
+                    } label: {
                         MobileBrowseRow(item: it)
                     }
                     .buttonStyle(.plain)

@@ -960,7 +960,7 @@ private struct NowPlayingActionsSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             List {
                 // Track summary header
                 Section {
@@ -1138,18 +1138,18 @@ private struct NowPlayingActionsSheet: View {
                     .listRowBackground(AppTheme.surface)
                 }
             }
-            .scrollContentBackground(.hidden)
+            .compatHiddenScrollBackground()
             .background(AppTheme.obsidian.ignoresSafeArea())
             .navigationTitle(l10n.actionsTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button(l10n.doneLabel) { dismiss() }
                 }
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .navigationViewStyle(.stack)
+        .compatSheetDetents()
     }
 
     private func sleepChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
@@ -1173,7 +1173,7 @@ private struct QueueSheet: View {
     let l10n: L10n
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             Group {
                 if player.queue.isEmpty {
                     VStack(spacing: 12) {
@@ -1227,20 +1227,20 @@ private struct QueueSheet: View {
                         }
                     }
                     .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
+                    .compatHiddenScrollBackground()
                 }
             }
             .background(AppTheme.obsidian.ignoresSafeArea())
             .navigationTitle(l10n.queueTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
                     Button(l10n.doneLabel) { dismiss() }
                 }
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .navigationViewStyle(.stack)
+        .compatSheetDetents()
     }
 }
 

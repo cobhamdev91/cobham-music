@@ -2,7 +2,7 @@ name: CobhamMusic
 options:
   bundleIdPrefix: com.cobham
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "15.0"
   xcodeVersion: "15.4"
 
 settings:
