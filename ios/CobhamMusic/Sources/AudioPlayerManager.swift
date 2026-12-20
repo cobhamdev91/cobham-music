@@ -248,6 +248,7 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     @Published var selectedAppIcon: AppIconOption = AppIconOption.current
+    @Published var selectedSeasonalHomeIcon: SeasonalHomeIcon? = SeasonalHomeIcon.current
 
     @Published var seasonalMode: SeasonalModeOption = {
         let raw = UserDefaults.standard.string(forKey: "seasonal_mode") ?? "auto"

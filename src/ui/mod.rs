@@ -1148,10 +1148,8 @@ impl App {
         let offline_playlists = offline_playlists::Snapshots::load(backend.data_dir(), offline_playlist_scope.as_ref());
         let wgpu_renderer = crate::renderer::load(backend.data_dir()) == crate::renderer::Renderer::Wgpu;
         let disable_rtss = crate::rtss::load(backend.data_dir());
-        // Updates reinstall the shortcuts with the classic icon.
-        if app_icon != crate::appicon::CLASSIC {
-            crate::appicon::sync_shortcuts(app_icon, backend.data_dir());
-        }
+        // Shortcuts (.desktop / .lnk / Dock bundle) are synced on the first frame by
+        // `sync_os_icon` once the active seasonal overlay has been resolved.
         crate::downloads::init(
             backend.data_dir(),
             &get("download_dir").unwrap_or_default(),

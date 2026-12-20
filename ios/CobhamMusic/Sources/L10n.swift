@@ -358,6 +358,33 @@ struct L10n {
         t("App Icon", vi: "Biểu tượng ứng dụng", zhHans: "应用图标", zhHant: "應用程式圖示")
     }
 
+    var seasonalHomeIconSection: String {
+        t(
+            "Seasonal & Holiday Home Screen Icons (Cobham)",
+            vi: "Biểu tượng Mùa & Lễ hội màn hình chính (Cobham)",
+            zhHans: "主屏幕季节与节日图标 (Cobham)",
+            zhHant: "主畫面季節與節日圖示 (Cobham)"
+        )
+    }
+
+    var applyCurrentSeasonalHomeIcon: String {
+        t(
+            "Use current seasonal icon on Home Screen",
+            vi: "Áp dụng logo mùa hiện tại lên Màn hình chính",
+            zhHans: "将当前节日图标设为桌面图标",
+            zhHant: "將目前節日圖示設為主畫面圖示"
+        )
+    }
+
+    var seasonalHomeIconIosHint: String {
+        t(
+            "iOS asks for confirmation whenever the Home Screen icon changes. In-app logos always update automatically with Seasonal Mode.",
+            vi: "iOS yêu cầu xác nhận mỗi khi đổi icon màn hình chính. Logo bên trong app luôn tự cập nhật theo Hiệu ứng Mùa & Lễ hội.",
+            zhHans: "iOS 每次更换主屏幕图标时都会弹出系统确认提示；应用内图标会随季节模式自动更新。",
+            zhHant: "iOS 每次更換主畫面圖示時都會顯示系統確認提示；應用內圖示會隨季節模式自動更新。"
+        )
+    }
+
     var appIconUnsupportedError: String {
         t(
             "Alternate icons are not supported on this device.",

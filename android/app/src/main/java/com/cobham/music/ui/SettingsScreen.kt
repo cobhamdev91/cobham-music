@@ -108,6 +108,8 @@ import com.cobham.music.core.IosToggleRow
 import com.cobham.music.core.L10n
 import com.cobham.music.core.LocalCobhamPalette
 import com.cobham.music.core.NowPlayingStyleOption
+import com.cobham.music.core.OccasionSpec
+import com.cobham.music.core.SeasonalHomeIcon
 import com.cobham.music.core.SeasonalModeOption
 import com.cobham.music.core.ThemePresetSpec
 import com.cobham.music.core.UpdateState
@@ -159,6 +161,8 @@ fun SettingsScreen(
     var crashLog by remember { mutableStateOf(CrashLogger.readLastCrash(context)) }
     var activePicker by remember { mutableStateOf(PickerDialog.NONE) }
     val currentIcon by controller.appIconChoice.collectAsState()
+    val seasonalHomeIconAuto by controller.seasonalHomeIconAuto.collectAsState()
+    val activeSeasonalHomeIcon by controller.activeSeasonalHomeIcon.collectAsState()
     val logoOccasionId = if (seasonalMode == SeasonalModeOption.OFF) null else activeOccasionResult.occasion?.id
     var showIconPicker by remember { mutableStateOf(false) }
     var showSpotifySheet by remember { mutableStateOf(false) }
@@ -895,8 +899,21 @@ fun SettingsScreen(
     if (showIconPicker) {
         AppIconPickerSheet(
             selected = currentIcon,
+            activeSeasonalHomeIcon = activeSeasonalHomeIcon,
+            seasonalHomeIconAuto = seasonalHomeIconAuto,
             occasionId = logoOccasionId,
+            occasions = controller.occasionCatalog,
             lang = lang,
+            onToggleSeasonalAuto = { enabled ->
+                controller.setSeasonalHomeIconAuto(enabled)
+                controller.showToast(L10n.t("app_icon_applied", lang))
+            },
+            onSelectSeasonal = { icon ->
+                controller.setSeasonalHomeIcon(icon)
+                val occName = controller.occasionCatalog.firstOrNull { it.id == icon.occasionId }?.name?.localized(lang) ?: icon.occasionId
+                controller.showToast("${L10n.t("app_icon_applied", lang)}: $occName")
+                showIconPicker = false
+            },
             onSelect = { choice ->
                 controller.setAppIcon(choice)
                 controller.showToast("${L10n.t("app_icon_applied", lang)}: ${L10n.appIconName(choice, lang)}")
@@ -1042,8 +1059,13 @@ private fun ThemePresetCard(
 @Composable
 private fun AppIconPickerSheet(
     selected: AppIconChoice,
+    activeSeasonalHomeIcon: SeasonalHomeIcon?,
+    seasonalHomeIconAuto: Boolean,
     occasionId: String?,
+    occasions: List<OccasionSpec>,
     lang: AppLanguage,
+    onToggleSeasonalAuto: (Boolean) -> Unit,
+    onSelectSeasonal: (SeasonalHomeIcon) -> Unit,
     onSelect: (AppIconChoice) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1068,6 +1090,23 @@ private fun AppIconPickerSheet(
                 fontWeight = FontWeight.Bold,
             )
             IosGroupedCard {
+                Column {
+                    IosToggleRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = L10n.t("seasonal_home_icon_auto", lang),
+                        checked = seasonalHomeIconAuto,
+                        onCheckedChange = onToggleSeasonalAuto,
+                    )
+                    Text(
+                        text = L10n.t("seasonal_home_icon_hint", lang),
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                    )
+                }
+            }
+            IosGroupedCard {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     AppIconChoice.entries.chunked(3).forEach { rowItems ->
                         Row(
@@ -1075,7 +1114,7 @@ private fun AppIconPickerSheet(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             rowItems.forEach { choice ->
-                                val active = choice == selected
+                                val active = activeSeasonalHomeIcon == null && choice == selected
                                 val localizedName = L10n.appIconName(choice, lang)
                                 Column(
                                     modifier = Modifier
@@ -1122,6 +1161,68 @@ private fun AppIconPickerSheet(
                             }
                             repeat(3 - rowItems.size) {
                                 Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+            Text(
+                text = L10n.t("seasonal_icons_section", lang),
+                color = palette.textSecondary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            IosGroupedCard {
+                Column(modifier = Modifier.padding(vertical = 12.dp)) {
+                    IosHorizontalPillRow(horizontalPaddingDp = 12) {
+                        SeasonalHomeIcon.entries.forEach { sIcon ->
+                            val active = activeSeasonalHomeIcon == sIcon
+                            val spec = occasions.firstOrNull { it.id == sIcon.occasionId }
+                            val title = if (spec != null) "${spec.emoji} ${spec.name.localized(lang)}" else sIcon.occasionId
+                            Column(
+                                modifier = Modifier
+                                    .width(86.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (active) palette.accentSoft else Color.White.copy(alpha = 0.04f))
+                                    .border(
+                                        width = if (active) 1.5.dp else 0.5.dp,
+                                        color = if (active) palette.accent else palette.border,
+                                        shape = RoundedCornerShape(14.dp),
+                                    )
+                                    .clickable { onSelectSeasonal(sIcon) }
+                                    .padding(vertical = 10.dp, horizontal = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Box(contentAlignment = Alignment.BottomEnd) {
+                                    Image(
+                                        painter = painterResource(sIcon.previewRes),
+                                        contentDescription = title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(RoundedCornerShape(13.dp)),
+                                    )
+                                    if (active) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            tint = palette.accent,
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black),
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = title,
+                                    color = if (active) palette.accent else palette.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }

@@ -43,6 +43,25 @@ OCCASIONS_15 = [
     "national_day",
 ]
 
+SEASONAL_HOME_ICONS = [
+    # (occasion_id, ios_appiconset, android_alias_suffix)
+    ("winter",       "AppIconSeasonalWinter",      "LauncherSeasonalWinter"),
+    ("christmas",    "AppIconSeasonalChristmas",   "LauncherSeasonalChristmas"),
+    ("tet",          "AppIconSeasonalTet",         "LauncherSeasonalTet"),
+    ("spring",       "AppIconSeasonalSpring",      "LauncherSeasonalSpring"),
+    ("summer",       "AppIconSeasonalSummer",      "LauncherSeasonalSummer"),
+    ("autumn",       "AppIconSeasonalAutumn",      "LauncherSeasonalAutumn"),
+    ("mid_autumn",   "AppIconSeasonalMidAutumn",   "LauncherSeasonalMidAutumn"),
+    ("halloween",    "AppIconSeasonalHalloween",   "LauncherSeasonalHalloween"),
+    ("valentine",    "AppIconSeasonalValentine",   "LauncherSeasonalValentine"),
+    ("womens_day",   "AppIconSeasonalWomensDay",   "LauncherSeasonalWomensDay"),
+    ("teachers_day", "AppIconSeasonalTeachersDay", "LauncherSeasonalTeachersDay"),
+    ("birthday",     "AppIconSeasonalBirthday",    "LauncherSeasonalBirthday"),
+    ("new_year",     "AppIconSeasonalNewYear",     "LauncherSeasonalNewYear"),
+    ("hung_kings",   "AppIconSeasonalHungKings",   "LauncherSeasonalHungKings"),
+    ("national_day", "AppIconSeasonalNationalDay", "LauncherSeasonalNationalDay"),
+]
+
 
 class TestMobileIconAssets(unittest.TestCase):
     """Validates all 10 iOS and Android icon assets, adaptive XMLs, and safe zones."""
@@ -136,6 +155,44 @@ class TestMobileIconAssets(unittest.TestCase):
                     self.assertEqual(im.size, (192, 192))
                     self.assertEqual(im.mode, "RGB")
 
+    def test_no_legacy_variant_svgs_remain(self) -> None:
+        svgs = list((REPO_ROOT / "assets/icon/variants").glob("*.svg"))
+        self.assertEqual(svgs, [], f"Legacy variant SVGs should be removed: {svgs}")
+
+    def test_seasonal_15_ios_and_android_home_screen_icons_exist(self) -> None:
+        xcassets = REPO_ROOT / "ios/CobhamMusic/Resources/Assets.xcassets"
+        res_dir = REPO_ROOT / "android/app/src/main/res"
+        android_ns = "{http://schemas.android.com/apk/res/android}"
+        for occ_id, ios_set, _ in SEASONAL_HOME_ICONS:
+            with self.subTest(occasion=occ_id):
+                # iOS 1024px RGB appiconset
+                app_dir = xcassets / f"{ios_set}.appiconset"
+                self.assertTrue(app_dir.is_dir(), f"Missing {app_dir}")
+                with Image.open(app_dir / "icon.png") as im:
+                    self.assertEqual(im.size, (1024, 1024))
+                    self.assertEqual(im.mode, "RGB")
+                # iOS 180px RGB preview
+                prev_dir = xcassets / f"IconPreview_seasonal_{occ_id}.imageset"
+                self.assertTrue(prev_dir.is_dir(), f"Missing {prev_dir}")
+                with Image.open(prev_dir / "preview.png") as im:
+                    self.assertEqual(im.size, (180, 180))
+                    self.assertEqual(im.mode, "RGB")
+                # Android adaptive XML reusing ic_launcher_bg_default + dedicated fg
+                xml_path = res_dir / "mipmap-anydpi-v26" / f"ic_launcher_seasonal_{occ_id}.xml"
+                self.assertTrue(xml_path.is_file(), f"Missing {xml_path}")
+                root = ET.parse(xml_path).getroot()
+                self.assertEqual(root.find("background").attrib.get(f"{android_ns}drawable"), "@drawable/ic_launcher_bg_default")
+                self.assertEqual(root.find("foreground").attrib.get(f"{android_ns}drawable"), f"@drawable/ic_launcher_fg_seasonal_{occ_id}")
+                with Image.open(res_dir / "drawable-nodpi" / f"ic_launcher_fg_seasonal_{occ_id}.png") as fg:
+                    self.assertEqual(fg.size, (432, 432))
+                    self.assertEqual(fg.mode, "RGBA")
+                with Image.open(res_dir / "mipmap-xxxhdpi" / f"ic_launcher_seasonal_{occ_id}.png") as leg:
+                    self.assertEqual(leg.size, (512, 512))
+                    self.assertEqual(leg.mode, "RGB")
+                with Image.open(res_dir / "drawable-nodpi" / f"icon_preview_seasonal_{occ_id}.png") as aprev:
+                    self.assertEqual(aprev.size, (192, 192))
+                    self.assertEqual(aprev.mode, "RGB")
+
 
 class TestIosLogoIntegration(unittest.TestCase):
     """Validates iOS 10-icon catalog, reactive state, 15 seasonal overlays, and UI wiring."""
@@ -197,7 +254,19 @@ class TestIosLogoIntegration(unittest.TestCase):
     def test_ios_workflow_mentions_10_alternate_app_icons(self) -> None:
         wf = (REPO_ROOT / ".github/workflows/build-ios.yml").read_text(encoding="utf-8")
         self.assertIn("10 alternate app icons", wf)
+        self.assertIn("15 seasonal Home Screen icons", wf)
         self.assertNotIn("5 alternate app icons", wf)
+
+    def test_ios_seasonal_home_screen_icons_wired_for_all_15_occasions(self) -> None:
+        sync_swift = (REPO_ROOT / "ios/CobhamMusic/Sources/SpotifySyncView.swift").read_text(encoding="utf-8")
+        player_swift = (REPO_ROOT / "ios/CobhamMusic/Sources/AudioPlayerManager.swift").read_text(encoding="utf-8")
+        l10n_swift = (REPO_ROOT / "ios/CobhamMusic/Sources/L10n.swift").read_text(encoding="utf-8")
+        self.assertIn("enum SeasonalHomeIcon:", sync_swift)
+        for occ_id, ios_set, _ in SEASONAL_HOME_ICONS:
+            with self.subTest(occasion=occ_id):
+                self.assertIn(f'"{ios_set}"', sync_swift, f"Missing iOS seasonal icon {ios_set}")
+        self.assertIn("selectedSeasonalHomeIcon", player_swift)
+        self.assertIn("applyCurrentSeasonalHomeIcon", l10n_swift)
 
 
 class TestAndroidLogoIntegration(unittest.TestCase):
@@ -210,7 +279,7 @@ class TestAndroidLogoIntegration(unittest.TestCase):
         app = root.find("application")
         self.assertIsNotNone(app)
         aliases = app.findall("activity-alias")
-        self.assertEqual(len(aliases), 10, f"Expected 10 activity-alias entries, found {len(aliases)}")
+        self.assertEqual(len(aliases), 25, f"Expected 25 activity-alias entries (10 base + 15 seasonal), found {len(aliases)}")
 
         expected = {
             ".LauncherDefault": ("true", "@mipmap/ic_launcher"),
@@ -224,6 +293,8 @@ class TestAndroidLogoIntegration(unittest.TestCase):
             ".LauncherAurora": ("false", "@mipmap/ic_launcher_aurora"),
             ".LauncherSunset": ("false", "@mipmap/ic_launcher_sunset"),
         }
+        for occ_id, _, alias_suffix in SEASONAL_HOME_ICONS:
+            expected[f".{alias_suffix}"] = ("false", f"@mipmap/ic_launcher_seasonal_{occ_id}")
         seen = {}
         for a in aliases:
             name = a.attrib.get(f"{ns}name")
@@ -253,6 +324,10 @@ class TestAndroidLogoIntegration(unittest.TestCase):
             "com.cobham.music.LauncherSunset",
         ]:
             self.assertIn(alias, src, f"Missing alias {alias}")
+        self.assertIn("enum class SeasonalHomeIcon(", src)
+        for occ_id, _, alias_suffix in SEASONAL_HOME_ICONS:
+            self.assertIn(f"com.cobham.music.{alias_suffix}", src, f"Missing seasonal alias {alias_suffix}")
+            self.assertIn(f"R.drawable.icon_preview_seasonal_{occ_id}", src, f"Missing seasonal preview {occ_id}")
 
     def test_android_cobham_brand_logo_covers_all_15_occasions_unclipped(self) -> None:
         logo_kt = REPO_ROOT / "android/app/src/main/java/com/cobham/music/ui/CobhamBrandLogo.kt"

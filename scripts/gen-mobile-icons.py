@@ -210,6 +210,24 @@ VARIANTS: list[VariantSpec] = [
     ),
 ]
 
+SEASONAL_OCCASIONS: list[tuple[str, str]] = [
+    ("winter",       "AppIconSeasonalWinter"),
+    ("christmas",    "AppIconSeasonalChristmas"),
+    ("tet",          "AppIconSeasonalTet"),
+    ("spring",       "AppIconSeasonalSpring"),
+    ("summer",       "AppIconSeasonalSummer"),
+    ("autumn",       "AppIconSeasonalAutumn"),
+    ("mid_autumn",   "AppIconSeasonalMidAutumn"),
+    ("halloween",    "AppIconSeasonalHalloween"),
+    ("valentine",    "AppIconSeasonalValentine"),
+    ("womens_day",   "AppIconSeasonalWomensDay"),
+    ("teachers_day", "AppIconSeasonalTeachersDay"),
+    ("birthday",     "AppIconSeasonalBirthday"),
+    ("new_year",     "AppIconSeasonalNewYear"),
+    ("hung_kings",   "AppIconSeasonalHungKings"),
+    ("national_day", "AppIconSeasonalNationalDay"),
+]
+
 
 def lerp(a: float, b: float, t: float) -> float:
     return a + (b - a) * t
@@ -470,6 +488,278 @@ def render_composite_rgb(spec: VariantSpec, size: int, scale: float = 1.0) -> Im
     return out.convert("RGB")
 
 
+def render_seasonal_accessory_rgba(
+    occasion_id: str,
+    size: int,
+    *,
+    safe_margin: float = 0.08,
+) -> Image.Image:
+    """Render a crisp 2x-supersampled seasonal accessory layer matching `src/seasonal.rs:paint_logo_overlay`.
+
+    Coordinates are mapped into the inner `[safe_margin, 1 - safe_margin]` box so hats,
+    blossoms, and badges sit comfortably inside both iOS squircle and Android circular
+    adaptive icon masks without getting clipped at the corners.
+    """
+    ss = size * 2
+    layer = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+
+    box = ss * (1.0 - 2.0 * safe_margin)
+    ox = ss * safe_margin
+    oy = ss * safe_margin
+    s = box
+
+    # Map desktop normalized (u, v) where hats reach v=-0.18..0 and u=1.03 cleanly inside [0, 1] of box
+    def pt(u: float, v: float) -> tuple[float, float]:
+        # Shift slightly down/left inside box so top-right hats stay inside circular safe zone
+        nu = 0.06 + u * 0.84
+        nv = 0.16 + v * 0.80
+        return (ox + nu * box, oy + nv * box)
+
+    def circle(center: tuple[float, float], r: float, color: tuple[int, int, int, int]) -> None:
+        cx, cy = center
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=color)
+
+    def poly(points: list[tuple[float, float]], color: tuple[int, int, int, int]) -> None:
+        draw.polygon(points, fill=color)
+
+    def seg(p0: tuple[float, float], p1: tuple[float, float], width: float, color: tuple[int, int, int, int]) -> None:
+        w = max(2, int(round(width)))
+        draw.line([p0, p1], fill=color, width=w)
+        r = width * 0.5
+        circle(p0, r, color)
+        circle(p1, r, color)
+
+    def blossom(center: tuple[float, float], radius: float, petal: tuple[int, int, int, int], core: tuple[int, int, int, int]) -> None:
+        for i in range(5):
+            a = i * (2.0 * math.pi / 5.0) - math.pi * 0.5
+            p = (center[0] + math.cos(a) * radius * 0.58, center[1] + math.sin(a) * radius * 0.58)
+            circle(p, radius * 0.48, petal)
+        circle(center, radius * 0.34, core)
+
+    def sparkle(center: tuple[float, float], r: float, color: tuple[int, int, int, int]) -> None:
+        w = max(r * 0.24, 2.0)
+        seg((center[0] - r, center[1]), (center[0] + r, center[1]), w, color)
+        seg((center[0], center[1] - r), (center[0], center[1] + r), w, color)
+        circle(center, r * 0.28, (255, 255, 255, 255))
+
+    def star5(center: tuple[float, float], outer: float, inner: float, color: tuple[int, int, int, int]) -> None:
+        pts = []
+        for i in range(10):
+            r = outer if i % 2 == 0 else inner
+            a = i * (math.pi / 5.0) - math.pi * 0.5
+            pts.append((center[0] + math.cos(a) * r, center[1] + math.sin(a) * r))
+        poly(pts, color)
+
+    sc = s * 0.84
+    if occasion_id == "winter":
+        snow = (245, 250, 255, 248)
+        shade = (186, 224, 255, 210)
+        poly([pt(0.10, 0.08), pt(0.24, 0.0), pt(0.76, 0.0), pt(0.90, 0.08), pt(0.86, 0.21), pt(0.14, 0.21)], shade)
+        for u, v, r in [
+            (0.20, 0.10, 0.095), (0.34, 0.07, 0.11), (0.50, 0.08, 0.115),
+            (0.66, 0.07, 0.105), (0.80, 0.10, 0.09), (0.26, 0.16, 0.068),
+            (0.44, 0.17, 0.072), (0.62, 0.15, 0.064), (0.75, 0.16, 0.058),
+        ]:
+            circle(pt(u, v), sc * r, snow)
+        sparkle(pt(0.84, 0.30), sc * 0.075, (165, 230, 255, 245))
+    elif occasion_id == "christmas":
+        red = (220, 38, 52, 255)
+        red_dark = (172, 24, 38, 255)
+        fur = (250, 250, 252, 255)
+        circle(pt(0.74, 0.19), sc * 0.19, (0, 0, 0, 75))
+        poly([pt(0.44, 0.18), pt(0.90, 0.16), pt(0.79, -0.14)], red)
+        poly([pt(0.72, -0.12), pt(1.00, 0.03), pt(0.86, 0.08)], red_dark)
+        for u, v, r in [(0.47, 0.18, 0.074), (0.58, 0.17, 0.080), (0.70, 0.165, 0.080), (0.81, 0.17, 0.078), (0.91, 0.185, 0.070)]:
+            circle(pt(u, v), sc * r, fur)
+        circle(pt(0.99, 0.03), sc * 0.082, fur)
+    elif occasion_id == "tet":
+        blossom(pt(0.80, 0.13), sc * 0.135, (255, 208, 46, 255), (217, 119, 6, 255))
+        blossom(pt(0.61, 0.09), sc * 0.098, (255, 138, 174, 255), (255, 218, 92, 255))
+    elif occasion_id == "spring":
+        blossom(pt(0.80, 0.13), sc * 0.130, (255, 182, 208, 255), (251, 113, 133, 255))
+        blossom(pt(0.61, 0.10), sc * 0.095, (255, 214, 228, 255), (244, 114, 182, 255))
+    elif occasion_id == "summer":
+        c = pt(0.80, 0.14)
+        sun = (255, 204, 51, 255)
+        core = (255, 232, 128, 255)
+        circle(c, sc * 0.16, (255, 196, 46, 100))
+        for i in range(8):
+            a = i * (2.0 * math.pi / 8.0)
+            p0 = (c[0] + math.cos(a) * sc * 0.135, c[1] + math.sin(a) * sc * 0.135)
+            p1 = (c[0] + math.cos(a) * sc * 0.215, c[1] + math.sin(a) * sc * 0.215)
+            seg(p0, p1, sc * 0.034, sun)
+        circle(c, sc * 0.11, sun)
+        circle(c, sc * 0.068, core)
+    elif occasion_id == "autumn":
+        leaf = (234, 88, 12, 255)
+        tip = (251, 191, 36, 255)
+        circle(pt(0.80, 0.14), sc * 0.115, (234, 88, 12, 85))
+        poly([
+            pt(0.80, -0.02), pt(0.85, 0.09), pt(0.96, 0.07),
+            pt(0.88, 0.16), pt(0.93, 0.24), pt(0.82, 0.21),
+            pt(0.80, 0.28), pt(0.78, 0.21), pt(0.67, 0.24),
+            pt(0.72, 0.16), pt(0.64, 0.07), pt(0.75, 0.09),
+        ], leaf)
+        circle(pt(0.80, 0.13), sc * 0.045, tip)
+    elif occasion_id == "mid_autumn":
+        c = pt(0.81, 0.13)
+        circle(c, sc * 0.18, (253, 224, 71, 65))
+        circle(c, sc * 0.125, (253, 224, 71, 255))
+        circle(pt(0.86, 0.095), sc * 0.105, (18, 22, 42, 255))
+        sparkle(pt(0.63, 0.11), sc * 0.068, (254, 240, 138, 255))
+    elif occasion_id == "halloween":
+        hat = (88, 28, 135, 255)
+        band = (249, 115, 22, 255)
+        brim = (66, 20, 104, 255)
+        poly([pt(0.45, 0.17), pt(0.95, 0.19), pt(0.74, -0.16)], hat)
+        seg(pt(0.39, 0.18), pt(1.00, 0.20), sc * 0.075, brim)
+        seg(pt(0.54, 0.13), pt(0.88, 0.145), sc * 0.045, band)
+        bc = pt(0.71, 0.14)
+        bw, bh = sc * 0.062, sc * 0.052
+        draw.rounded_rectangle((bc[0] - bw * 0.5, bc[1] - bh * 0.5, bc[0] + bw * 0.5, bc[1] + bh * 0.5), radius=max(2, int(sc * 0.01)), fill=(253, 224, 71, 255))
+    elif occasion_id == "valentine":
+        c = pt(0.80, 0.15)
+        r = sc * 0.084
+        heart = (244, 63, 94, 255)
+        circle(c, sc * 0.15, (244, 63, 94, 75))
+        circle((c[0] - r * 0.65, c[1] - r * 0.35), r, heart)
+        circle((c[0] + r * 0.65, c[1] - r * 0.35), r, heart)
+        poly([(c[0] - r * 1.55, c[1] - r * 0.05), (c[0] + r * 1.55, c[1] - r * 0.05), (c[0], c[1] + r * 1.75)], heart)
+    elif occasion_id == "womens_day":
+        circle(pt(0.71, 0.19), sc * 0.062, (34, 197, 94, 255))
+        blossom(pt(0.80, 0.13), sc * 0.13, (244, 114, 182, 255), (190, 24, 93, 255))
+    elif occasion_id == "teachers_day":
+        blossom(pt(0.80, 0.14), sc * 0.14, (250, 204, 21, 255), (120, 53, 15, 255))
+    elif occasion_id == "birthday":
+        hat = (236, 72, 153, 255)
+        stripe = (250, 204, 21, 255)
+        poly([pt(0.54, 0.19), pt(0.92, 0.14), pt(0.70, -0.15)], hat)
+        seg(pt(0.60, 0.09), pt(0.86, 0.05), sc * 0.04, stripe)
+        circle(pt(0.70, -0.15), sc * 0.065, stripe)
+        circle(pt(0.18, 0.17), sc * 0.042, (56, 189, 248, 255))
+        circle(pt(0.89, 0.34), sc * 0.038, stripe)
+    elif occasion_id == "new_year":
+        sparkle(pt(0.80, 0.13), sc * 0.15, (253, 224, 71, 255))
+        sparkle(pt(0.61, 0.09), sc * 0.085, (251, 146, 60, 255))
+    elif occasion_id == "hung_kings":
+        c = pt(0.80, 0.14)
+        circle(c, sc * 0.16, (245, 158, 11, 80))
+        sparkle(c, sc * 0.125, (252, 211, 77, 255))
+    elif occasion_id == "national_day":
+        c = pt(0.80, 0.14)
+        circle(c, sc * 0.145, (218, 37, 29, 255))
+        star5(c, sc * 0.098, sc * 0.042, (255, 222, 0, 255))
+    else:
+        raise ValueError(f"Unknown occasion: {occasion_id}")
+
+    return layer.resize((size, size), Image.LANCZOS)
+
+
+def render_seasonal_flagship_rgba(
+    flagship: VariantSpec,
+    occasion_id: str,
+    size: int,
+    *,
+    emblem_scale: float,
+    safe_margin: float,
+    y_shift_frac: float = 0.045,
+) -> Image.Image:
+    """Render flagship Cobham emblem slightly shifted down + crisp seasonal accessory on transparent RGBA."""
+    emblem = render_emblem_rgba(flagship, size, scale=emblem_scale)
+    shift_y = int(round(size * y_shift_frac))
+    shifted = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    shifted.paste(emblem, (0, shift_y), emblem)
+    acc = render_seasonal_accessory_rgba(occasion_id, size, safe_margin=safe_margin)
+    return Image.alpha_composite(shifted, acc)
+
+
+def write_seasonal_mobile_assets(flagship: VariantSpec, occasion_id: str, ios_appiconset: str) -> None:
+    xcassets = REPO_ROOT / "ios/CobhamMusic/Resources/Assets.xcassets"
+    res_dir = REPO_ROOT / "android/app/src/main/res"
+    mipmap_dir = res_dir / "mipmap-xxxhdpi"
+    anydpi_dir = res_dir / "mipmap-anydpi-v26"
+    drawable_dir = res_dir / "drawable-nodpi"
+
+    # 1. iOS 1024x1024 opaque RGB + 180x180 preview
+    bg_1024 = make_background(flagship, 1024).convert("RGBA")
+    fg_1024 = render_seasonal_flagship_rgba(
+        flagship,
+        occasion_id,
+        1024,
+        emblem_scale=0.90,
+        safe_margin=0.06,
+        y_shift_frac=0.045,
+    )
+    icon_1024 = Image.alpha_composite(bg_1024, fg_1024).convert("RGB")
+
+    appicon_dir = xcassets / f"{ios_appiconset}.appiconset"
+    appicon_dir.mkdir(parents=True, exist_ok=True)
+    icon_1024.save(appicon_dir / "icon.png", format="PNG", optimize=True)
+    write_json(
+        appicon_dir / "Contents.json",
+        {
+            "images": [
+                {
+                    "filename": "icon.png",
+                    "idiom": "universal",
+                    "platform": "ios",
+                    "size": "1024x1024",
+                }
+            ],
+            "info": {"author": "xcode", "version": 1},
+        },
+    )
+
+    preview_dir = xcassets / f"IconPreview_seasonal_{occasion_id}.imageset"
+    preview_dir.mkdir(parents=True, exist_ok=True)
+    icon_1024.resize((180, 180), Image.LANCZOS).save(preview_dir / "preview.png", format="PNG", optimize=True)
+    write_json(
+        preview_dir / "Contents.json",
+        {
+            "images": [
+                {
+                    "filename": "preview.png",
+                    "idiom": "universal",
+                    "scale": "3x",
+                }
+            ],
+            "info": {"author": "xcode", "version": 1},
+        },
+    )
+
+    # 2. Android legacy 512x512 RGB + Compose 192x192 preview + Adaptive foreground 432x432 (reuses ic_launcher_bg_default)
+    icon_1024.resize((512, 512), Image.LANCZOS).save(
+        mipmap_dir / f"ic_launcher_seasonal_{occasion_id}.png", format="PNG", optimize=True
+    )
+    icon_1024.resize((192, 192), Image.LANCZOS).save(
+        drawable_dir / f"icon_preview_seasonal_{occasion_id}.png", format="PNG", optimize=True
+    )
+
+    fg_432 = render_seasonal_flagship_rgba(
+        flagship,
+        occasion_id,
+        432,
+        emblem_scale=0.58,
+        safe_margin=0.20,
+        y_shift_frac=0.032,
+    )
+    fade_mask = Image.new("L", (432, 432), 0)
+    ImageDraw.Draw(fade_mask).ellipse((24, 24, 408, 408), fill=255)
+    fade_mask = fade_mask.filter(ImageFilter.GaussianBlur(radius=10))
+    fg_432.putalpha(ImageChops.multiply(fg_432.getchannel("A"), fade_mask))
+    fg_432.save(drawable_dir / f"ic_launcher_fg_seasonal_{occasion_id}.png", format="PNG", optimize=True)
+
+    xml_text = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        '    <background android:drawable="@drawable/ic_launcher_bg_default" />\n'
+        f'    <foreground android:drawable="@drawable/ic_launcher_fg_seasonal_{occasion_id}" />\n'
+        '</adaptive-icon>\n'
+    )
+    (anydpi_dir / f"ic_launcher_seasonal_{occasion_id}.xml").write_text(xml_text, encoding="utf-8")
+
+
 def write_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -614,9 +904,50 @@ def build_contact_sheet(out_path: Path) -> None:
     print(f"Saved visual comparison sheet: {out_path}")
 
 
+def build_seasonal_contact_sheet(out_path: Path) -> None:
+    """Create a 5x3 grid preview of all 15 seasonal Home Screen icons (iOS squircle + Android circle)."""
+    cell = 112
+    pad = 14
+    cols = 5
+    rows = 3
+    w = cols * (cell * 2 + pad * 2) + pad
+    h = rows * (cell + pad + 20) + pad
+    sheet = Image.new("RGBA", (w, h), (24, 24, 30, 255))
+    draw = ImageDraw.Draw(sheet)
+
+    sq_mask = Image.new("L", (cell, cell), 0)
+    ImageDraw.Draw(sq_mask).rounded_rectangle((0, 0, cell - 1, cell - 1), radius=int(cell * 0.23), fill=255)
+    circ_mask = Image.new("L", (cell, cell), 0)
+    ImageDraw.Draw(circ_mask).ellipse((0, 0, cell - 1, cell - 1), fill=255)
+
+    xcassets = REPO_ROOT / "ios/CobhamMusic/Resources/Assets.xcassets"
+    drawable_dir = REPO_ROOT / "android/app/src/main/res/drawable-nodpi"
+    bg_default = Image.open(drawable_dir / "ic_launcher_bg_default.png").convert("RGBA")
+
+    for i, (occ_id, ios_set) in enumerate(SEASONAL_OCCASIONS):
+        col = i % cols
+        row = i // cols
+        x = pad + col * (cell * 2 + pad * 2)
+        y = pad + row * (cell + pad + 20)
+        ios_im = Image.open(xcassets / f"{ios_set}.appiconset/icon.png").convert("RGBA").resize((cell, cell), Image.LANCZOS)
+        sheet.paste(ios_im, (x, y), sq_mask)
+
+        fg = Image.open(drawable_dir / f"ic_launcher_fg_seasonal_{occ_id}.png").convert("RGBA")
+        comp = Image.alpha_composite(bg_default, fg)
+        margin = int(432 * (18 / 108))
+        comp = comp.crop((margin, margin, 432 - margin, 432 - margin)).resize((cell, cell), Image.LANCZOS)
+        sheet.paste(comp, (x + cell + 8, y), circ_mask)
+        draw.text((x + 4, y + cell + 3), occ_id, fill=(235, 235, 245, 255))
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(out_path)
+    print(f"Saved seasonal visual sheet: {out_path}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate Cobham Music mobile icon assets")
     parser.add_argument("--contact-sheet", type=Path, default=None, help="Optional path to save visual comparison PNG")
+    parser.add_argument("--seasonal-sheet", type=Path, default=None, help="Optional path to save 15-occasion seasonal sheet PNG")
     args = parser.parse_args()
 
     for spec in VARIANTS:
@@ -625,8 +956,15 @@ def main() -> None:
         write_android_assets(spec, icon_1024)
         print(f"Generated {spec.logical_id:10s} -> iOS:{spec.ios_appiconset} / Android:{spec.android_mipmap_name}")
 
+    flagship = VARIANTS[0]
+    for occ_id, ios_set in SEASONAL_OCCASIONS:
+        write_seasonal_mobile_assets(flagship, occ_id, ios_set)
+        print(f"Generated seasonal:{occ_id:13s} -> iOS:{ios_set} / Android:ic_launcher_seasonal_{occ_id}")
+
     if args.contact_sheet:
         build_contact_sheet(args.contact_sheet)
+    if args.seasonal_sheet:
+        build_seasonal_contact_sheet(args.seasonal_sheet)
 
 
 if __name__ == "__main__":

@@ -170,6 +170,217 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- 15 Seasonal & Holiday Launcher Icons (Cobham Flagship + live-synced seasonal accessory) -->
+        <activity-alias
+            android:name=".LauncherSeasonalWinter"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_winter"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_winter"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSeasonalChristmas"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_christmas"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_christmas"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSeasonalTet"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_tet"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_tet"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSeasonalSpring"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_spring"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_spring"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSeasonalSummer"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_summer"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_summer"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSeasonalAutumn"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_autumn"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_autumn"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSeasonalMidAutumn"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_mid_autumn"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_mid_autumn"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSeasonalHalloween"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_halloween"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_halloween"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSeasonalValentine"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_valentine"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_valentine"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSeasonalWomensDay"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_womens_day"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_womens_day"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSeasonalTeachersDay"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_teachers_day"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_teachers_day"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSeasonalBirthday"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_birthday"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_birthday"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSeasonalNewYear"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_new_year"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_new_year"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSeasonalHungKings"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_hung_kings"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_hung_kings"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherSeasonalNationalDay"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_seasonal_national_day"
+            android:roundIcon="@mipmap/ic_launcher_seasonal_national_day"
+            android:label="Cobham Music"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <service
             android:name=".player.PlaybackService"
             android:exported="true"
