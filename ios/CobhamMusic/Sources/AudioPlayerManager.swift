@@ -442,6 +442,8 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     @Published var account: AccountInfo?
+    @Published var savedAccounts: [SavedGoogleAccount] = []
+    @Published var activeAccountId: String? = nil
     @Published var likedIDs: Set<String> = []
     @Published var libraryRevision: Int = 0
     @Published var sleepDeadline: Date?
@@ -612,6 +614,7 @@ final class AudioPlayerManager: ObservableObject {
         }
         reloadDownloads()
         reloadKeptCollections()
+        bootstrapSavedAccounts()
         if restoreSessionEnabled {
             restoreSession()
         }
@@ -1288,16 +1291,112 @@ final class AudioPlayerManager: ObservableObject {
         libraryRevision += 1
     }
 
+    private func bootstrapSavedAccounts() {
+        var loaded = KeychainStore.loadSavedAccounts()
+        var activeId = KeychainStore.loadActiveAccountId()
+        if loaded.isEmpty && isSignedIn {
+            let migrated = SavedGoogleAccount(
+                id: UUID().uuidString,
+                name: "",
+                handle: "",
+                avatar: "",
+                cookie: cookie
+            )
+            loaded = [migrated]
+            activeId = migrated.id
+            KeychainStore.saveSavedAccounts(loaded)
+            KeychainStore.saveActiveAccountId(activeId)
+        } else if let activeId, let match = loaded.first(where: { $0.id == activeId }) {
+            if cookie != match.cookie {
+                cookie = match.cookie
+            }
+            if !match.name.isEmpty {
+                account = AccountInfo(name: match.name, handle: match.handle, avatar: match.avatar)
+            }
+        } else if isSignedIn, let firstMatch = loaded.first(where: { $0.cookie == cookie }) {
+            activeId = firstMatch.id
+            KeychainStore.saveActiveAccountId(activeId)
+            if !firstMatch.name.isEmpty {
+                account = AccountInfo(name: firstMatch.name, handle: firstMatch.handle, avatar: firstMatch.avatar)
+            }
+        }
+        savedAccounts = loaded
+        activeAccountId = activeId
+    }
+
     func applySignedInCookie(_ newCookie: String) {
-        cookie = newCookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = newCookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            signOut()
+            return
+        }
+        var list = savedAccounts
+        let targetId: String
+        if let existingIdx = list.firstIndex(where: { $0.cookie == trimmed }) {
+            targetId = list[existingIdx].id
+            if !list[existingIdx].name.isEmpty {
+                let acc = list[existingIdx]
+                account = AccountInfo(name: acc.name, handle: acc.handle, avatar: acc.avatar)
+            } else {
+                account = nil
+            }
+        } else {
+            let entry = SavedGoogleAccount(
+                id: UUID().uuidString,
+                name: "",
+                handle: "",
+                avatar: "",
+                cookie: trimmed
+            )
+            list.append(entry)
+            targetId = entry.id
+            account = nil
+        }
+        savedAccounts = list
+        activeAccountId = targetId
+        KeychainStore.saveSavedAccounts(list)
+        KeychainStore.saveActiveAccountId(targetId)
+        cookie = trimmed
         likedIDs.removeAll()
+        notifyLibraryChanged()
         Task { await refreshAccount() }
     }
 
+    func switchAccount(id: String) {
+        guard let target = savedAccounts.first(where: { $0.id == id }) else { return }
+        if activeAccountId == id && cookie == target.cookie && isSignedIn {
+            return
+        }
+        activeAccountId = target.id
+        KeychainStore.saveActiveAccountId(target.id)
+        cookie = target.cookie
+        account = target.name.isEmpty ? nil : AccountInfo(name: target.name, handle: target.handle, avatar: target.avatar)
+        likedIDs.removeAll()
+        notifyLibraryChanged()
+        Task { await refreshAccount() }
+    }
+
+    func removeAccount(id: String) {
+        var list = savedAccounts
+        list.removeAll { $0.id == id }
+        savedAccounts = list
+        KeychainStore.saveSavedAccounts(list)
+        if activeAccountId == id {
+            if let fallback = list.first {
+                switchAccount(id: fallback.id)
+            } else {
+                signOut()
+            }
+        }
+    }
+
     func signOut() {
+        activeAccountId = nil
+        KeychainStore.saveActiveAccountId(nil)
         cookie = ""
         account = nil
         likedIDs.removeAll()
+        notifyLibraryChanged()
     }
 
     func refreshAccount() async {
@@ -1308,7 +1407,24 @@ final class AudioPlayerManager: ObservableObject {
         let c = cookie
         let l = language.hlCode
         if let info = try? await CoreBridge.account(cookie: c, lang: l) {
+            guard c == cookie else { return }
             account = info
+            var list = savedAccounts
+            if let activeId = activeAccountId, let idx = list.firstIndex(where: { $0.id == activeId }) {
+                list[idx].name = info.name
+                list[idx].handle = info.handle
+                list[idx].avatar = info.avatar
+                // Deduplicate any stale saved entry with the same handle
+                let normalizedHandle = info.handle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !normalizedHandle.isEmpty {
+                    list.removeAll {
+                        $0.id != activeId &&
+                        $0.handle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedHandle
+                    }
+                }
+                savedAccounts = list
+                KeychainStore.saveSavedAccounts(list)
+            }
         }
     }
 

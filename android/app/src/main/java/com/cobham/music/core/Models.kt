@@ -17,6 +17,15 @@ data class AccountInfo(
 )
 
 @Serializable
+data class SavedGoogleAccount(
+    val id: String,
+    val name: String = "",
+    val handle: String = "",
+    val avatar: String = "",
+    val cookie: String = "",
+)
+
+@Serializable
 data class MusicItem(
     val kind: String = "Song",
     val title: String = "",

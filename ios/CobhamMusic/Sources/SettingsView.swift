@@ -660,7 +660,9 @@ private struct ThemePresetCardView: View {
 private struct AccountSettingsPage: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @State private var showGoogleSignIn = false
+    @State private var signInFreshSession = false
     @State private var showManualCookie = false
+    @State private var manualCookieInput = ""
 
     var body: some View {
         let l10n = player.l10n
@@ -669,7 +671,7 @@ private struct AccountSettingsPage: View {
                 if player.isSignedIn {
                     HStack(spacing: 12) {
                         if let avatar = player.account?.avatar, !avatar.isEmpty {
-                            CoverArtwork(urlString: avatar, size: 40, cornerRadius: 20, isCircle: true)
+                            CoverArtwork(urlString: avatar, size: 42, cornerRadius: 21, isCircle: true)
                         } else {
                             Image(systemName: "person.crop.circle.fill")
                                 .font(.title2)
@@ -690,22 +692,122 @@ private struct AccountSettingsPage: View {
                         Label(l10n.signOut, systemImage: "rectangle.portrait.and.arrow.right")
                     }
                 } else {
-                    Button { showGoogleSignIn = true } label: {
+                    Button {
+                        signInFreshSession = false
+                        showGoogleSignIn = true
+                    } label: {
                         Label(l10n.signInWithGoogle, systemImage: "person.crop.circle.badge.plus")
                             .foregroundStyle(player.accent)
                             .fontWeight(.semibold)
                     }
                 }
+            }
 
+            if player.isSignedIn || !player.savedAccounts.isEmpty {
+                Section {
+                    ForEach(player.savedAccounts) { saved in
+                        let isActive = player.isSignedIn && player.activeAccountId == saved.id
+                        let displayName: String = {
+                            if isActive, let live = player.account?.name, !live.isEmpty { return live }
+                            return saved.name.isEmpty ? "YouTube Music" : saved.name
+                        }()
+                        let displayHandle: String = {
+                            if isActive, let live = player.account?.handle, !live.isEmpty { return live }
+                            return saved.handle
+                        }()
+                        let displayAvatar: String = {
+                            if isActive, let live = player.account?.avatar, !live.isEmpty { return live }
+                            return saved.avatar
+                        }()
+                        HStack(spacing: 12) {
+                            if !displayAvatar.isEmpty {
+                                CoverArtwork(urlString: displayAvatar, size: 36, cornerRadius: 18, isCircle: true)
+                            } else {
+                                ZStack {
+                                    Circle().fill(player.accent.opacity(0.28)).frame(width: 36, height: 36)
+                                    Text(String(displayName.prefix(1)).uppercased())
+                                        .font(.subheadline.bold())
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(displayName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                if isActive {
+                                    Text(l10n.activeAccountBadge)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(player.accent)
+                                } else if !displayHandle.isEmpty {
+                                    Text(displayHandle)
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.textSecondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer()
+                            if isActive {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(player.accent)
+                            } else {
+                                Button {
+                                    player.switchAccount(id: saved.id)
+                                } label: {
+                                    Text(l10n.switchAccountBtn)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(Capsule().fill(player.accent))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Button(role: .destructive) {
+                                player.removeAccount(id: saved.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.red.opacity(0.85))
+                                    .padding(.leading, 4)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(l10n.removeAccountLabel)
+                        }
+                        .padding(.vertical, 2)
+                    }
+
+                    Button {
+                        signInFreshSession = true
+                        showGoogleSignIn = true
+                    } label: {
+                        Label(l10n.addAccountLabel, systemImage: "person.crop.circle.badge.plus")
+                            .foregroundStyle(player.accent)
+                            .fontWeight(.semibold)
+                    }
+                } header: {
+                    Text(l10n.switchAccountTitle)
+                } footer: {
+                    Text(l10n.switchAccountDesc)
+                }
+            }
+
+            Section {
                 DisclosureGroup(l10n.manualCookieLabel, isExpanded: $showManualCookie) {
-                    SecureField(l10n.settingsCookiePlaceholder, text: $player.cookie)
+                    SecureField(l10n.settingsCookiePlaceholder, text: $manualCookieInput)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    if !player.cookie.isEmpty {
-                        Button(role: .destructive) { player.signOut() } label: {
-                            Text(l10n.clearCookie)
-                        }
+                    Button {
+                        let trimmed = manualCookieInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        player.applySignedInCookie(trimmed)
+                        manualCookieInput = ""
+                        showManualCookie = false
+                    } label: {
+                        Text(l10n.pasteCookiesBtn)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(player.accent)
                     }
+                    .disabled(manualCookieInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             } footer: {
                 Text(l10n.settingsCookieHint)
@@ -716,7 +818,7 @@ private struct AccountSettingsPage: View {
         .navigationTitle(l10n.catAccount)
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showGoogleSignIn) {
-            GoogleSignInSheet()
+            GoogleSignInSheet(freshSession: signInFreshSession)
                 .environmentObject(player)
         }
     }

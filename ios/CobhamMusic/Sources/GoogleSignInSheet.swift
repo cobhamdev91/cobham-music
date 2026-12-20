@@ -9,6 +9,8 @@ struct GoogleSignInSheet: View {
     @EnvironmentObject private var player: AudioPlayerManager
     @Environment(\.dismiss) private var dismiss
 
+    var freshSession: Bool = false
+
     @State private var statusMessage: String = ""
     @State private var captured = false
     @State private var webViewRef: WKWebView?
@@ -31,6 +33,7 @@ struct GoogleSignInSheet: View {
                 .background(AppTheme.surface)
 
                 YouTubeSignInWebView(
+                    freshSession: freshSession,
                     onWebViewReady: { webViewRef = $0 },
                     onSessionCaptured: { cookie in
                         guard !captured else { return }
@@ -41,7 +44,7 @@ struct GoogleSignInSheet: View {
                 )
             }
             .background(AppTheme.obsidian)
-            .navigationTitle(l10n.signInGoogleTitle)
+            .navigationTitle(freshSession ? l10n.addAccountLabel : l10n.signInGoogleTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -72,6 +75,7 @@ struct GoogleSignInSheet: View {
 }
 
 private struct YouTubeSignInWebView: UIViewRepresentable {
+    let freshSession: Bool
     let onWebViewReady: (WKWebView) -> Void
     let onSessionCaptured: (String) -> Void
 
@@ -81,12 +85,17 @@ private struct YouTubeSignInWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
+        // Use an isolated ephemeral data store when adding another account so the
+        // previous account's WebKit cookies are never auto-recaptured or disturbed.
+        config.websiteDataStore = freshSession ? .nonPersistent() : .default()
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.customUserAgent =
             "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1"
-        if let url = URL(string: "https://music.youtube.com") {
+        let startURL = freshSession
+            ? "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+            : "https://music.youtube.com"
+        if let url = URL(string: startURL) {
             webView.load(URLRequest(url: url))
         }
         DispatchQueue.main.async {

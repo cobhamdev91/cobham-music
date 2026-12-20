@@ -11,6 +11,15 @@ struct AccountInfo: Codable, Equatable {
     let avatar: String
 }
 
+/// Persisted Google / YouTube Music session entry stored in the iOS Keychain for instant switching.
+struct SavedGoogleAccount: Codable, Identifiable, Equatable {
+    let id: String
+    var name: String
+    var handle: String
+    var avatar: String
+    var cookie: String
+}
+
 struct MusicItem: Codable, Identifiable, Hashable {
     var id: String { videoId.isEmpty ? "\(browseId)-\(title)" : videoId }
 

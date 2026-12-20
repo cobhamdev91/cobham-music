@@ -516,6 +516,7 @@ fun MiniPlayerBar(
 @Composable
 fun GoogleSignInDialog(
     lang: AppLanguage,
+    freshSession: Boolean = false,
     onCookieCaptured: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -540,7 +541,7 @@ fun GoogleSignInDialog(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = L10n.t("sign_in_title", lang),
+                        text = if (freshSession) L10n.t("add_account", lang) else L10n.t("sign_in_title", lang),
                         color = palette.textPrimary,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 16.sp,
@@ -560,19 +561,21 @@ fun GoogleSignInDialog(
                     .fillMaxWidth()
                     .weight(1f),
                 factory = { ctx ->
-                    CookieManager.getInstance().setAcceptCookie(true)
+                    val loginUrl = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F"
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
                     WebView(ctx).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.userAgentString =
                             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        cm.setAcceptThirdPartyCookies(this, true)
                         webChromeClient = WebChromeClient()
                         webViewClient = object : WebViewClient() {
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
                                 if (captured) return
-                                val cm = CookieManager.getInstance()
+                                if (url?.contains("music.youtube.com") != true) return
                                 cm.flush()
                                 val ytCookie = cm.getCookie("https://music.youtube.com") ?: ""
                                 if (ytCookie.contains("SAPISID=") || ytCookie.contains("__Secure-3PAPISID=")) {
@@ -581,7 +584,14 @@ fun GoogleSignInDialog(
                                 }
                             }
                         }
-                        loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F")
+                        if (freshSession) {
+                            cm.removeAllCookies {
+                                cm.flush()
+                                post { loadUrl(loginUrl) }
+                            }
+                        } else {
+                            loadUrl(loginUrl)
+                        }
                     }
                 },
             )
