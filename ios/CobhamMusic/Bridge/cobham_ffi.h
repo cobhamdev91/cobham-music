@@ -72,6 +72,21 @@ char *cobham_resolve_stream(const char *video_id, const char *quality);
 /// Resolves a direct playable AAC/MP4 + HLS stream URL with optional session cookie and loudness metadata.
 char *cobham_resolve_stream_v2(const char *cookie, const char *video_id, const char *quality);
 
+/// Resolves an offline-download audio stream prioritizing progressive-friendly clients (ANDROID_VR first),
+/// skipping any comma-separated exclude_clients that already returned HTTP 403 / 1 MiB cutoff.
+char *cobham_resolve_download_stream(
+    const char *cookie,
+    const char *video_id,
+    const char *quality,
+    const char *exclude_clients
+);
+
+/// Reports a googlevideo HTTP 403 / 410 / 1 MiB cutoff failure for client_id into the shared circuit breaker.
+char *cobham_report_stream_failure(const char *client_id, const char *failure_kind);
+
+/// Downloads an Apple HLS audio stream (.m3u8) and remuxes its AAC segments into a plain .m4a file.
+char *cobham_download_hls_to_m4a(const char *hls_url, const char *user_agent, const char *dest_path);
+
 /// Fetches Home feed with explicit content country (gl).
 char *cobham_home_v2(const char *cookie, const char *lang, const char *gl, const char *mood_params);
 

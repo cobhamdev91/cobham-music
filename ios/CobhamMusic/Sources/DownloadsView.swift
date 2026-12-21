@@ -3,6 +3,15 @@ import SwiftUI
 /// Offline Downloads library tab with folder filtering, search, concurrent download progress, Play all, and deletion.
 struct DownloadsView: View {
     @EnvironmentObject private var player: AudioPlayerManager
+
+    var body: some View {
+        DownloadsContentView(progress: player.downloadProgress)
+    }
+}
+
+private struct DownloadsContentView: View {
+    @EnvironmentObject private var player: AudioPlayerManager
+    @ObservedObject var progress: DownloadProgressStore
     @State private var selectedFolder: String? = nil
     @State private var filterText = ""
 
@@ -34,7 +43,7 @@ struct DownloadsView: View {
     var body: some View {
         let l10n = player.l10n
         Group {
-            if player.activeDownloads.isEmpty && player.downloads.isEmpty {
+            if progress.activeDownloads.isEmpty && player.downloads.isEmpty {
                     VStack(spacing: 14) {
                         Image(systemName: "arrow.down.circle")
                             .font(.system(size: 46))
@@ -50,9 +59,9 @@ struct DownloadsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List {
-                        if !player.activeDownloads.isEmpty {
+                        if !progress.activeDownloads.isEmpty {
                             Section(l10n.downloadingTitle) {
-                                ForEach(player.activeDownloads) { dl in
+                                ForEach(progress.activeDownloads) { dl in
                                     VStack(alignment: .leading, spacing: 8) {
                                         HStack(spacing: 12) {
                                             CoverArtwork(urlString: dl.item.thumbnail, size: 44, cornerRadius: 8)

@@ -469,6 +469,7 @@ struct ResolvedStream: Codable {
     let contentLength: UInt64?
     let userAgent: String
     let loudnessDb: Double?
+    let clientId: String?
 
     enum CodingKeys: String, CodingKey {
         case url, bitrate
@@ -479,6 +480,17 @@ struct ResolvedStream: Codable {
         case contentLength = "content_length"
         case userAgent = "user_agent"
         case loudnessDb = "loudness_db"
+        case clientId = "client_id"
+    }
+}
+
+struct HlsDownloadResult: Codable {
+    let bytesWritten: UInt64
+    let durationSecs: Double
+
+    enum CodingKeys: String, CodingKey {
+        case bytesWritten = "bytes_written"
+        case durationSecs = "duration_secs"
     }
 }
 

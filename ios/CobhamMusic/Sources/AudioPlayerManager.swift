@@ -4,15 +4,36 @@ import MediaPlayer
 import SwiftUI
 import UIKit
 
-/// Streams delegate reporting download progress back without per-byte allocations.
+private struct DownloadHTTPStatusError: LocalizedError {
+    let statusCode: Int
+    var errorDescription: String? { "Download failed (HTTP \(statusCode))" }
+}
+
+private struct DownloadTruncatedError: LocalizedError {
+    let received: UInt64
+    let expected: UInt64
+    var errorDescription: String? { "Download truncated (\(received) / \(expected) bytes)" }
+}
+
+/// Streams delegate reporting download progress back without per-byte allocations,
+/// thread-safely throttled to prevent main-thread SwiftUI redraw storms.
 private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate {
     private let onProgress: (UInt64, UInt64?) -> Void
+    private let expectedContentLength: UInt64?
+    private let minReportInterval: TimeInterval
     private let lock = NSLock()
+    private var lastReportUptime: TimeInterval = 0
     private var continuation: CheckedContinuation<URL, Error>?
     private var pendingResult: Result<URL, Error>?
     private var finished = false
 
-    init(onProgress: @escaping (UInt64, UInt64?) -> Void) {
+    init(
+        expectedContentLength: UInt64? = nil,
+        minReportInterval: TimeInterval = 0.25,
+        onProgress: @escaping (UInt64, UInt64?) -> Void
+    ) {
+        self.expectedContentLength = expectedContentLength
+        self.minReportInterval = minReportInterval
         self.onProgress = onProgress
     }
 
@@ -71,8 +92,23 @@ private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelega
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        let expected: UInt64? = totalBytesExpectedToWrite > 0 ? UInt64(totalBytesExpectedToWrite) : nil
-        onProgress(UInt64(max(0, totalBytesWritten)), expected)
+        let written = UInt64(max(0, totalBytesWritten))
+        let expected: UInt64? = totalBytesExpectedToWrite > 0
+            ? UInt64(totalBytesExpectedToWrite)
+            : expectedContentLength
+        let now = ProcessInfo.processInfo.systemUptime
+        let shouldReport: Bool
+        lock.lock()
+        if now - lastReportUptime >= minReportInterval || (expected != nil && written >= expected!) {
+            lastReportUptime = now
+            shouldReport = true
+        } else {
+            shouldReport = false
+        }
+        lock.unlock()
+        if shouldReport {
+            onProgress(written, expected)
+        }
     }
 
     func urlSession(
@@ -81,21 +117,41 @@ private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelega
         didFinishDownloadingTo location: URL
     ) {
         if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            let err = NSError(
-                domain: "CobhamDownload",
-                code: http.statusCode,
-                userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"]
-            )
-            complete(.failure(err))
+            complete(.failure(DownloadHTTPStatusError(statusCode: http.statusCode)))
             return
         }
-        // Copy out before AV/URLSession cleans up `location`.
+        // Move atomically out of URLSession's ephemeral location (O(1) rename on APFS)
+        // with copy fallback only if crossing volumes.
         let tempCopy = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString + ".m4a")
         do {
-            try FileManager.default.copyItem(at: location, to: tempCopy)
+            do {
+                try FileManager.default.moveItem(at: location, to: tempCopy)
+            } catch {
+                try FileManager.default.copyItem(at: location, to: tempCopy)
+            }
+            let attrs = try? FileManager.default.attributesOfItem(atPath: tempCopy.path)
+            let actualSize = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+            if actualSize == 0 {
+                try? FileManager.default.removeItem(at: tempCopy)
+                complete(.failure(NSError(
+                    domain: "CobhamDownload",
+                    code: -2,
+                    userInfo: [NSLocalizedDescriptionKey: "Downloaded audio file was empty"]
+                )))
+                return
+            }
+            let responseExpected: UInt64? = downloadTask.countOfBytesExpectedToReceive > 0
+                ? UInt64(downloadTask.countOfBytesExpectedToReceive)
+                : expectedContentLength
+            if let exp = responseExpected, exp > 1_100_000, actualSize < (exp * 9) / 10 {
+                try? FileManager.default.removeItem(at: tempCopy)
+                complete(.failure(DownloadTruncatedError(received: actualSize, expected: exp)))
+                return
+            }
             complete(.success(tempCopy))
         } catch {
+            try? FileManager.default.removeItem(at: tempCopy)
             complete(.failure(error))
         }
     }
@@ -107,7 +163,89 @@ private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelega
     ) {
         if let error {
             complete(.failure(error))
+        } else {
+            // Safety net: ensures the continuation can never hang if didFinishDownloadingTo wasn't invoked.
+            complete(.failure(NSError(
+                domain: "CobhamDownload",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "Download ended without audio data"]
+            )))
         }
+    }
+}
+
+/// Isolated observable store for active download byte-progress so progress ticks re-render
+/// ONLY `DownloadsView` instead of invalidating the root `AudioPlayerManager` across all tabs.
+@MainActor
+final class DownloadProgressStore: ObservableObject {
+    @Published private(set) var activeDownloads: [ActiveDownload] = []
+
+    func contains(videoId: String) -> Bool {
+        activeDownloads.contains(where: { $0.id == videoId })
+    }
+
+    func entry(for videoId: String) -> ActiveDownload? {
+        activeDownloads.first(where: { $0.id == videoId })
+    }
+
+    func enqueue(_ item: MusicItem, totalBytes: UInt64?, folderId: String?, folderName: String?) {
+        enqueueBatch([item], totalBytes: totalBytes, folderId: folderId, folderName: folderName)
+    }
+
+    /// Inserts or resets entries in a single O(N) mutation (1 SwiftUI update total).
+    func enqueueBatch(_ items: [MusicItem], totalBytes: UInt64? = nil, folderId: String?, folderName: String?) {
+        guard !items.isEmpty else { return }
+        var updated = activeDownloads
+        var indexById: [String: Int] = Dictionary(
+            uniqueKeysWithValues: updated.enumerated().map { ($0.element.id, $0.offset) }
+        )
+        for item in items {
+            let entry = ActiveDownload(
+                item: item,
+                bytesReceived: 0,
+                totalBytes: totalBytes,
+                folderId: folderId,
+                folderName: folderName,
+                error: nil
+            )
+            if let idx = indexById[item.videoId] {
+                updated[idx] = entry
+            } else {
+                indexById[item.videoId] = updated.count
+                updated.append(entry)
+            }
+        }
+        activeDownloads = updated
+    }
+
+    func setTotalBytes(videoId: String, totalBytes: UInt64?) {
+        guard let totalBytes, let idx = activeDownloads.firstIndex(where: { $0.id == videoId }) else { return }
+        var entry = activeDownloads[idx]
+        guard entry.totalBytes != totalBytes else { return }
+        entry.totalBytes = totalBytes
+        activeDownloads[idx] = entry
+    }
+
+    func updateProgress(videoId: String, bytesReceived: UInt64, totalBytes: UInt64?) {
+        guard let idx = activeDownloads.firstIndex(where: { $0.id == videoId }) else { return }
+        var entry = activeDownloads[idx]
+        let nextTotal = totalBytes ?? entry.totalBytes
+        guard entry.bytesReceived != bytesReceived || entry.totalBytes != nextTotal else { return }
+        entry.bytesReceived = bytesReceived
+        entry.totalBytes = nextTotal
+        activeDownloads[idx] = entry
+    }
+
+    func setError(videoId: String, message: String) {
+        guard let idx = activeDownloads.firstIndex(where: { $0.id == videoId }) else { return }
+        var entry = activeDownloads[idx]
+        entry.error = message
+        activeDownloads[idx] = entry
+    }
+
+    func remove(videoId: String) {
+        guard activeDownloads.contains(where: { $0.id == videoId }) else { return }
+        activeDownloads.removeAll(where: { $0.id == videoId })
     }
 }
 
@@ -133,8 +271,10 @@ final class AudioPlayerManager: ObservableObject {
 
     @Published var downloads: [DownloadedItem] = []
     @Published var downloadingIDs: Set<String> = []
-    @Published var activeDownloads: [ActiveDownload] = []
     @Published var keptCollections: [KeptCollection] = []
+    let downloadProgress = DownloadProgressStore()
+    private var downloadedIDs: Set<String> = []
+    private let ioQueue = DispatchQueue(label: "com.cobham.music.downloads.io", qos: .utility)
 
     @Published var videoMode: Bool = false
     @Published var pendingVideoMode: Bool?
@@ -2412,7 +2552,7 @@ final class AudioPlayerManager: ObservableObject {
     // MARK: - Fast Parallel Offline Downloads & Keep Downloaded
 
     func isDownloaded(_ videoId: String) -> Bool {
-        downloads.contains(where: { $0.item.videoId == videoId })
+        downloadedIDs.contains(videoId)
     }
 
     func isKeptCollection(_ browseId: String) -> Bool {
@@ -2443,33 +2583,45 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func downloadAll(_ items: [MusicItem], folderId: String? = nil, folderName: String? = nil) {
-        let targets = items.filter { $0.playable && !isDownloaded($0.videoId) && !downloadingIDs.contains($0.videoId) }
-        guard !targets.isEmpty else { return }
-        for item in targets {
-            enqueueDownloadEntry(item, totalBytes: nil, folderId: folderId, folderName: folderName)
+        var seen = Set<String>()
+        let targets = items.filter {
+            $0.playable
+                && seen.insert($0.videoId).inserted
+                && !isDownloaded($0.videoId)
+                && !downloadingIDs.contains($0.videoId)
+                && !downloadProgress.contains(videoId: $0.videoId)
         }
+        guard !targets.isEmpty else { return }
+        // Single O(N) batch enqueue so downloading large playlists never floods @MainActor.
+        downloadProgress.enqueueBatch(targets, folderId: folderId, folderName: folderName)
         Task {
-            // Bounded 4-way concurrent downloads for turbo playlist saving without saturating UI/audio.
+            // Bounded 3-way concurrent downloads for responsive UI/audio on iPhone.
             var index = 0
-            let limit = 4
+            let limit = 3
             await withTaskGroup(of: Void.self) { group in
                 while index < min(limit, targets.count) {
                     let item = targets[index]
                     index += 1
-                    group.addTask { @MainActor in
-                        if self.activeDownloads.contains(where: { $0.id == item.videoId }) {
-                            await self.downloadSingle(item, folderId: folderId, folderName: folderName)
+                    group.addTask { @MainActor [weak self] in
+                        guard let self, self.downloadProgress.contains(videoId: item.videoId) else { return }
+                        let task = Task { @MainActor in
+                            await self.downloadSingle(item, folderId: folderId, folderName: folderName, surfaceGlobalError: false)
                         }
+                        self.downloadTasks[item.videoId] = task
+                        await task.value
                     }
                 }
                 while await group.next() != nil {
                     if index < targets.count {
                         let nextItem = targets[index]
                         index += 1
-                        group.addTask { @MainActor in
-                            if self.activeDownloads.contains(where: { $0.id == nextItem.videoId }) {
-                                await self.downloadSingle(nextItem, folderId: folderId, folderName: folderName)
+                        group.addTask { @MainActor [weak self] in
+                            guard let self, self.downloadProgress.contains(videoId: nextItem.videoId) else { return }
+                            let task = Task { @MainActor in
+                                await self.downloadSingle(nextItem, folderId: folderId, folderName: folderName, surfaceGlobalError: false)
                             }
+                            self.downloadTasks[nextItem.videoId] = task
+                            await task.value
                         }
                     }
                 }
@@ -2482,44 +2634,55 @@ final class AudioPlayerManager: ObservableObject {
             removeDownload(videoId: item.videoId)
             return
         }
-        enqueueDownloadEntry(item, totalBytes: nil, folderId: folderId, folderName: folderName)
+        downloadProgress.enqueue(item, totalBytes: nil, folderId: folderId, folderName: folderName)
         downloadTasks[item.videoId]?.cancel()
-        downloadTasks[item.videoId] = Task { await downloadSingle(item, folderId: folderId, folderName: folderName) }
+        downloadTasks[item.videoId] = Task {
+            await downloadSingle(item, folderId: folderId, folderName: folderName, surfaceGlobalError: true)
+        }
     }
 
     func cancelDownload(videoId: String) {
         downloadTasks[videoId]?.cancel()
         downloadTasks.removeValue(forKey: videoId)
         downloadingIDs.remove(videoId)
-        activeDownloads.removeAll(where: { $0.id == videoId })
+        downloadProgress.remove(videoId: videoId)
     }
 
     func retryDownload(item: MusicItem, folderId: String? = nil, folderName: String? = nil) {
-        enqueueDownloadEntry(item, totalBytes: nil, folderId: folderId, folderName: folderName)
+        downloadProgress.enqueue(item, totalBytes: nil, folderId: folderId, folderName: folderName)
         downloadTasks[item.videoId]?.cancel()
-        downloadTasks[item.videoId] = Task { await downloadSingle(item, folderId: folderId, folderName: folderName) }
-    }
-
-    private func enqueueDownloadEntry(_ item: MusicItem, totalBytes: UInt64?, folderId: String?, folderName: String?) {
-        if let idx = activeDownloads.firstIndex(where: { $0.id == item.videoId }) {
-            activeDownloads[idx].bytesReceived = 0
-            activeDownloads[idx].totalBytes = totalBytes
-            activeDownloads[idx].folderId = folderId
-            activeDownloads[idx].folderName = folderName
-            activeDownloads[idx].error = nil
-        } else {
-            activeDownloads.append(ActiveDownload(
-                item: item,
-                bytesReceived: 0,
-                totalBytes: totalBytes,
-                folderId: folderId,
-                folderName: folderName,
-                error: nil
-            ))
+        downloadTasks[item.videoId] = Task {
+            await downloadSingle(item, folderId: folderId, folderName: folderName, surfaceGlobalError: true)
         }
     }
 
-    private func downloadSingle(_ item: MusicItem, folderId: String? = nil, folderName: String? = nil) async {
+    private func moveFileOffMainThread(from tempURL: URL, to dest: URL, dir: URL, fallbackSize: UInt64) async throws -> UInt64 {
+        let queue = ioQueue
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    if FileManager.default.fileExists(atPath: dest.path) {
+                        try? FileManager.default.removeItem(at: dest)
+                    }
+                    try FileManager.default.moveItem(at: tempURL, to: dest)
+                    let attrs = try? FileManager.default.attributesOfItem(atPath: dest.path)
+                    let size = (attrs?[.size] as? NSNumber)?.uint64Value ?? fallbackSize
+                    continuation.resume(returning: size)
+                } catch {
+                    try? FileManager.default.removeItem(at: tempURL)
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func downloadSingle(
+        _ item: MusicItem,
+        folderId: String? = nil,
+        folderName: String? = nil,
+        surfaceGlobalError: Bool = true
+    ) async {
         guard !downloadingIDs.contains(item.videoId), !isDownloaded(item.videoId) else { return }
         downloadingIDs.insert(item.videoId)
         defer {
@@ -2529,92 +2692,197 @@ final class AudioPlayerManager: ObservableObject {
         let activeQuality = quality
         let activeCookie = cookie
         let activeLang = language.hlCode
+        let dir = downloadsDir
+        guard let dest = localAudioURL(for: item.videoId) else { return }
+
         do {
-            let stream = try await CoreBridge.resolveStream(
-                videoId: item.videoId,
-                quality: activeQuality,
-                cookie: activeCookie
-            )
-            try Task.checkCancellation()
-            guard let url = URL(string: stream.url), let dest = localAudioURL(for: item.videoId) else { return }
-            if let idx = activeDownloads.firstIndex(where: { $0.id == item.videoId }) {
-                activeDownloads[idx].totalBytes = stream.contentLength
-            }
+            var triedClients: [String] = []
+            var fallbackHls: (url: String, userAgent: String, durationSecs: Double)? = nil
+            var lastProgressiveError: Error? = nil
+            var savedBytes: UInt64? = nil
+            var savedDuration: Double = 0
 
-            var req = URLRequest(url: url)
-            req.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
+            // Stage 1: Progressive multi-client waterfall (ANDROID_VR first, reporting HTTP 403 /
+            // 1 MiB cutoffs back into Rust's shared circuit breaker and rotating clients automatically).
+            for _ in 0..<3 {
+                try Task.checkCancellation()
+                let stream: ResolvedStream
+                do {
+                    stream = try await CoreBridge.resolveDownloadStream(
+                        videoId: item.videoId,
+                        quality: activeQuality,
+                        cookie: activeCookie,
+                        excludeClients: triedClients
+                    )
+                } catch {
+                    lastProgressiveError = error
+                    break
+                }
+                try Task.checkCancellation()
 
-            var lastUiReport = Date.distantPast
-            let delegate = DownloadProgressDelegate { [weak self] written, expected in
-                let now = Date()
-                guard now.timeIntervalSince(lastUiReport) >= 0.12 || (expected != nil && written >= expected!) else { return }
-                lastUiReport = now
-                Task { @MainActor [weak self] in
-                    guard let self, let idx = self.activeDownloads.firstIndex(where: { $0.id == item.videoId }) else { return }
-                    self.activeDownloads[idx].bytesReceived = written
-                    if let expected {
-                        self.activeDownloads[idx].totalBytes = expected
+                if let hls = stream.hlsUrl, !hls.isEmpty {
+                    fallbackHls = (hls, stream.userAgent, stream.durationSecs)
+                }
+                if stream.url.contains(".m3u8") {
+                    if fallbackHls == nil {
+                        fallbackHls = (stream.url, stream.userAgent, stream.durationSecs)
+                    }
+                    break
+                }
+                guard let url = URL(string: stream.url) else {
+                    if let cid = stream.clientId { triedClients.append(cid) }
+                    continue
+                }
+
+                downloadProgress.setTotalBytes(videoId: item.videoId, totalBytes: stream.contentLength)
+                var req = URLRequest(url: url)
+                req.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
+
+                let progressStore = downloadProgress
+                let videoId = item.videoId
+                let delegate = DownloadProgressDelegate(
+                    expectedContentLength: stream.contentLength,
+                    minReportInterval: 0.25
+                ) { written, expected in
+                    Task { @MainActor in
+                        progressStore.updateProgress(
+                            videoId: videoId,
+                            bytesReceived: written,
+                            totalBytes: expected
+                        )
                     }
                 }
+                let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+                defer { session.finishTasksAndInvalidate() }
+
+                do {
+                    let tempURL = try await delegate.awaitFile(task: session.downloadTask(with: req))
+                    try Task.checkCancellation()
+                    let byteCount = try await moveFileOffMainThread(
+                        from: tempURL,
+                        to: dest,
+                        dir: dir,
+                        fallbackSize: stream.contentLength ?? 0
+                    )
+                    savedBytes = byteCount
+                    savedDuration = stream.durationSecs
+                    break
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let httpErr as DownloadHTTPStatusError where httpErr.statusCode == 403 || httpErr.statusCode == 410 {
+                    lastProgressiveError = httpErr
+                    if let cid = stream.clientId, !cid.isEmpty {
+                        triedClients.append(cid)
+                        _ = await CoreBridge.reportStreamFailure(clientId: cid, kind: "http_403")
+                    }
+                    continue
+                } catch let truncErr as DownloadTruncatedError {
+                    lastProgressiveError = truncErr
+                    if let cid = stream.clientId, !cid.isEmpty {
+                        triedClients.append(cid)
+                        _ = await CoreBridge.reportStreamFailure(clientId: cid, kind: "cutoff_1_mib")
+                    }
+                    continue
+                } catch {
+                    lastProgressiveError = error
+                    if let cid = stream.clientId, !cid.isEmpty {
+                        triedClients.append(cid)
+                    }
+                    continue
+                }
             }
-            let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
-            defer { session.finishTasksAndInvalidate() }
 
-            let tempURL = try await delegate.awaitFile(task: session.downloadTask(with: req))
-            try Task.checkCancellation()
-
-            try FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: dest.path) {
-                try? FileManager.default.removeItem(at: dest)
+            // Stage 2: Bulletproof HLS-to-M4A fallback when progressive URLs return HTTP 403
+            // or get cut off at 1 MiB (same Apple HLS audio stream that plays cleanly in AVPlayer).
+            if savedBytes == nil {
+                try Task.checkCancellation()
+                if fallbackHls == nil,
+                   let playbackStream = try? await CoreBridge.resolveStream(
+                       videoId: item.videoId,
+                       quality: activeQuality,
+                       cookie: activeCookie
+                   ),
+                   let hls = playbackStream.hlsUrl, !hls.isEmpty {
+                    fallbackHls = (hls, playbackStream.userAgent, playbackStream.durationSecs)
+                }
+                if let hls = fallbackHls {
+                    try Task.checkCancellation()
+                    let hlsResult = try await CoreBridge.downloadHlsToM4a(
+                        hlsURL: hls.url,
+                        userAgent: hls.userAgent,
+                        destPath: dest.path
+                    )
+                    try Task.checkCancellation()
+                    savedBytes = hlsResult.bytesWritten
+                    savedDuration = hlsResult.durationSecs > 0 ? hlsResult.durationSecs : hls.durationSecs
+                } else {
+                    throw lastProgressiveError ?? NSError(
+                        domain: "CobhamDownload",
+                        code: 403,
+                        userInfo: [NSLocalizedDescriptionKey: "No downloadable audio stream available"]
+                    )
+                }
             }
-            try FileManager.default.moveItem(at: tempURL, to: dest)
-            let attrs = try? FileManager.default.attributesOfItem(atPath: dest.path)
-            let byteCount = (attrs?[.size] as? NSNumber)?.uint64Value ?? (stream.contentLength ?? 0)
 
-            let activeEntry = activeDownloads.first(where: { $0.id == item.videoId })
+            guard let byteCount = savedBytes else { return }
+            let activeEntry = downloadProgress.entry(for: item.videoId)
             let entry = DownloadedItem(
                 item: item,
-                durationSecs: stream.durationSecs,
+                durationSecs: savedDuration,
                 sizeBytes: byteCount,
                 folderId: folderId ?? activeEntry?.folderId,
                 folderName: folderName ?? activeEntry?.folderName
             )
             downloads.removeAll(where: { $0.item.videoId == item.videoId })
             downloads.insert(entry, at: 0)
+            downloadedIDs.insert(item.videoId)
             saveDownloadsIndex()
-            activeDownloads.removeAll(where: { $0.id == item.videoId })
+            downloadProgress.remove(videoId: item.videoId)
 
-            // Cache offline lyrics in the background without blocking next download.
-            Task.detached(priority: .utility) {
+            // Cache offline lyrics quietly off the cooperative pool without blocking next download.
+            Task(priority: .utility) {
                 _ = try? await CoreBridge.trackDetails(item: item, cookie: activeCookie, lang: activeLang)
             }
         } catch is CancellationError {
-            activeDownloads.removeAll(where: { $0.id == item.videoId })
-        } catch {
-            if let idx = activeDownloads.firstIndex(where: { $0.id == item.videoId }) {
-                activeDownloads[idx].error = error.localizedDescription
+            downloadProgress.remove(videoId: item.videoId)
+            if !downloadedIDs.contains(item.videoId) {
+                let orphan = dest
+                ioQueue.async {
+                    try? FileManager.default.removeItem(at: orphan)
+                }
             }
-            errorMessage = error.localizedDescription
+        } catch {
+            downloadProgress.setError(videoId: item.videoId, message: error.localizedDescription)
+            if surfaceGlobalError {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
     func removeDownload(videoId: String) {
-        if let url = localAudioURL(for: videoId) {
-            try? FileManager.default.removeItem(at: url)
-        }
+        let targetURL = localAudioURL(for: videoId)
         downloads.removeAll(where: { $0.item.videoId == videoId })
+        downloadedIDs.remove(videoId)
         saveDownloadsIndex()
-    }
-
-    func removeFolderDownloads(folderName: String) {
-        let targets = downloads.filter { $0.folderName == folderName }
-        for t in targets {
-            if let url = localAudioURL(for: t.item.videoId) {
+        if let url = targetURL {
+            ioQueue.async {
                 try? FileManager.default.removeItem(at: url)
             }
         }
+    }
+
+    func removeFolderDownloads(folderName: String) {
+        let targetURLs = downloads
+            .filter { $0.folderName == folderName }
+            .compactMap { localAudioURL(for: $0.item.videoId) }
         downloads.removeAll(where: { $0.folderName == folderName })
+        downloadedIDs = Set(downloads.map(\.item.videoId))
         saveDownloadsIndex()
+        ioQueue.async {
+            for url in targetURLs {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     func streamCacheSizeBytes() -> UInt64 {
@@ -2630,17 +2898,22 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     func clearStreamCache() {
-        try? FileManager.default.removeItem(at: streamCacheDir)
+        let dir = streamCacheDir
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: dir)
+        }
     }
 
     func clearAllDownloads() {
-        for entry in downloads {
-            if let url = localAudioURL(for: entry.item.videoId) {
+        let targetURLs = downloads.compactMap { localAudioURL(for: $0.item.videoId) }
+        downloads.removeAll()
+        downloadedIDs.removeAll()
+        saveDownloadsIndex()
+        ioQueue.async {
+            for url in targetURLs {
                 try? FileManager.default.removeItem(at: url)
             }
         }
-        downloads.removeAll()
-        saveDownloadsIndex()
     }
 
     func validateListenBrainz(token: String) async throws -> String {
@@ -2712,18 +2985,26 @@ final class AudioPlayerManager: ObservableObject {
         guard let data = try? Data(contentsOf: downloadsIndexURL),
               let saved = try? JSONDecoder().decode([DownloadedItem].self, from: data) else {
             downloads = []
+            downloadedIDs = []
             return
         }
-        downloads = saved.filter { entry in
+        let existing = saved.filter { entry in
             guard let url = localAudioURL(for: entry.item.videoId) else { return false }
             return FileManager.default.fileExists(atPath: url.path)
         }
+        downloads = existing
+        downloadedIDs = Set(existing.map(\.item.videoId))
     }
 
     private func saveDownloadsIndex() {
-        try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(downloads) {
-            try? data.write(to: downloadsIndexURL, options: .atomic)
+        let snapshot = downloads
+        let dir = downloadsDir
+        let indexURL = downloadsIndexURL
+        ioQueue.async {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: indexURL, options: .atomic)
+            }
         }
     }
 
@@ -2737,9 +3018,14 @@ final class AudioPlayerManager: ObservableObject {
     }
 
     private func saveKeptCollections() {
-        try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(keptCollections) {
-            try? data.write(to: keptCollectionsURL, options: .atomic)
+        let snapshot = keptCollections
+        let dir = downloadsDir
+        let url = keptCollectionsURL
+        ioQueue.async {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 

@@ -12,8 +12,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use serde::Serialize;
 
 use crate::api::{Client, Filter, HttpClient};
-use crate::hls_audio::{self, HlsAudioStream};
-use crate::innertube_protocol::{self, ClientHealthStatus};
+use crate::hls_audio::{self, HlsAudioStream, HlsDownloadResult};
+use crate::innertube_protocol::{self, ClientHealthStatus, FailureKind, InnerTubeClientId};
 use crate::innertube_stream;
 use crate::occasions::{self, ActiveOccasionResult, OccasionSpec, SeasonalMode};
 use crate::po_token::{self, PoTokenSource, PoTokenStatus};
@@ -103,6 +103,43 @@ pub fn stream_health_report() -> StreamHealthReport {
         po_token: po_token::global_store().status(),
         clients: innertube_protocol::global_health().snapshot(),
     }
+}
+
+/// Records an external stream/download failure (e.g. HTTP 403 or 1 MiB cutoff on
+/// `googlevideo.com`) against the shared InnerTube client circuit breaker so subsequent
+/// resolutions immediately promote the next healthy client.
+pub fn report_stream_failure(client_id: &str, kind: &str) -> Result<StreamHealthReport, String> {
+    let client = InnerTubeClientId::parse(client_id)
+        .ok_or_else(|| format!("unknown InnerTube client id: {client_id}"))?;
+    let failure = FailureKind::parse(kind).unwrap_or(FailureKind::Http403);
+    innertube_protocol::global_health().record_failure(client, failure);
+    Ok(stream_health_report())
+}
+
+/// Parses a comma-separated list of InnerTube client IDs to exclude from resolution.
+pub fn parse_client_ids(raw: &str) -> Vec<InnerTubeClientId> {
+    raw.split(',')
+        .filter_map(InnerTubeClientId::parse)
+        .collect()
+}
+
+/// Downloads an Apple HLS audio stream (`.m3u8`) and remuxes all AAC segments into a
+/// standard plain `.m4a` file at `dest_path`.
+pub fn download_hls_to_m4a(
+    hls_url: &str,
+    user_agent: &str,
+    dest_path: &str,
+) -> Result<HlsDownloadResult, String> {
+    let trimmed_dest = dest_path.trim();
+    if trimmed_dest.is_empty() {
+        return Err("empty destination path".to_owned());
+    }
+    hls_audio::download_hls_to_m4a(
+        &STREAM_HTTP,
+        hls_url,
+        user_agent,
+        std::path::Path::new(trimmed_dest),
+    )
 }
 
 /// Returns the shared catalog of 14 cross-platform theme presets and 8 accent options.

@@ -65,6 +65,29 @@ impl InnerTubeClientId {
         Self::TvEmbedded,
     ];
 
+    /// Preferred fallback order for progressive `.m4a` offline downloads.
+    /// `ANDROID_VR` returns unciphered direct `audio/mp4` URLs without requiring
+    /// a PO-Token or web cookie, avoiding YouTube's HTTP 403 / 1 MiB cutoff on
+    /// `VISIONOS` progressive URLs.
+    pub const DOWNLOAD_WATERFALL_ORDER: [Self; 4] = [
+        Self::AndroidVr,
+        Self::IosProducer,
+        Self::VisionOs,
+        Self::TvEmbedded,
+    ];
+
+    /// Parses a serialized snake_case client identifier (e.g. `"vision_os"`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "vision_os" | "visionos" => Some(Self::VisionOs),
+            "android_vr" | "androidvr" => Some(Self::AndroidVr),
+            "ios_producer" | "iosproducer" => Some(Self::IosProducer),
+            "tv_embedded" | "tvembedded" => Some(Self::TvEmbedded),
+            "web_remix" | "webremix" => Some(Self::WebRemix),
+            _ => None,
+        }
+    }
+
     /// Returns the static client profile for this identifier.
     pub const fn profile(self) -> &'static InnerTubeClientProfile {
         match self {
@@ -371,6 +394,19 @@ pub enum FailureKind {
     Transient,
 }
 
+impl FailureKind {
+    /// Parses a serialized snake_case failure kind (defaults to `Http403` for `"403"` / `"http_403"`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "http_403" | "403" | "http_410" | "410" => Some(Self::Http403),
+            "cutoff_1_mib" | "cutoff" | "truncated" => Some(Self::Cutoff1MiB),
+            "video_refused" | "refused" => Some(Self::VideoRefused),
+            "transient" | "network" => Some(Self::Transient),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct ClientHealthEntry {
     consecutive_failures: u32,
@@ -627,5 +663,27 @@ mod tests {
         let tracker = ClientHealthTracker::new();
         tracker.record_failure_at(InnerTubeClientId::VisionOs, FailureKind::VideoRefused, 500);
         assert!(tracker.is_healthy_at(InnerTubeClientId::VisionOs, 501));
+    }
+
+    #[test]
+    fn download_waterfall_prioritizes_android_vr_and_parses_identifiers() {
+        assert_eq!(
+            InnerTubeClientId::DOWNLOAD_WATERFALL_ORDER[0],
+            InnerTubeClientId::AndroidVr
+        );
+        assert_eq!(
+            InnerTubeClientId::parse("vision_os"),
+            Some(InnerTubeClientId::VisionOs)
+        );
+        assert_eq!(
+            InnerTubeClientId::parse("ANDROID_VR"),
+            Some(InnerTubeClientId::AndroidVr)
+        );
+        assert_eq!(InnerTubeClientId::parse("unknown"), None);
+        assert_eq!(FailureKind::parse("http_403"), Some(FailureKind::Http403));
+        assert_eq!(
+            FailureKind::parse("cutoff_1_mib"),
+            Some(FailureKind::Cutoff1MiB)
+        );
     }
 }

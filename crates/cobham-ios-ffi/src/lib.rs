@@ -389,6 +389,67 @@ pub unsafe extern "C" fn cobham_resolve_stream_v2(
     )
 }
 
+/// Resolves an offline-download audio stream prioritizing progressive-friendly clients
+/// (`ANDROID_VR` -> `IOS_PRODUCER` -> `VISIONOS` -> `TV_EMBEDDED`), skipping any comma-separated
+/// `exclude_clients` that already failed with HTTP 403 / 1 MiB cutoff on `googlevideo.com`.
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_resolve_download_stream(
+    cookie: *const c_char,
+    video_id: *const c_char,
+    quality: *const c_char,
+    exclude_clients: *const c_char,
+) -> *mut c_char {
+    let cookie = unsafe { cstr_to_str(cookie) }.to_owned();
+    let video_id = unsafe { cstr_to_str(video_id) }.to_owned();
+    let quality = parse_quality(unsafe { cstr_to_str(quality) });
+    let excluded = mobile_facade::parse_client_ids(unsafe { cstr_to_str(exclude_clients) });
+    guarded_c_json(move || {
+        innertube_stream::resolve_download_stream_with_cookie(
+            &STREAM_HTTP,
+            &cookie,
+            &video_id,
+            quality,
+            &excluded,
+        )
+        .map_err(|e| e.to_string())
+    })
+}
+
+/// Reports a `googlevideo.com` HTTP 403 / 410 / 1 MiB cutoff failure for `client_id`
+/// into the shared session circuit breaker so subsequent resolutions skip that client.
+///
+/// # Safety
+/// `client_id` and `failure_kind` must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_report_stream_failure(
+    client_id: *const c_char,
+    failure_kind: *const c_char,
+) -> *mut c_char {
+    let cid = unsafe { cstr_to_str(client_id) }.to_owned();
+    let kind = unsafe { cstr_to_str(failure_kind) }.to_owned();
+    guarded_c_json(move || mobile_facade::report_stream_failure(&cid, &kind))
+}
+
+/// Downloads an Apple HLS audio stream (`.m3u8`) and remuxes its AAC segments into a
+/// standard plain `.m4a` file at `dest_path` (403-resilient fallback when progressive URLs fail).
+///
+/// # Safety
+/// All string pointers must be null or valid NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cobham_download_hls_to_m4a(
+    hls_url: *const c_char,
+    user_agent: *const c_char,
+    dest_path: *const c_char,
+) -> *mut c_char {
+    let url = unsafe { cstr_to_str(hls_url) }.to_owned();
+    let ua = unsafe { cstr_to_str(user_agent) }.to_owned();
+    let dest = unsafe { cstr_to_str(dest_path) }.to_owned();
+    guarded_c_json(move || mobile_facade::download_hls_to_m4a(&url, &ua, &dest))
+}
+
 /// Fetches the Home feed with explicit content country (`gl`).
 ///
 /// # Safety
@@ -1038,5 +1099,44 @@ mod tests {
             .to_owned();
         unsafe { cobham_free_string(a_ptr) };
         assert!(a_json.contains(r#""id":"tet""#), "unexpected: {a_json}");
+    }
+
+    #[test]
+    fn ffi_download_resilience_endpoints_validate_inputs() {
+        let bad_id = CString::new("../bad").unwrap();
+        let quality = CString::new("high").unwrap();
+        let empty = CString::new("").unwrap();
+        let excl = CString::new("vision_os").unwrap();
+        let ptr = unsafe {
+            cobham_resolve_download_stream(
+                empty.as_ptr(),
+                bad_id.as_ptr(),
+                quality.as_ptr(),
+                excl.as_ptr(),
+            )
+        };
+        let text = unsafe { CStr::from_ptr(ptr) }.to_str().unwrap().to_owned();
+        unsafe { cobham_free_string(ptr) };
+        assert!(text.contains(r#""error""#), "unexpected: {text}");
+
+        let cid = CString::new("vision_os").unwrap();
+        let kind = CString::new("http_403").unwrap();
+        let rep_ptr = unsafe { cobham_report_stream_failure(cid.as_ptr(), kind.as_ptr()) };
+        let rep_json = unsafe { CStr::from_ptr(rep_ptr) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        unsafe { cobham_free_string(rep_ptr) };
+        assert!(rep_json.contains("vision_os"), "unexpected: {rep_json}");
+        assert!(rep_json.contains(r#""healthy":false"#), "unexpected: {rep_json}");
+
+        let hls_ptr =
+            unsafe { cobham_download_hls_to_m4a(empty.as_ptr(), empty.as_ptr(), empty.as_ptr()) };
+        let hls_json = unsafe { CStr::from_ptr(hls_ptr) }
+            .to_str()
+            .unwrap()
+            .to_owned();
+        unsafe { cobham_free_string(hls_ptr) };
+        assert!(hls_json.contains(r#""error""#), "unexpected: {hls_json}");
     }
 }

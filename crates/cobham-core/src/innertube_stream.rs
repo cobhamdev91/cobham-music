@@ -139,6 +139,116 @@ pub fn resolve_ios_stream_with_cookie(
     )
 }
 
+/// Resolves an offline-download audio stream prioritizing progressive-friendly clients
+/// (`ANDROID_VR` -> `IOS_PRODUCER` -> `VISIONOS` -> `TV_EMBEDDED`) while skipping any
+/// clients in `excluded` that already failed on `googlevideo.com` (e.g. HTTP 403 / 1 MiB cutoff).
+pub fn resolve_download_stream_with_cookie(
+    http: &reqwest::blocking::Client,
+    cookie: &str,
+    video_id: &str,
+    quality: AudioQuality,
+    excluded: &[InnerTubeClientId],
+) -> Result<ResolvedStream, StreamError> {
+    resolve_download_with_resilience(
+        http,
+        cookie,
+        video_id,
+        quality,
+        excluded,
+        innertube_protocol::global_health(),
+        po_token::global_store(),
+    )
+}
+
+/// Dependency-injected download stream resolver for deterministic testing.
+pub fn resolve_download_with_resilience(
+    http: &reqwest::blocking::Client,
+    cookie: &str,
+    video_id: &str,
+    quality: AudioQuality,
+    excluded: &[InnerTubeClientId],
+    health: &ClientHealthTracker,
+    pot_store: &PoTokenStore,
+) -> Result<ResolvedStream, StreamError> {
+    if !is_valid_video_id(video_id) {
+        return Err(StreamError::InvalidVideoId);
+    }
+
+    let active_pot = pot_store
+        .get()
+        .or_else(|| po_token::try_hydrate_from_local_provider_blocking(http, None));
+    let pot_str = active_pot.as_ref().map(|e| e.po_token.as_str());
+    let paired_visitor = active_pot
+        .as_ref()
+        .map(|e| e.visitor_data.as_str())
+        .filter(|s| !s.is_empty());
+
+    let ordered: Vec<InnerTubeClientId> = health
+        .ordered_candidates(&InnerTubeClientId::DOWNLOAD_WATERFALL_ORDER)
+        .into_iter()
+        .filter(|c| !excluded.contains(c))
+        .collect();
+
+    let mut last_err = None;
+    for client_id in ordered {
+        let profile = client_id.profile();
+        match resolve_once(
+            http,
+            profile,
+            None,
+            paired_visitor,
+            pot_str,
+            false,
+            video_id,
+            quality,
+        ) {
+            Ok(resolved) => {
+                health.record_success(client_id);
+                return Ok(resolved);
+            }
+            Err(e) => {
+                let kind = classify_error(&e);
+                log::info!(
+                    "download {} resolve failed for {video_id}: {e}",
+                    client_id.label()
+                );
+                if kind == FailureKind::Http403 || kind == FailureKind::Transient {
+                    health.record_failure(client_id, kind);
+                }
+                last_err = Some(e);
+            }
+        }
+    }
+
+    // Fall back to authenticated VISIONOS only when anonymous clients couldn't serve
+    // the track (e.g. age-restricted, private uploads, or member-only tracks).
+    let trimmed_cookie = cookie.trim();
+    let has_auth = !trimmed_cookie.is_empty() && sapisid_auth_header(trimmed_cookie).is_some();
+    if has_auth && !excluded.contains(&InnerTubeClientId::VisionOs) {
+        match resolve_once(
+            http,
+            &VISIONOS_PROFILE,
+            Some(trimmed_cookie),
+            paired_visitor,
+            pot_str,
+            false,
+            video_id,
+            quality,
+        ) {
+            Ok(resolved) => {
+                health.record_success(InnerTubeClientId::VisionOs);
+                return Ok(resolved);
+            }
+            Err(e) => {
+                log::info!("authenticated download VISIONOS failed for {video_id}: {e}");
+                last_err = Some(e);
+            }
+        }
+    }
+
+    Err(last_err.unwrap_or(StreamError::EmptyStream))
+}
+
 /// Dependency-injected stream resolution entrypoint for deterministic testing.
 pub fn resolve_with_resilience(
     http: &reqwest::blocking::Client,

@@ -5,7 +5,9 @@
 //! interleaved `f32` PCM frames through a persistent Symphonia `AacDecoder`.
 
 use std::collections::VecDeque;
+use std::fs;
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -54,6 +56,10 @@ pub struct MediaPlaylist {
 #[derive(Debug, PartialEq)]
 struct AdtsFrame {
     payload: Range<usize>,
+    /// MPEG-4 AudioObjectType (2 = AAC-LC, 1 = AAC-Main, 5 = SBR, etc.).
+    aot: u8,
+    /// ADTS sampling_frequency_index (`0..=12`).
+    freq_idx: u8,
     rate: u32,
     channels: u16,
     next: usize,
@@ -111,7 +117,9 @@ fn adts_at(data: &[u8], off: usize) -> Option<AdtsFrame> {
         return None;
     }
     let header = if h[1] & 1 == 1 { 7 } else { 9 };
-    let rate = *ADTS_RATES.get(((h[2] >> 2) & 0xF) as usize)?;
+    let aot = ((h[2] >> 6) & 0x03) + 1;
+    let freq_idx = (h[2] >> 2) & 0x0F;
+    let rate = *ADTS_RATES.get(freq_idx as usize)?;
     let channels = (((h[2] & 1) << 2) | (h[3] >> 6)) as u16;
     let len = (((h[3] & 3) as usize) << 11) | ((h[4] as usize) << 3) | ((h[5] as usize) >> 5);
     if len < header || off + len > data.len() || h[6] & 3 != 0 {
@@ -119,6 +127,8 @@ fn adts_at(data: &[u8], off: usize) -> Option<AdtsFrame> {
     }
     Some(AdtsFrame {
         payload: off + header..off + len,
+        aot,
+        freq_idx,
         rate,
         channels,
         next: off + len,
@@ -630,6 +640,421 @@ fn unpack_segment(raw: Vec<u8>) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Summary returned after downloading an HLS audio stream and muxing it to a plain `.m4a`.
+#[derive(Clone, Debug, Serialize)]
+pub struct HlsDownloadResult {
+    pub bytes_written: u64,
+    pub duration_secs: f64,
+}
+
+fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let size = (body.len() + 8) as u32;
+    let mut out = Vec::with_capacity(body.len() + 8);
+    out.extend_from_slice(&size.to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(body);
+    out
+}
+
+fn mp4_full_box(kind: &[u8; 4], version: u8, flags: u32, body: &[u8]) -> Vec<u8> {
+    let mut full = Vec::with_capacity(4 + body.len());
+    let vf = (u32::from(version) << 24) | (flags & 0x00FF_FFFF);
+    full.extend_from_slice(&vf.to_be_bytes());
+    full.extend_from_slice(body);
+    mp4_box(kind, &full)
+}
+
+struct AacTrackSpec {
+    sample_rate: u32,
+    channels: u16,
+    aot: u8,
+    freq_idx: u8,
+    avg_bitrate: u32,
+}
+
+fn build_moov_for_aac(
+    spec: &AacTrackSpec,
+    frame_sizes: &[u32],
+    chunk_offsets: &[u32],
+    chunk_frames: u32,
+) -> Vec<u8> {
+    let sample_rate = spec.sample_rate;
+    let channels = spec.channels;
+    let aot = spec.aot;
+    let freq_idx = spec.freq_idx;
+    let avg_bitrate = spec.avg_bitrate;
+    let total_frames = frame_sizes.len() as u32;
+    let total_samples = total_frames.saturating_mul(AAC_FRAME_SAMPLES as u32);
+    let identity_matrix: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
+
+    // mvhd (version 0)
+    let mut mvhd_body = Vec::with_capacity(96);
+    mvhd_body.extend_from_slice(&0u32.to_be_bytes()); // creation_time
+    mvhd_body.extend_from_slice(&0u32.to_be_bytes()); // modification_time
+    mvhd_body.extend_from_slice(&sample_rate.to_be_bytes()); // timescale
+    mvhd_body.extend_from_slice(&total_samples.to_be_bytes()); // duration
+    mvhd_body.extend_from_slice(&0x0001_0000u32.to_be_bytes()); // rate 1.0
+    mvhd_body.extend_from_slice(&0x0100u16.to_be_bytes()); // volume 1.0
+    mvhd_body.extend_from_slice(&[0u8; 10]); // reserved
+    for m in identity_matrix {
+        mvhd_body.extend_from_slice(&m.to_be_bytes());
+    }
+    mvhd_body.extend_from_slice(&[0u8; 24]); // pre_defined
+    mvhd_body.extend_from_slice(&2u32.to_be_bytes()); // next_track_id
+    let mvhd = mp4_full_box(b"mvhd", 0, 0, &mvhd_body);
+
+    // tkhd (version 0, flags = 3: track enabled | in movie)
+    let mut tkhd_body = Vec::with_capacity(80);
+    tkhd_body.extend_from_slice(&0u32.to_be_bytes()); // creation_time
+    tkhd_body.extend_from_slice(&0u32.to_be_bytes()); // modification_time
+    tkhd_body.extend_from_slice(&1u32.to_be_bytes()); // track_id
+    tkhd_body.extend_from_slice(&0u32.to_be_bytes()); // reserved
+    tkhd_body.extend_from_slice(&total_samples.to_be_bytes()); // duration
+    tkhd_body.extend_from_slice(&[0u8; 8]); // reserved
+    tkhd_body.extend_from_slice(&0u16.to_be_bytes()); // layer
+    tkhd_body.extend_from_slice(&0u16.to_be_bytes()); // alternate_group
+    tkhd_body.extend_from_slice(&0x0100u16.to_be_bytes()); // volume 1.0
+    tkhd_body.extend_from_slice(&0u16.to_be_bytes()); // reserved
+    for m in identity_matrix {
+        tkhd_body.extend_from_slice(&m.to_be_bytes());
+    }
+    tkhd_body.extend_from_slice(&0u32.to_be_bytes()); // width
+    tkhd_body.extend_from_slice(&0u32.to_be_bytes()); // height
+    let tkhd = mp4_full_box(b"tkhd", 0, 3, &tkhd_body);
+
+    // mdhd (version 0)
+    let mut mdhd_body = Vec::with_capacity(20);
+    mdhd_body.extend_from_slice(&0u32.to_be_bytes()); // creation_time
+    mdhd_body.extend_from_slice(&0u32.to_be_bytes()); // modification_time
+    mdhd_body.extend_from_slice(&sample_rate.to_be_bytes()); // timescale
+    mdhd_body.extend_from_slice(&total_samples.to_be_bytes()); // duration
+    mdhd_body.extend_from_slice(&0x55C4u16.to_be_bytes()); // language = "und"
+    mdhd_body.extend_from_slice(&0u16.to_be_bytes()); // pre_defined
+    let mdhd = mp4_full_box(b"mdhd", 0, 0, &mdhd_body);
+
+    // hdlr
+    let mut hdlr_body = Vec::with_capacity(33);
+    hdlr_body.extend_from_slice(&0u32.to_be_bytes()); // pre_defined
+    hdlr_body.extend_from_slice(b"soun");
+    hdlr_body.extend_from_slice(&[0u8; 12]); // reserved
+    hdlr_body.extend_from_slice(b"SoundHandler\0");
+    let hdlr = mp4_full_box(b"hdlr", 0, 0, &hdlr_body);
+
+    // smhd
+    let smhd = mp4_full_box(b"smhd", 0, 0, &[0u8; 4]);
+
+    // dinf -> dref -> url (self-contained)
+    let url_box = mp4_full_box(b"url ", 0, 1, &[]);
+    let mut dref_body = Vec::with_capacity(4 + url_box.len());
+    dref_body.extend_from_slice(&1u32.to_be_bytes());
+    dref_body.extend_from_slice(&url_box);
+    let dref = mp4_full_box(b"dref", 0, 0, &dref_body);
+    let dinf = mp4_box(b"dinf", &dref);
+
+    // esds (ISO 14496-14 Elementary Stream Descriptor with 2-byte AudioSpecificConfig)
+    let asc: u16 = (u16::from(aot & 0x1F) << 11)
+        | (u16::from(freq_idx & 0x0F) << 7)
+        | ((channels & 0x0F) << 3);
+    let max_br = avg_bitrate.max(128_000);
+    let mut esds_body = Vec::with_capacity(27);
+    esds_body.push(0x03); // ES_DescrTag
+    esds_body.push(25); // length
+    esds_body.extend_from_slice(&1u16.to_be_bytes()); // ES_ID
+    esds_body.push(0x00); // streamDependenceFlag / URL_Flag / OCRstreamFlag
+    esds_body.push(0x04); // DecoderConfigDescrTag
+    esds_body.push(17); // length (13 + 4)
+    esds_body.push(0x40); // objectTypeIndication: Audio ISO/IEC 14496-3
+    esds_body.push(0x15); // streamType: Audio (5 << 2) | 1
+    esds_body.extend_from_slice(&[0x00, 0x00, 0x00]); // bufferSizeDB
+    esds_body.extend_from_slice(&max_br.to_be_bytes()); // maxBitrate
+    esds_body.extend_from_slice(&avg_bitrate.to_be_bytes()); // avgBitrate
+    esds_body.push(0x05); // DecSpecificInfoTag
+    esds_body.push(2); // length
+    esds_body.extend_from_slice(&asc.to_be_bytes());
+    esds_body.push(0x06); // SLConfigDescrTag
+    esds_body.push(1); // length
+    esds_body.push(0x02); // predefined MP4
+    let esds = mp4_full_box(b"esds", 0, 0, &esds_body);
+
+    // mp4a sample entry
+    let mut mp4a_body = Vec::with_capacity(28 + esds.len());
+    mp4a_body.extend_from_slice(&[0u8; 6]); // reserved
+    mp4a_body.extend_from_slice(&1u16.to_be_bytes()); // data_reference_index
+    mp4a_body.extend_from_slice(&[0u8; 8]); // reserved
+    mp4a_body.extend_from_slice(&channels.to_be_bytes());
+    mp4a_body.extend_from_slice(&16u16.to_be_bytes()); // sample_size
+    mp4a_body.extend_from_slice(&0u32.to_be_bytes()); // pre_defined + reserved
+    mp4a_body.extend_from_slice(&(sample_rate << 16).to_be_bytes()); // 16.16 fixed point
+    mp4a_body.extend_from_slice(&esds);
+    let mp4a = mp4_box(b"mp4a", &mp4a_body);
+
+    // stsd
+    let mut stsd_body = Vec::with_capacity(4 + mp4a.len());
+    stsd_body.extend_from_slice(&1u32.to_be_bytes());
+    stsd_body.extend_from_slice(&mp4a);
+    let stsd = mp4_full_box(b"stsd", 0, 0, &stsd_body);
+
+    // stts
+    let mut stts_body = Vec::with_capacity(12);
+    stts_body.extend_from_slice(&1u32.to_be_bytes());
+    stts_body.extend_from_slice(&total_frames.to_be_bytes());
+    stts_body.extend_from_slice(&(AAC_FRAME_SAMPLES as u32).to_be_bytes());
+    let stts = mp4_full_box(b"stts", 0, 0, &stts_body);
+
+    // stsc
+    let full_chunks = total_frames / chunk_frames;
+    let rem_frames = total_frames % chunk_frames;
+    let mut stsc_body = Vec::with_capacity(28);
+    if full_chunks == 0 {
+        stsc_body.extend_from_slice(&1u32.to_be_bytes());
+        stsc_body.extend_from_slice(&1u32.to_be_bytes());
+        stsc_body.extend_from_slice(&rem_frames.to_be_bytes());
+        stsc_body.extend_from_slice(&1u32.to_be_bytes());
+    } else if rem_frames == 0 {
+        stsc_body.extend_from_slice(&1u32.to_be_bytes());
+        stsc_body.extend_from_slice(&1u32.to_be_bytes());
+        stsc_body.extend_from_slice(&chunk_frames.to_be_bytes());
+        stsc_body.extend_from_slice(&1u32.to_be_bytes());
+    } else {
+        stsc_body.extend_from_slice(&2u32.to_be_bytes());
+        stsc_body.extend_from_slice(&1u32.to_be_bytes());
+        stsc_body.extend_from_slice(&chunk_frames.to_be_bytes());
+        stsc_body.extend_from_slice(&1u32.to_be_bytes());
+        stsc_body.extend_from_slice(&(full_chunks + 1).to_be_bytes());
+        stsc_body.extend_from_slice(&rem_frames.to_be_bytes());
+        stsc_body.extend_from_slice(&1u32.to_be_bytes());
+    }
+    let stsc = mp4_full_box(b"stsc", 0, 0, &stsc_body);
+
+    // stsz
+    let mut stsz_body = Vec::with_capacity(8 + frame_sizes.len() * 4);
+    stsz_body.extend_from_slice(&0u32.to_be_bytes()); // uniform sample_size = 0
+    stsz_body.extend_from_slice(&total_frames.to_be_bytes());
+    for &sz in frame_sizes {
+        stsz_body.extend_from_slice(&sz.to_be_bytes());
+    }
+    let stsz = mp4_full_box(b"stsz", 0, 0, &stsz_body);
+
+    // stco
+    let mut stco_body = Vec::with_capacity(4 + chunk_offsets.len() * 4);
+    stco_body.extend_from_slice(&(chunk_offsets.len() as u32).to_be_bytes());
+    for &off in chunk_offsets {
+        stco_body.extend_from_slice(&off.to_be_bytes());
+    }
+    let stco = mp4_full_box(b"stco", 0, 0, &stco_body);
+
+    let mut stbl_body =
+        Vec::with_capacity(stsd.len() + stts.len() + stsc.len() + stsz.len() + stco.len());
+    stbl_body.extend_from_slice(&stsd);
+    stbl_body.extend_from_slice(&stts);
+    stbl_body.extend_from_slice(&stsc);
+    stbl_body.extend_from_slice(&stsz);
+    stbl_body.extend_from_slice(&stco);
+    let stbl = mp4_box(b"stbl", &stbl_body);
+
+    let mut minf_body = Vec::with_capacity(smhd.len() + dinf.len() + stbl.len());
+    minf_body.extend_from_slice(&smhd);
+    minf_body.extend_from_slice(&dinf);
+    minf_body.extend_from_slice(&stbl);
+    let minf = mp4_box(b"minf", &minf_body);
+
+    let mut mdia_body = Vec::with_capacity(mdhd.len() + hdlr.len() + minf.len());
+    mdia_body.extend_from_slice(&mdhd);
+    mdia_body.extend_from_slice(&hdlr);
+    mdia_body.extend_from_slice(&minf);
+    let mdia = mp4_box(b"mdia", &mdia_body);
+
+    let mut trak_body = Vec::with_capacity(tkhd.len() + mdia.len());
+    trak_body.extend_from_slice(&tkhd);
+    trak_body.extend_from_slice(&mdia);
+    let trak = mp4_box(b"trak", &trak_body);
+
+    let mut moov_body = Vec::with_capacity(mvhd.len() + trak.len());
+    moov_body.extend_from_slice(&mvhd);
+    moov_body.extend_from_slice(&trak);
+    mp4_box(b"moov", &moov_body)
+}
+
+/// Packages raw AAC access units extracted from ADTS frames into a standard plain `.m4a`
+/// (ISO BMFF `ftyp` + `moov` + `mdat`) playable natively by Apple CoreAudio (`AVPlayer`,
+/// `AVAudioFile`), Android `ExoPlayer`, and `symphonia`.
+pub fn mux_adts_frames_to_m4a(
+    raw_adts_stream: &[u8],
+) -> Result<(Vec<u8>, f64), String> {
+    const CHUNK_FRAMES: usize = 32;
+
+    let mut aot: Option<u8> = None;
+    let mut freq_idx: Option<u8> = None;
+    let mut sample_rate: Option<u32> = None;
+    let mut channels: Option<u16> = None;
+    let mut frame_sizes: Vec<u32> = Vec::new();
+    let mut mdat_payload: Vec<u8> = Vec::with_capacity(raw_adts_stream.len());
+
+    let mut off = 0usize;
+    while off + 7 <= raw_adts_stream.len() {
+        if let Some(frame) = adts_at(raw_adts_stream, off) {
+            let payload = &raw_adts_stream[frame.payload];
+            if !payload.is_empty() {
+                if sample_rate.is_none() {
+                    if !matches!(frame.channels, 1 | 2) {
+                        return Err(format!("unsupported AAC channel count: {}", frame.channels));
+                    }
+                    aot = Some(frame.aot);
+                    freq_idx = Some(frame.freq_idx);
+                    sample_rate = Some(frame.rate);
+                    channels = Some(frame.channels);
+                }
+                frame_sizes.push(payload.len() as u32);
+                mdat_payload.extend_from_slice(payload);
+            }
+            off = frame.next;
+        } else {
+            let Some(next_sync) = (off + 1..raw_adts_stream.len().saturating_sub(1))
+                .find(|&i| raw_adts_stream[i] == 0xFF && raw_adts_stream[i + 1] & 0xF6 == 0xF0)
+            else {
+                break;
+            };
+            off = next_sync;
+        }
+    }
+
+    let (Some(aot), Some(freq_idx), Some(sample_rate), Some(channels)) =
+        (aot, freq_idx, sample_rate, channels)
+    else {
+        return Err("no valid AAC ADTS frames found in HLS segments".to_owned());
+    };
+    if frame_sizes.is_empty() {
+        return Err("empty AAC payload".to_owned());
+    }
+
+    let duration_secs = (frame_sizes.len() as f64 * AAC_FRAME_SAMPLES as f64) / f64::from(sample_rate);
+    let avg_bitrate = if duration_secs > 0.0 {
+        ((mdat_payload.len() as f64 * 8.0) / duration_secs) as u32
+    } else {
+        128_000
+    };
+
+    let chunk_count = frame_sizes.len().div_ceil(CHUNK_FRAMES);
+    let ftyp = mp4_box(b"ftyp", b"M4A \0\0\0\0M4A mp42isom");
+
+    let spec = AacTrackSpec {
+        sample_rate,
+        channels,
+        aot,
+        freq_idx,
+        avg_bitrate,
+    };
+
+    // Pass 1: measure exact `moov` size with placeholder chunk offsets.
+    let dummy_offsets = vec![0u32; chunk_count];
+    let dummy_moov = build_moov_for_aac(
+        &spec,
+        &frame_sizes,
+        &dummy_offsets,
+        CHUNK_FRAMES as u32,
+    );
+    let mdat_data_start = ftyp.len() + dummy_moov.len() + 8;
+    let total_size = mdat_data_start + mdat_payload.len();
+    if total_size > i32::MAX as usize {
+        return Err("M4A output exceeds 32-bit chunk offset limit".to_owned());
+    }
+
+    // Pass 2: compute exact `stco` offsets into `mdat`.
+    let mut offsets = Vec::with_capacity(chunk_count);
+    let mut cursor = mdat_data_start as u32;
+    for chunk in frame_sizes.chunks(CHUNK_FRAMES) {
+        offsets.push(cursor);
+        let chunk_bytes: u32 = chunk.iter().copied().sum();
+        cursor = cursor.saturating_add(chunk_bytes);
+    }
+    let moov = build_moov_for_aac(
+        &spec,
+        &frame_sizes,
+        &offsets,
+        CHUNK_FRAMES as u32,
+    );
+
+    let mut out = Vec::with_capacity(total_size);
+    out.extend_from_slice(&ftyp);
+    out.extend_from_slice(&moov);
+    out.extend_from_slice(&((mdat_payload.len() + 8) as u32).to_be_bytes());
+    out.extend_from_slice(b"mdat");
+    out.extend_from_slice(&mdat_payload);
+    Ok((out, duration_secs))
+}
+
+/// Downloads an entire Apple HLS audio stream (`.m3u8`), extracts raw AAC ADTS frames
+/// from every segment (both packed-audio ID3+ADTS and MPEG-TS), remuxes into a standard
+/// plain `.m4a`, and writes it atomically to `dest_path`.
+pub fn download_hls_to_m4a(
+    http: &Client,
+    hls_url: &str,
+    user_agent: &str,
+    dest_path: &Path,
+) -> Result<HlsDownloadResult, String> {
+    let playlist = fetch_media_playlist(http, hls_url, user_agent)?;
+    let mut all_adts = Vec::with_capacity(playlist.segments.len() * 64 * 1024);
+
+    for (idx, (_, seg_url)) in playlist.segments.iter().enumerate() {
+        let mut last_err = None;
+        let mut fetched = None;
+        for retry in 0..3u32 {
+            if retry > 0 {
+                std::thread::sleep(Duration::from_millis(200 * u64::from(retry)));
+            }
+            match fetch_segment(http, seg_url, user_agent) {
+                Ok(raw) => {
+                    fetched = Some(raw);
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                }
+            }
+        }
+        let raw = fetched.ok_or_else(|| {
+            last_err.unwrap_or_else(|| format!("failed to fetch HLS segment {idx}"))
+        })?;
+        let unpacked = unpack_segment(raw)?;
+        let (off, _) = strip_id3(&unpacked);
+        if off < unpacked.len() {
+            all_adts.extend_from_slice(&unpacked[off..]);
+        }
+    }
+
+    let (m4a_bytes, duration_secs) = mux_adts_frames_to_m4a(&all_adts)?;
+    if let Some(parent) = dest_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create download directory: {e}"))?;
+    }
+    let tmp_name = format!(
+        ".{}.hls.tmp",
+        dest_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("track")
+    );
+    let tmp_path = dest_path.with_file_name(tmp_name);
+    fs::write(&tmp_path, &m4a_bytes)
+        .map_err(|e| format!("failed to write temporary M4A file: {e}"))?;
+    if dest_path.exists() {
+        let _ = fs::remove_file(dest_path);
+    }
+    fs::rename(&tmp_path, dest_path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("failed to move M4A file into place: {e}")
+    })?;
+
+    Ok(HlsDownloadResult {
+        bytes_written: m4a_bytes.len() as u64,
+        duration_secs: if duration_secs > 0.0 {
+            duration_secs
+        } else {
+            playlist.duration
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -710,5 +1135,28 @@ mod tests {
     #[test]
     fn rejects_invalid_mpeg_ts_bytes() {
         assert!(unpack_ts_audio(b"not a ts packet").is_err());
+    }
+
+    #[test]
+    fn muxes_adts_frames_into_valid_m4a_box_layout() {
+        let mut adts = Vec::new();
+        for i in 0..40 {
+            adts.extend(make_adts_frame(64 + (i % 16)));
+        }
+        let (m4a, dur) = mux_adts_frames_to_m4a(&adts).unwrap();
+        assert!(dur > 0.9 && dur < 1.0, "unexpected duration: {dur}");
+        // Verify top-level MP4 boxes: ftyp -> moov -> mdat covering the entire buffer.
+        let mut pos = 0usize;
+        let mut kinds = Vec::new();
+        while pos + 8 <= m4a.len() {
+            let sz = u32::from_be_bytes(m4a[pos..pos + 4].try_into().unwrap()) as usize;
+            assert!(sz >= 8 && pos + sz <= m4a.len(), "invalid box size {sz} at {pos}");
+            kinds.push(&m4a[pos + 4..pos + 8]);
+            pos += sz;
+        }
+        assert_eq!(pos, m4a.len());
+        assert_eq!(kinds, vec![b"ftyp", b"moov", b"mdat"]);
+        // Verify AudioSpecificConfig for AAC-LC (2), 44100 Hz (idx 4), stereo (2): 0x1210
+        assert!(m4a.windows(2).any(|w| w == [0x12, 0x10]));
     }
 }
