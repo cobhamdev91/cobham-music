@@ -14,11 +14,15 @@
 #ifdef Arm64
   #define Arch "arm64"
   #define Suffix "-arm64"
-  #define BinDir "..\target\aarch64-pc-windows-msvc\release"
+  #ifndef BinDir
+    #define BinDir "..\target\aarch64-pc-windows-msvc\release"
+  #endif
 #else
   #define Arch "x64compatible"
   #define Suffix ""
-  #define BinDir "..\target\release"
+  #ifndef BinDir
+    #define BinDir "..\target\release"
+  #endif
 #endif
 
 [Setup]

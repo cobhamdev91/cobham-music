@@ -1128,7 +1128,10 @@ mod tests {
             .to_owned();
         unsafe { cobham_free_string(rep_ptr) };
         assert!(rep_json.contains("vision_os"), "unexpected: {rep_json}");
-        assert!(rep_json.contains(r#""healthy":false"#), "unexpected: {rep_json}");
+        assert!(
+            rep_json.contains(r#""healthy":false"#),
+            "unexpected: {rep_json}"
+        );
 
         let hls_ptr =
             unsafe { cobham_download_hls_to_m4a(empty.as_ptr(), empty.as_ptr(), empty.as_ptr()) };

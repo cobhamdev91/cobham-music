@@ -24,7 +24,7 @@ on:
           - windows-linux-amd64
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: release-hub-${{ github.ref }}
@@ -180,10 +180,58 @@ jobs:
           cp build/appicon.png "${stage}/build/appicon.png"
           tar -C "${stage}" -cf - . | zstd -T0 -15 -o "${APP_ID}-${APP_VERSION}-${PLATFORM}.tar.zst"
 
+      - name: Build Windows Inno Setup installer (.exe) and portable (.zip)
+        if: matrix.platform == 'windows-amd64'
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.meta.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            foreach ($candidate in @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+              "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $candidate) { $iscc = $candidate; break }
+            }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed ($LASTEXITCODE)" }
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          $binDir = "..\target\$env:TARGET\release"
+          & $iscc "/DAppVersion=$env:APP_VERSION" "/DBinDir=$binDir" "installer\cobham-music.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+          $setupExe = "installer\Output\cobham-music-setup-$env:APP_VERSION.exe"
+          if (-not (Test-Path $setupExe)) { throw "Expected installer not found: $setupExe" }
+          Copy-Item $setupExe "cobham-music-setup-$env:APP_VERSION.exe"
+
+          $portableDir = "stage-portable"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          Copy-Item "target\$env:TARGET\release\cobham-music.exe" "$portableDir\cobham-music.exe"
+          Copy-Item "installer\portable.txt" "$portableDir\portable.txt"
+          Copy-Item "README.md" "$portableDir\README.md"
+          Copy-Item "LICENSE" "$portableDir\LICENSE"
+          Compress-Archive -Path "$portableDir\*" -DestinationPath "cobham-music-portable-$env:APP_VERSION.zip" -Force
+
       - uses: actions/upload-artifact@v4
         with:
           name: bundle-${{ matrix.platform }}
           path: "${{ needs.meta.outputs.app_id }}-${{ needs.meta.outputs.version }}-${{ matrix.platform }}.tar.zst"
+
+      - name: Upload Windows installer (.exe) and portable (.zip)
+        if: matrix.platform == 'windows-amd64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          if-no-files-found: error
+          path: |
+            cobham-music-setup-${{ needs.meta.outputs.version }}.exe
+            cobham-music-portable-${{ needs.meta.outputs.version }}.zip
 
   publish:
     name: Publish to cobham-releases & Dispatch Hub Catalog
@@ -207,7 +255,9 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum *.tar.zst > SHA256SUMS
+          shopt -s nullglob
+          sum_files=(*.tar.zst *.exe *.zip)
+          sha256sum "${sum_files[@]}" > SHA256SUMS
           mkdir -p media
           python3 - <<'PY'
           import datetime, hashlib, json, os, shutil
@@ -326,10 +376,39 @@ jobs:
             echo "COBHAM_RELEASE_PAT secret is required to publish to ${RELEASE_REPO}" >&2
             exit 1
           fi
+          shopt -s nullglob
+          assets=(dist/*.tar.zst dist/*.exe dist/*.zip dist/SHA256SUMS dist/media/*)
           gh release create "${RELEASE_TAG}" \
             --repo "${RELEASE_REPO}" \
             --title "Cobham Music v${APP_VERSION}" \
             --notes-file /tmp/release-body.md \
-            dist/*.tar.zst dist/SHA256SUMS dist/media/* \
-            || gh release upload "${RELEASE_TAG}" --repo "${RELEASE_REPO}" --clobber dist/*.tar.zst dist/SHA256SUMS dist/media/*
+            "${assets[@]}" \
+            || gh release upload "${RELEASE_TAG}" --repo "${RELEASE_REPO}" --clobber "${assets[@]}"
           gh api --method POST "repos/${RELEASE_REPO}/dispatches" --input /tmp/catalog-dispatch.json
+
+      - name: Mirror Windows installer (.exe) & portable (.zip) to app repository release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          win_assets=(dist/cobham-music-setup-*.exe dist/cobham-music-portable-*.zip)
+          if [ "${#win_assets[@]}" -eq 0 ]; then
+            echo "No Windows installer assets to mirror."
+            exit 0
+          fi
+          for f in "${win_assets[@]}"; do
+            base="$(basename "$f")"
+            (cd dist && sha256sum "${base}") > "${f}.sha256"
+          done
+          upload_assets=(dist/cobham-music-setup-*.exe dist/cobham-music-setup-*.exe.sha256 dist/cobham-music-portable-*.zip dist/cobham-music-portable-*.zip.sha256)
+          TAG="v${APP_VERSION}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" --clobber "${upload_assets[@]}"
+          else
+            gh release create "${TAG}" \
+              --title "Cobham Music v${APP_VERSION}" \
+              --notes-file /tmp/release-body.md \
+              "${upload_assets[@]}"
+          fi

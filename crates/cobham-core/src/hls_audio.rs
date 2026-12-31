@@ -878,9 +878,7 @@ fn build_moov_for_aac(
 /// Packages raw AAC access units extracted from ADTS frames into a standard plain `.m4a`
 /// (ISO BMFF `ftyp` + `moov` + `mdat`) playable natively by Apple CoreAudio (`AVPlayer`,
 /// `AVAudioFile`), Android `ExoPlayer`, and `symphonia`.
-pub fn mux_adts_frames_to_m4a(
-    raw_adts_stream: &[u8],
-) -> Result<(Vec<u8>, f64), String> {
+pub fn mux_adts_frames_to_m4a(raw_adts_stream: &[u8]) -> Result<(Vec<u8>, f64), String> {
     const CHUNK_FRAMES: usize = 32;
 
     let mut aot: Option<u8> = None;
@@ -927,7 +925,8 @@ pub fn mux_adts_frames_to_m4a(
         return Err("empty AAC payload".to_owned());
     }
 
-    let duration_secs = (frame_sizes.len() as f64 * AAC_FRAME_SAMPLES as f64) / f64::from(sample_rate);
+    let duration_secs =
+        (frame_sizes.len() as f64 * AAC_FRAME_SAMPLES as f64) / f64::from(sample_rate);
     let avg_bitrate = if duration_secs > 0.0 {
         ((mdat_payload.len() as f64 * 8.0) / duration_secs) as u32
     } else {
@@ -947,12 +946,7 @@ pub fn mux_adts_frames_to_m4a(
 
     // Pass 1: measure exact `moov` size with placeholder chunk offsets.
     let dummy_offsets = vec![0u32; chunk_count];
-    let dummy_moov = build_moov_for_aac(
-        &spec,
-        &frame_sizes,
-        &dummy_offsets,
-        CHUNK_FRAMES as u32,
-    );
+    let dummy_moov = build_moov_for_aac(&spec, &frame_sizes, &dummy_offsets, CHUNK_FRAMES as u32);
     let mdat_data_start = ftyp.len() + dummy_moov.len() + 8;
     let total_size = mdat_data_start + mdat_payload.len();
     if total_size > i32::MAX as usize {
@@ -967,12 +961,7 @@ pub fn mux_adts_frames_to_m4a(
         let chunk_bytes: u32 = chunk.iter().copied().sum();
         cursor = cursor.saturating_add(chunk_bytes);
     }
-    let moov = build_moov_for_aac(
-        &spec,
-        &frame_sizes,
-        &offsets,
-        CHUNK_FRAMES as u32,
-    );
+    let moov = build_moov_for_aac(&spec, &frame_sizes, &offsets, CHUNK_FRAMES as u32);
 
     let mut out = Vec::with_capacity(total_size);
     out.extend_from_slice(&ftyp);
@@ -1150,7 +1139,10 @@ mod tests {
         let mut kinds = Vec::new();
         while pos + 8 <= m4a.len() {
             let sz = u32::from_be_bytes(m4a[pos..pos + 4].try_into().unwrap()) as usize;
-            assert!(sz >= 8 && pos + sz <= m4a.len(), "invalid box size {sz} at {pos}");
+            assert!(
+                sz >= 8 && pos + sz <= m4a.len(),
+                "invalid box size {sz} at {pos}"
+            );
             kinds.push(&m4a[pos + 4..pos + 8]);
             pos += sz;
         }
