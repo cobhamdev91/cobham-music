@@ -19,12 +19,12 @@
       "versions": [
         {
           "version": "0.8.7",
-          "buildVersion": "78",
-          "date": "2026-12-21T10:32:58Z",
-          "localizedDescription": "Build 78 (160d832) — multi-account Google switcher, unified 5-tab navigation (Explore + Library/Downloads), 10 alternate app icons + 15 seasonal Home Screen icons, live seasonal logo overlays, Spotify playlist sync, synced lyrics, offline downloads, and SideStore auto-updates.",
+          "buildVersion": "79",
+          "date": "2026-12-31T01:50:25Z",
+          "localizedDescription": "Build 79 (04a10cc) — multi-account Google switcher, unified 5-tab navigation (Explore + Library/Downloads), 10 alternate app icons + 15 seasonal Home Screen icons, live seasonal logo overlays, Spotify playlist sync, synced lyrics, offline downloads, and SideStore auto-updates.",
           "downloadURL": "https://github.com/cobhamdev91/cobham-music/releases/download/ios-latest/CobhamMusic-iOS.ipa",
-          "size": 13236124,
-          "sha256": "0c2d193877c4c52247e10223448daff411619397da557c5fa453259d642d66ab",
+          "size": 13225933,
+          "sha256": "9ae39f713ba37f47d1ab51085c7d8c21962edc9bc6c17c6c4f2bc09c5e177a74",
           "minOSVersion": "16.0"
         },
         {
