@@ -764,3 +764,4 @@ jobs:
             hub-dist/*.tar.zst hub-dist/SHA256SUMS hub-dist/media/* \
             || gh release upload "${HUB_RELEASE_TAG}" --repo "${RELEASE_REPO}" --clobber hub-dist/*.tar.zst hub-dist/SHA256SUMS hub-dist/media/*
           gh api --method POST "repos/${RELEASE_REPO}/dispatches" --input /tmp/catalog-dispatch.json
+

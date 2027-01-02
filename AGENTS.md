@@ -23,11 +23,11 @@ Categories currently present in contexts/: plan, release, specs
 <!-- workflowhub:mcp-context:end -->
 
 <!-- workflowhub:project-context:start -->
-## WorkflowHub Project Context: Cobham Music (`cmc`)
+## WorkflowHub Project Context: Cobham Music (`cms`)
 
-- **Tech Stack:** Rust, egui, Swift, SwiftUI, Kotlin, Jetpack Compose, C
+- **Tech Stack:** Rust, Kotlin, Swift, Fluent, Python, Shell, C, HTML, Inno Setup, Nix
 
-A full-featured native YouTube Music client written in Rust (`egui`/`eframe` desktop engine based on [ytm-rs](https://github.com/grapedjuice/ytm-rs)) with a shared pure-Rust core (`crates/cobham-core`), unified mobile FFI bridges (BoltFFI, C-ABI, JNI), a native SwiftUI iOS client (`ios/`), and a native Kotlin/Jetpack Compose Android client (`android/`).
+A full-featured native YouTube Music client written in **Rust**, combining the complete [`ytm-rs`](https://github.com/grapedjuice/ytm-rs) desktop engine (rebranded and localized for Cobham) with a decoupled pure-Rust mobile core (`crates/cobham-core`) and SwiftUI **iOS** app (`crates/cobham-ios-ffi` + `ios/`). Licensed under [GPL-3.0-only](LICENSE).
 <!-- workflowhub:project-context:end -->
 
 <!-- workflowhub:rules:start -->
