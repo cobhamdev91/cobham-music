@@ -37,8 +37,8 @@ struct BrowsePageView: View {
         .background(AmbientBackdrop(palette: player.ambientPalette, immersive: false, showGlow: player.ambientGlowEnabled))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if isUserPlaylist {
-                ToolbarItem(placement: .primaryAction) {
+            ToolbarItem(placement: .primaryAction) {
+                if isUserPlaylist {
                     Menu {
                         Button {
                             editTitle = page?.title ?? seed.title
@@ -59,11 +59,33 @@ struct BrowsePageView: View {
                 }
             }
         }
-        .alert(l10n.editPlaylistLabel, isPresented: $showEditPlaylist) {
-            TextField(l10n.playlistTitleLabel, text: $editTitle)
-            TextField(l10n.playlistDescLabel, text: $editDesc)
-            Button(l10n.cancel, role: .cancel) {}
-            Button(l10n.saveLabel) { Task { await savePlaylistEdits() } }
+        .sheet(isPresented: $showEditPlaylist) {
+            NavigationView {
+                Form {
+                    Section {
+                        TextField(l10n.playlistTitleLabel, text: $editTitle)
+                        TextField(l10n.playlistDescLabel, text: $editDesc)
+                    }
+                    .listRowBackground(AppTheme.surface)
+                }
+                .compatHiddenScrollBackground()
+                .background(AppTheme.obsidian.ignoresSafeArea())
+                .navigationTitle(l10n.editPlaylistLabel)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(l10n.cancel) { showEditPlaylist = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(l10n.saveLabel) {
+                            showEditPlaylist = false
+                            Task { await savePlaylistEdits() }
+                        }
+                        .disabled(editTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .navigationViewStyle(.stack)
         }
         .alert(l10n.deletePlaylistLabel, isPresented: $showDeleteConfirm) {
             Button(l10n.cancel, role: .cancel) {}
@@ -206,7 +228,9 @@ struct BrowsePageView: View {
                                 } : nil
                             )
                         } else if !item.browseId.isEmpty {
-                            NavigationLink(value: item) {
+                            NavigationLink {
+                                BrowsePageView(seed: item)
+                            } label: {
                                 MobileBrowseRow(item: item)
                             }
                             .buttonStyle(.plain)
@@ -335,7 +359,9 @@ struct BrowsePageView: View {
                                         }
                                         .buttonStyle(.plain)
                                     } else {
-                                        NavigationLink(value: item) {
+                                        NavigationLink {
+                                            BrowsePageView(seed: item)
+                                        } label: {
                                             artistShelfCard(item: item)
                                         }
                                         .buttonStyle(.plain)

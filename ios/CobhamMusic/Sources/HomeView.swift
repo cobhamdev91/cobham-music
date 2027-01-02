@@ -5,7 +5,6 @@ struct HomeView: View {
     @EnvironmentObject private var player: AudioPlayerManager
 
     enum Mode { case home, explore }
-    enum Route: Hashable { case moods }
 
     let mode: Mode
     @State private var homeFeed: MusicFeed?
@@ -19,7 +18,7 @@ struct HomeView: View {
 
     var body: some View {
         let l10n = player.l10n
-        NavigationStack {
+        NavigationView {
             GeometryReader { geo in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
@@ -86,7 +85,9 @@ struct HomeView: View {
                                 .padding(.horizontal, 16)
                             }
                         } else if mode == .explore {
-                            NavigationLink(value: Route.moods) {
+                            NavigationLink {
+                                MoodsBrowserView()
+                            } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: "square.grid.2x2.fill")
                                         .foregroundStyle(player.accent)
@@ -137,16 +138,8 @@ struct HomeView: View {
             }
             .background(AmbientBackdrop(palette: player.ambientPalette, immersive: false, showGlow: player.ambientGlowEnabled))
             .navigationBarHidden(true)
-            .navigationDestination(for: MusicItem.self) { item in
-                BrowsePageView(seed: item)
-            }
-            .navigationDestination(for: Route.self) { route in
-                switch route {
-                case .moods:
-                    MoodsBrowserView()
-                }
-            }
         }
+        .navigationViewStyle(.stack)
         .task { await loadActive(force: false) }
         .onChange(of: player.language) { _ in
             Task { await loadActive(force: true) }
@@ -230,7 +223,9 @@ struct HomeView: View {
                                 }
                                 .buttonStyle(.plain)
                             } else if !item.browseId.isEmpty {
-                                NavigationLink(value: item) {
+                                NavigationLink {
+                                    BrowsePageView(seed: item)
+                                } label: {
                                     mediaCard(item: item, width: cardW)
                                 }
                                 .buttonStyle(.plain)

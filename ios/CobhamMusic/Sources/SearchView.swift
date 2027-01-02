@@ -17,7 +17,7 @@ struct SearchView: View {
 
     var body: some View {
         let l10n = player.l10n
-        NavigationStack {
+        NavigationView {
             VStack(spacing: 0) {
                 // Filter chips bar
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -157,7 +157,9 @@ struct SearchView: View {
                                         }
                                     )
                                 } else if !item.browseId.isEmpty {
-                                    NavigationLink(value: item) {
+                                    NavigationLink {
+                                        BrowsePageView(seed: item)
+                                    } label: {
                                         MobileBrowseRow(item: item)
                                     }
                                     .buttonStyle(.plain)
@@ -168,7 +170,7 @@ struct SearchView: View {
                         .padding(.bottom, 24)
                     }
                 }
-                .scrollDismissesKeyboard(.interactively)
+                .compatScrollDismissesKeyboard()
             }
             .background(AppTheme.obsidian.ignoresSafeArea())
             .navigationTitle(l10n.tabSearch)
@@ -199,10 +201,8 @@ struct SearchView: View {
                 suggestions = []
                 Task { await runSearch() }
             }
-            .navigationDestination(for: MusicItem.self) { item in
-                BrowsePageView(seed: item)
-            }
         }
+        .navigationViewStyle(.stack)
     }
 
     private func recordSearch(_ term: String) {

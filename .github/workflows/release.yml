@@ -1,0 +1,766 @@
+name: Unified Multi-Platform Release (Windows, Linux, Android, iOS & iOS 15)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel (stable | beta)"
+        required: false
+        default: "stable"
+        type: choice
+        options:
+          - stable
+          - beta
+      publish_hub:
+        description: "Also publish Desktop bundles to Cobham Hub (cobham-releases)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: unified-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  RELEASE_REPO: cobhamdev91/cobham-releases
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    name: Validate Manifest & Release Metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      app_id: ${{ steps.meta.outputs.app_id }}
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      hub_release_tag: ${{ steps.meta.outputs.hub_release_tag }}
+      build_num: ${{ steps.meta.outputs.build_num }}
+      publish_hub: ${{ steps.meta.outputs.publish_hub }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inspect cobham-app.json & validate tag
+        id: meta
+        env:
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_PUBLISH_HUB: ${{ inputs.publish_hub }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          m = json.loads(Path("cobham-app.json").read_text(encoding="utf-8"))
+          app_id = m["id"]
+          version = m["version"]
+          if os.environ.get("GITHUB_REF_TYPE") == "tag":
+              tag = os.environ.get("GITHUB_REF_NAME", "")
+              if tag.startswith("v") and tag[1:] != version:
+                  raise SystemExit(f"Tag {tag} does not match cobham-app.json version {version}")
+          channel = (os.environ.get("INPUT_CHANNEL") or "").strip()
+          if not channel:
+              channel = "beta" if "-" in version else "stable"
+          publish_hub = os.environ.get("INPUT_PUBLISH_HUB", "")
+          if publish_hub == "":
+              publish_hub = "true"
+          release_tag = f"v{version}"
+          hub_release_tag = f"{app_id}-v{version}"
+          build_num = os.environ["GITHUB_RUN_NUMBER"]
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"app_id={app_id}\n")
+              fh.write(f"version={version}\n")
+              fh.write(f"channel={channel}\n")
+              fh.write(f"release_tag={release_tag}\n")
+              fh.write(f"hub_release_tag={hub_release_tag}\n")
+              fh.write(f"build_num={build_num}\n")
+              fh.write(f"publish_hub={publish_hub}\n")
+          PY
+
+  checks:
+    name: Format, Clippy & Unit Tests
+    needs: meta
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux audio and desktop headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev mold libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev libdbus-1-dev nasm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-checks-v2
+          cache-on-failure: true
+          save-if: "true"
+
+      - name: Format, Clippy & Unit Tests
+        env:
+          OPENSSL_NO_VENDOR: "1"
+          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+        run: |
+          cargo fmt -p cobham-core -p cobham-ios-ffi -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+  build-windows:
+    name: Build Windows (Setup .exe, Portable .zip & Hub .tar.zst)
+    needs: meta
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure zstd & Inno Setup are available
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Get-Command zstd -ErrorAction SilentlyContinue)) {
+            choco install zstandard -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install zstandard failed ($LASTEXITCODE)" }
+          }
+          $isccPaths = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $isccPaths | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc -and -not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed ($LASTEXITCODE)" }
+          }
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-release-windows-amd64
+          cache-on-failure: true
+          save-if: "true"
+
+      - name: Build & package Windows Setup, Portable ZIP, and Hub archive
+        shell: pwsh
+        env:
+          APP_ID: ${{ needs.meta.outputs.app_id }}
+          APP_VERSION: ${{ needs.meta.outputs.version }}
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 4
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release --target x86_64-pc-windows-msvc --bin cobham-music
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
+
+          $binSrc = "target\x86_64-pc-windows-msvc\release\cobham-music.exe"
+          New-Item -ItemType Directory -Force -Path "target\release" | Out-Null
+          Copy-Item $binSrc "target\release\cobham-music.exe" -Force
+
+          New-Item -ItemType Directory -Force -Path "dist-release", "dist-hub" | Out-Null
+
+          # 1. Inno Setup Installer (.exe)
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { $iscc = (Get-Command iscc).Source }
+          & $iscc "/DAppVersion=$env:APP_VERSION" "installer\cobham-music.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+          Copy-Item "installer\Output\cobham-music-setup-$env:APP_VERSION.exe" "dist-release\CobhamMusic-Windows-Setup-v$env:APP_VERSION.exe" -Force
+
+          # 2. Windows Portable (.zip)
+          $portStage = "stage-windows-portable"
+          New-Item -ItemType Directory -Force -Path $portStage | Out-Null
+          Copy-Item $binSrc "$portStage\cobham-music.exe" -Force
+          Copy-Item "installer\portable.txt" "$portStage\portable.txt" -Force
+          Copy-Item "README.md" "$portStage\README.md" -Force
+          Copy-Item "LICENSE" "$portStage\LICENSE" -Force
+          Compress-Archive -Path "$portStage\*" -DestinationPath "dist-release\CobhamMusic-Windows-Portable-v$env:APP_VERSION.zip" -Force
+
+          # 3. Cobham Hub bundle (.tar.zst)
+          $hubStage = "stage-windows-hub"
+          New-Item -ItemType Directory -Force -Path "$hubStage\build" | Out-Null
+          Copy-Item $binSrc "$hubStage\cobham-music.exe" -Force
+          Copy-Item "cobham-app.json" "$hubStage\cobham-app.json" -Force
+          Copy-Item "build\appicon.png" "$hubStage\build\appicon.png" -Force
+          tar -C $hubStage -cf "windows-hub.tar" .
+          if ($LASTEXITCODE -ne 0) { throw "tar failed ($LASTEXITCODE)" }
+          zstd -T0 -15 -f "windows-hub.tar" -o "dist-hub\$env:APP_ID-$env:APP_VERSION-windows-amd64.tar.zst"
+          if ($LASTEXITCODE -ne 0) { throw "zstd failed ($LASTEXITCODE)" }
+
+          Get-ChildItem dist-release, dist-hub
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist-release/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-windows
+          path: dist-hub/*
+
+  build-linux:
+    name: Build Linux (.tar.gz & Hub .tar.zst)
+    needs: meta
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config mold libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev libdbus-1-dev nasm zstd
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-release-linux-amd64
+          cache-on-failure: true
+          save-if: "true"
+
+      - name: Build & package Linux .tar.gz and Hub .tar.zst
+        env:
+          APP_ID: ${{ needs.meta.outputs.app_id }}
+          APP_VERSION: ${{ needs.meta.outputs.version }}
+          RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 4
+        run: |
+          set -euo pipefail
+          cargo build --release --target x86_64-unknown-linux-gnu --bin cobham-music
+
+          mkdir -p dist-release dist-hub
+
+          # 1. Linux Release bundle (.tar.gz: binary + icon + .desktop)
+          rel_dir="cobham-music-v${APP_VERSION}"
+          mkdir -p "${rel_dir}"
+          cp "target/x86_64-unknown-linux-gnu/release/cobham-music" "${rel_dir}/cobham-music"
+          chmod +x "${rel_dir}/cobham-music"
+          cp "build/appicon.png" "${rel_dir}/cobham-music.png"
+          cp "linux/cobham-music.desktop" "${rel_dir}/cobham-music.desktop"
+          cp "README.md" "${rel_dir}/README.md"
+          cp "LICENSE" "${rel_dir}/LICENSE"
+          tar -czf "dist-release/CobhamMusic-Linux-x86_64-v${APP_VERSION}.tar.gz" "${rel_dir}"
+
+          # 2. Cobham Hub bundle (.tar.zst)
+          hub_stage="stage-linux-hub"
+          mkdir -p "${hub_stage}/build"
+          cp "target/x86_64-unknown-linux-gnu/release/cobham-music" "${hub_stage}/cobham-music"
+          cp "cobham-app.json" "${hub_stage}/cobham-app.json"
+          cp "build/appicon.png" "${hub_stage}/build/appicon.png"
+          tar -C "${hub_stage}" -cf - . | zstd -T0 -15 -o "dist-hub/${APP_ID}-${APP_VERSION}-linux-amd64.tar.zst"
+
+          ls -lh dist-release dist-hub
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist-release/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hub-linux
+          path: dist-hub/*
+
+  build-android:
+    name: Build Android APK (arm64-v8a + armeabi-v7a)
+    needs: meta
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Rust Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-jni
+          cache-on-failure: true
+          save-if: "true"
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build cobham-android-jni
+        env:
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 4
+        run: |
+          NDK_HOME="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT}}}"
+          export ANDROID_NDK_HOME="${NDK_HOME}"
+          cargo ndk \
+            --platform 26 \
+            -t arm64-v8a \
+            -t armeabi-v7a \
+            -o android/app/src/main/jniLibs \
+            build --release -p cobham-android-jni
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Prepare APK signing keystore
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/cobham-release.jks"
+          if [[ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > "${KEYSTORE_FILE}"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=${{ secrets.ANDROID_KEY_ALIAS }}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${{ secrets.ANDROID_KEY_PASSWORD }}" >> "${GITHUB_ENV}"
+          else
+            keytool -genkeypair -v \
+              -keystore "${KEYSTORE_FILE}" \
+              -storepass cobham-music-android \
+              -keypass cobham-music-android \
+              -alias cobham \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Cobham Music, OU=Mobile, O=Cobham, L=VN, ST=VN, C=VN"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=cobham-music-android" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=cobham" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=cobham-music-android" >> "${GITHUB_ENV}"
+          fi
+
+      - name: Assemble Release APK & android-version.json
+        env:
+          APP_VERSION: ${{ needs.meta.outputs.version }}
+          BUILD_NUM: ${{ needs.meta.outputs.build_num }}
+          RELEASE_TAG: ${{ needs.meta.outputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd android
+          gradle assembleRelease \
+            -PCOBHAM_VERSION_NAME="${APP_VERSION}" \
+            -PCOBHAM_VERSION_CODE="${BUILD_NUM}" \
+            --build-cache \
+            --no-daemon
+          cd ..
+          mkdir -p dist-release
+          cp android/app/build/outputs/apk/release/app-release.apk dist-release/CobhamMusic-Android.apk
+          SHA=$(sha256sum dist-release/CobhamMusic-Android.apk | awk '{print $1}')
+          cat > dist-release/android-version.json <<EOF
+          {
+            "version_name": "${APP_VERSION}",
+            "version_code": ${BUILD_NUM},
+            "apk_url": "https://github.com/${REPO}/releases/download/${RELEASE_TAG}/CobhamMusic-Android.apk",
+            "sha256": "${SHA}",
+            "notes": "Cobham Music Android v${APP_VERSION} (build ${BUILD_NUM})"
+          }
+          EOF
+          ls -lh dist-release
+          cat dist-release/android-version.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist-release/*
+
+  build-ios:
+    name: Build iOS (iOS 16+ IPA & iOS 15+ IPA)
+    needs: meta
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-unified-arm64
+          cache-on-failure: true
+          save-if: "true"
+
+      - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install xcodegen
+
+      - name: Build Rust core staticlib for aarch64-apple-ios (iOS 15.0+ compatible)
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 4
+        run: |
+          cargo build --release --target aarch64-apple-ios -p cobham-ios-ffi
+          mkdir -p ios/Libs
+          cp target/aarch64-apple-ios/release/libcobham_ios_ffi.a ios/Libs/
+
+      - name: Build CobhamMusic-iOS.ipa (iOS 16.0+) & CobhamMusic-iOS15.ipa (iOS 15.0+)
+        env:
+          APP_VER: ${{ needs.meta.outputs.version }}
+          BUILD_NUM: ${{ needs.meta.outputs.build_num }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+
+          build_variant() {
+            local min_os="$1"
+            local out_name="$2"
+            echo "=== Building ${out_name} (minOS ${min_os}) ==="
+            python3 - "${min_os}" <<'PY'
+          import os, re, sys
+          from pathlib import Path
+          min_os = sys.argv[1]
+          app_ver = os.environ["APP_VER"]
+          build_num = os.environ["BUILD_NUM"]
+          proj = Path("ios/project.yml")
+          txt = proj.read_text(encoding="utf-8")
+          txt = re.sub(r'(deploymentTarget:\s*\n\s*iOS:\s*)"[^"]+"', rf'\g<1>"{min_os}"', txt)
+          txt = re.sub(r'MARKETING_VERSION:\s*"[^"]+"', f'MARKETING_VERSION: "{app_ver}"', txt)
+          txt = re.sub(r'CFBundleShortVersionString:\s*"[^"]+"', f'CFBundleShortVersionString: "{app_ver}"', txt)
+          txt = re.sub(r'CURRENT_PROJECT_VERSION:\s*"[^"]+"', f'CURRENT_PROJECT_VERSION: "{build_num}"', txt)
+          txt = re.sub(r'CFBundleVersion:\s*"[^"]+"', f'CFBundleVersion: "{build_num}"', txt)
+          proj.write_text(txt, encoding="utf-8")
+          PY
+            (
+              cd ios
+              rm -rf CobhamMusic.xcodeproj Payload "build-${min_os}"
+              xcodegen generate
+              xcodebuild \
+                -project CobhamMusic.xcodeproj \
+                -scheme CobhamMusic \
+                -configuration Release \
+                -sdk iphoneos \
+                -destination 'generic/platform=iOS' \
+                CODE_SIGNING_ALLOWED=NO \
+                CODE_SIGNING_REQUIRED=NO \
+                CODE_SIGN_IDENTITY="" \
+                BUILD_DIR="$PWD/build-${min_os}" \
+                build
+              mkdir -p Payload
+              cp -R "build-${min_os}/Release-iphoneos/CobhamMusic.app" Payload/
+              python3 - "${min_os}" <<'PY'
+          import os, plistlib, sys
+          from pathlib import Path
+          expected_min = sys.argv[1]
+          info = plistlib.loads(Path("Payload/CobhamMusic.app/Info.plist").read_bytes())
+          assert "UILaunchScreen" in info, f"UILaunchScreen missing: {list(info.keys())}"
+          assert "audio" in info.get("UIBackgroundModes", []), f"UIBackgroundModes missing: {info}"
+          assert info.get("CFBundleDisplayName") == "Cobham Music"
+          assert str(info.get("CFBundleVersion")) == os.environ["BUILD_NUM"]
+          assert info.get("MinimumOSVersion") == expected_min, f"Expected MinimumOSVersion {expected_min}, got {info.get('MinimumOSVersion')}"
+          print("Verified:", info.get("CFBundleShortVersionString"), "build", info.get("CFBundleVersion"), "minOS", info.get("MinimumOSVersion"))
+          PY
+              zip -qr "../dist-release/${out_name}" Payload
+              rm -rf Payload
+            )
+          }
+
+          build_variant "16.0" "CobhamMusic-iOS.ipa"
+          build_variant "15.0" "CobhamMusic-iOS15.ipa"
+          ls -lh dist-release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: dist-release/*
+
+  publish:
+    name: Publish Unified GitHub Release, SideStore Feed & Cobham Hub
+    needs: [meta, checks, build-windows, build-linux, build-android, build-ios]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-dist
+          merge-multiple: true
+
+      - name: Download Cobham Hub bundles
+        uses: actions/download-artifact@v4
+        with:
+          pattern: hub-*
+          path: hub-dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt, Release Notes & Hub payload
+        env:
+          APP_ID: ${{ needs.meta.outputs.app_id }}
+          APP_VERSION: ${{ needs.meta.outputs.version }}
+          BUILD_NUM: ${{ needs.meta.outputs.build_num }}
+          CHANNEL: ${{ needs.meta.outputs.channel }}
+          RELEASE_TAG: ${{ needs.meta.outputs.release_tag }}
+          HUB_RELEASE_TAG: ${{ needs.meta.outputs.hub_release_tag }}
+          RELEASE_REPO: ${{ env.RELEASE_REPO }}
+        run: |
+          set -euo pipefail
+          (
+            cd release-dist
+            sha256sum \
+              "CobhamMusic-Windows-Setup-v${APP_VERSION}.exe" \
+              "CobhamMusic-Windows-Portable-v${APP_VERSION}.zip" \
+              "CobhamMusic-Linux-x86_64-v${APP_VERSION}.tar.gz" \
+              "CobhamMusic-Android.apk" \
+              "CobhamMusic-iOS.ipa" \
+              "CobhamMusic-iOS15.ipa" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+          (
+            cd hub-dist
+            sha256sum *.tar.zst > SHA256SUMS
+            mkdir -p media
+          )
+
+          python3 - <<'PY'
+          import datetime, hashlib, json, os, shutil
+          from pathlib import Path
+
+          repo_root = Path(".").resolve()
+          app_id = os.environ["APP_ID"]
+          version = os.environ["APP_VERSION"]
+          build_num = os.environ["BUILD_NUM"]
+          channel = os.environ["CHANNEL"]
+          hub_release_tag = os.environ["HUB_RELEASE_TAG"]
+          release_repo = os.environ["RELEASE_REPO"]
+
+          # Parse bilingual release notes from contexts/release/*/*-v<version>.md when present.
+          notes_vi = f"Phát hành Cobham Music v{version} (build {build_num}) đồng nhất cho Windows, Linux, Android, iOS 16+ và iOS 15."
+          notes_en = f"Unified Cobham Music v{version} (build {build_num}) release for Windows, Linux, Android, iOS 16+, and iOS 15."
+          release_files = sorted((repo_root / "contexts/release").glob(f"*/*-v{version}.md")) if (repo_root / "contexts/release").is_dir() else []
+          if release_files:
+              raw_notes = release_files[-1].read_text(encoding="utf-8")
+              vi_idx = raw_notes.find("## Tiếng Việt")
+              en_idx = raw_notes.find("## English")
+              if vi_idx != -1 and en_idx != -1:
+                  vi_body = raw_notes[raw_notes.find("\n", vi_idx) + 1:en_idx].strip()
+                  en_body = raw_notes[raw_notes.find("\n", en_idx) + 1:].strip()
+                  if vi_body:
+                      notes_vi = vi_body
+                  if en_body:
+                      notes_en = en_body
+
+          assets_table = (
+              "### Downloads / Tải xuống\n\n"
+              "| Platform | File |\n"
+              "|---|---|\n"
+              f"| **Windows (Installer)** | `CobhamMusic-Windows-Setup-v{version}.exe` |\n"
+              f"| **Windows (Portable)** | `CobhamMusic-Windows-Portable-v{version}.zip` |\n"
+              f"| **Linux (x86_64)** | `CobhamMusic-Linux-x86_64-v{version}.tar.gz` |\n"
+              "| **Android (ARM64 + ARMv7)** | `CobhamMusic-Android.apk` |\n"
+              "| **iOS 16+ (SideStore / AltStore / iloader)** | `CobhamMusic-iOS.ipa` |\n"
+              "| **iOS 15.0+ (Legacy)** | `CobhamMusic-iOS15.ipa` |\n"
+              "| **Checksums** | `SHA256SUMS.txt` |\n"
+          )
+
+          Path("/tmp/unified-release-body.md").write_text(
+              f"{assets_table}\n---\n\n## Tiếng Việt (vi)\n\n{notes_vi}\n\n## English (en)\n\n{notes_en}\n",
+              encoding="utf-8",
+          )
+          Path("/tmp/hub-release-body.md").write_text(
+              f"## Tiếng Việt (vi)\n\n{notes_vi}\n\n## English (en)\n\n{notes_en}\n",
+              encoding="utf-8",
+          )
+
+          # Prepare Cobham Hub catalog payload (Windows + Linux only)
+          manifest = json.loads((repo_root / "cobham-app.json").read_text(encoding="utf-8"))
+          hub_dist = repo_root / "hub-dist"
+          media_dir = hub_dist / "media"
+
+          def hub_asset_url(name: str) -> str:
+              return f"https://github.com/{release_repo}/releases/download/{hub_release_tag}/{name}"
+
+          icon_src = repo_root / "build/appicon.png"
+          if icon_src.is_file():
+              icon_name = f"{app_id}-icon.png"
+              shutil.copy2(icon_src, media_dir / icon_name)
+              manifest["icon_url"] = hub_asset_url(icon_name)
+
+          hub_docs = repo_root / "docs/cobham-hub"
+          desc = {}
+          for lang in ("vi", "en"):
+              p = hub_docs / f"description.{lang}.md"
+              if p.is_file():
+                  desc[lang] = p.read_text(encoding="utf-8").strip()
+          if desc:
+              manifest["description"] = desc
+
+          shots_meta = json.loads((hub_docs / "screenshots.json").read_text(encoding="utf-8")) if (hub_docs / "screenshots.json").is_file() else []
+          staged_shots = []
+          for idx, entry in enumerate(shots_meta, start=1):
+              src = hub_docs / entry["file"]
+              if src.is_file():
+                  name = f"{app_id}-shot-{idx:02d}-{src.stem}{src.suffix.lower()}"
+                  shutil.copy2(src, media_dir / name)
+                  item = {"url": hub_asset_url(name)}
+                  if "caption" in entry:
+                      item["caption"] = entry["caption"]
+                  if "platform" in entry:
+                      item["platform"] = entry["platform"]
+                  staged_shots.append(item)
+          if staged_shots:
+              manifest["screenshot_items"] = staged_shots
+              manifest["screenshots"] = [s["url"] for s in staged_shots]
+
+          prefix = f"{app_id}-{version}-"
+          suffix = ".tar.zst"
+          artifacts = {}
+          for path in sorted(hub_dist.glob(f"{prefix}*{suffix}")):
+              plat = path.name[len(prefix):-len(suffix)]
+              artifacts[plat] = {
+                  "url": hub_asset_url(path.name),
+                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                  "size_bytes": path.stat().st_size,
+                  "archive_type": "tar.zst",
+              }
+
+          release_doc = {
+              "manifest": manifest,
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "release_notes": {
+                  "vi": notes_vi,
+                  "en": notes_en,
+              },
+              "artifacts": artifacts,
+          }
+          payload = {
+              "event_type": "catalog-update",
+              "client_payload": {
+                  "kind": "app",
+                  "app_id": app_id,
+                  "channel": channel,
+                  "release": release_doc,
+              },
+          }
+          Path("/tmp/catalog-dispatch.json").write_text(json.dumps(payload), encoding="utf-8")
+          PY
+
+      - name: Publish Unified GitHub Release on cobham-music
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.meta.outputs.release_tag }}
+          APP_VERSION: ${{ needs.meta.outputs.version }}
+          CHANNEL: ${{ needs.meta.outputs.channel }}
+        run: |
+          set -euo pipefail
+          TITLE="Cobham Music v${APP_VERSION}"
+          EXTRA_FLAGS=()
+          if [ "${CHANNEL}" = "beta" ]; then
+            EXTRA_FLAGS+=(--prerelease)
+          else
+            EXTRA_FLAGS+=(--latest)
+          fi
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" --clobber release-dist/*
+            gh release edit "${RELEASE_TAG}" --title "${TITLE}" --notes-file /tmp/unified-release-body.md "${EXTRA_FLAGS[@]}"
+          else
+            gh release create "${RELEASE_TAG}" \
+              --title "${TITLE}" \
+              --notes-file /tmp/unified-release-body.md \
+              "${EXTRA_FLAGS[@]}" \
+              release-dist/*
+          fi
+
+      - name: Update docs/ios/altstore-source.json for SideStore / AltStore
+        env:
+          APP_VER: ${{ needs.meta.outputs.version }}
+          BUILD_NUM: ${{ needs.meta.outputs.build_num }}
+          RELEASE_TAG: ${{ needs.meta.outputs.release_tag }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin main
+          git checkout -B main origin/main
+          python3 - <<'PY'
+          import datetime, hashlib, json, os
+          from pathlib import Path
+
+          ipa_path = Path("release-dist/CobhamMusic-iOS.ipa")
+          size = ipa_path.stat().st_size
+          sha256 = hashlib.sha256(ipa_path.read_bytes()).hexdigest()
+          app_ver = os.environ["APP_VER"]
+          build_num = os.environ["BUILD_NUM"]
+          tag = os.environ["RELEASE_TAG"]
+          repo = os.environ["REPO"]
+          short_sha = os.environ["COMMIT_SHA"][:7]
+          now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          src_path = Path("docs/ios/altstore-source.json")
+          doc = json.loads(src_path.read_text(encoding="utf-8"))
+          new_entry = {
+              "version": app_ver,
+              "buildVersion": str(build_num),
+              "date": now_iso,
+              "localizedDescription": f"Cobham Music v{app_ver} (build {build_num}, {short_sha}) — unified release with full iOS 15–26 compatibility, multi-account Google switcher, seasonal logo overlays, Spotify sync, synced lyrics, and offline downloads.",
+              "downloadURL": f"https://github.com/{repo}/releases/download/{tag}/CobhamMusic-iOS.ipa",
+              "size": size,
+              "sha256": sha256,
+              "minOSVersion": "16.0",
+          }
+          versions = doc["apps"][0].get("versions", [])
+          # Keep newest build at index 0 and drop fragmented ios-v* / ios-latest entries
+          versions = [
+              v for v in versions
+              if not (v.get("version") == app_ver and str(v.get("buildVersion", "")) == str(build_num))
+              and v.get("downloadURL") != new_entry["downloadURL"]
+              and "/releases/download/ios-latest/" not in v.get("downloadURL", "")
+              and "/releases/download/ios-v" not in v.get("downloadURL", "")
+          ]
+          versions.insert(0, new_entry)
+          doc["apps"][0]["versions"] = versions[:10]
+          src_path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git status --porcelain docs/ios/altstore-source.json | grep -q .; then
+            git add docs/ios/altstore-source.json
+            git commit -m "chore(ios): update SideStore feed to v${APP_VER} build ${BUILD_NUM} [skip ci]"
+            git push origin HEAD:main
+          fi
+
+      - name: Publish Desktop bundles to Cobham Hub (cobham-releases)
+        if: needs.meta.outputs.publish_hub == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.COBHAM_RELEASE_PAT }}
+          RELEASE_REPO: ${{ env.RELEASE_REPO }}
+          HUB_RELEASE_TAG: ${{ needs.meta.outputs.hub_release_tag }}
+          APP_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "COBHAM_RELEASE_PAT secret is not set; skipping Cobham Hub dispatch." >&2
+            exit 0
+          fi
+          gh release create "${HUB_RELEASE_TAG}" \
+            --repo "${RELEASE_REPO}" \
+            --title "Cobham Music v${APP_VERSION}" \
+            --notes-file /tmp/hub-release-body.md \
+            hub-dist/*.tar.zst hub-dist/SHA256SUMS hub-dist/media/* \
+            || gh release upload "${HUB_RELEASE_TAG}" --repo "${RELEASE_REPO}" --clobber hub-dist/*.tar.zst hub-dist/SHA256SUMS hub-dist/media/*
+          gh api --method POST "repos/${RELEASE_REPO}/dispatches" --input /tmp/catalog-dispatch.json

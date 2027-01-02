@@ -6,7 +6,7 @@
     "vi": "Ứng dụng nghe nhạc YouTube Music thuần Rust hiệu năng cao với karaoke, dịch lời, giao diện tùy biến, AirPlay/Cast và tải nghe ngoại tuyến",
     "en": "Full-featured native Rust YouTube Music desktop client with karaoke & translated lyrics, custom themes, AirPlay/Cast, and offline downloads"
   },
-  "version": "0.8.6",
+  "version": "0.8.8",
   "category": "media",
   "tags": [
     "music",
@@ -25,9 +25,7 @@
   },
   "entrypoints": {
     "linux-amd64": "cobham-music",
-    "windows-amd64": "cobham-music.exe",
-    "darwin-arm64": "cobham-music",
-    "darwin-amd64": "cobham-music"
+    "windows-amd64": "cobham-music.exe"
   },
   "sidecars": [
     "yt-dlp"

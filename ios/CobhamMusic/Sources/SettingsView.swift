@@ -19,7 +19,7 @@ struct SettingsView: View {
 
     var body: some View {
         let l10n = player.l10n
-        NavigationStack {
+        NavigationView {
             List {
                 if !trimmedQuery.isEmpty {
                     let hits = matchingCategories(l10n: l10n)
@@ -38,7 +38,9 @@ struct SettingsView: View {
                 } else {
                     // Quick account hero card at top of Settings
                     Section {
-                        NavigationLink(value: Category.account) {
+                        NavigationLink {
+                            destinationView(for: .account, l10n: l10n)
+                        } label: {
                             accountHero(l10n: l10n)
                         }
                         .listRowBackground(AppTheme.surface)
@@ -72,19 +74,17 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
+            .compatHiddenScrollBackground()
             .background(AppTheme.obsidian.ignoresSafeArea())
             .navigationTitle(l10n.tabSettings)
             .searchable(text: $searchQuery, prompt: l10n.settingsSearchPrompt)
-            .navigationDestination(for: Category.self) { cat in
-                destinationView(for: cat, l10n: l10n)
-            }
             .task {
                 if updater.latest == nil {
                     await updater.check()
                 }
             }
         }
+        .navigationViewStyle(.stack)
     }
 
     private var trimmedQuery: String {
@@ -143,7 +143,9 @@ struct SettingsView: View {
 
     private func categoryRow(_ cat: Category, l10n: L10n) -> some View {
         let meta = categoryMeta(cat, l10n: l10n)
-        return NavigationLink(value: cat) {
+        return NavigationLink {
+            destinationView(for: cat, l10n: l10n)
+        } label: {
             HStack(spacing: 12) {
                 Image(systemName: meta.icon)
                     .font(.subheadline.weight(.semibold))
@@ -244,7 +246,7 @@ private struct PlaybackSettingsPage: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
+        .compatHiddenScrollBackground()
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(l10n.catPlayback)
         .navigationBarTitleDisplayMode(.inline)
@@ -269,7 +271,7 @@ private struct SoundSettingsPage: View {
                 Text("\(l10n.settingsQualityHint) \(l10n.normalizeVolumeHint)")
             }
         }
-        .scrollContentBackground(.hidden)
+        .compatHiddenScrollBackground()
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(l10n.catSound)
         .navigationBarTitleDisplayMode(.inline)
@@ -309,7 +311,7 @@ private struct LyricsSettingsPage: View {
                     .tint(player.accent)
             }
         }
-        .scrollContentBackground(.hidden)
+        .compatHiddenScrollBackground()
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(l10n.catLyrics)
         .navigationBarTitleDisplayMode(.inline)
@@ -329,7 +331,7 @@ private struct VideosSettingsPage: View {
                     .tint(player.accent)
             }
         }
-        .scrollContentBackground(.hidden)
+        .compatHiddenScrollBackground()
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(l10n.catVideos)
         .navigationBarTitleDisplayMode(.inline)
@@ -362,7 +364,7 @@ private struct ContentSettingsPage: View {
                     .tint(player.accent)
             }
         }
-        .scrollContentBackground(.hidden)
+        .compatHiddenScrollBackground()
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(l10n.catContent)
         .navigationBarTitleDisplayMode(.inline)
@@ -564,7 +566,7 @@ private struct ThemesSettingsPage: View {
 
             AppIconPickerSection()
         }
-        .scrollContentBackground(.hidden)
+        .compatHiddenScrollBackground()
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(l10n.catThemes)
         .navigationBarTitleDisplayMode(.inline)
@@ -698,7 +700,7 @@ private struct AccountSettingsPage: View {
                     } label: {
                         Label(l10n.signInWithGoogle, systemImage: "person.crop.circle.badge.plus")
                             .foregroundStyle(player.accent)
-                            .fontWeight(.semibold)
+                            .font(.body.weight(.semibold))
                     }
                 }
             }
@@ -782,7 +784,7 @@ private struct AccountSettingsPage: View {
                     } label: {
                         Label(l10n.addAccountLabel, systemImage: "person.crop.circle.badge.plus")
                             .foregroundStyle(player.accent)
-                            .fontWeight(.semibold)
+                            .font(.body.weight(.semibold))
                     }
                 } header: {
                     Text(l10n.switchAccountTitle)
@@ -813,7 +815,7 @@ private struct AccountSettingsPage: View {
                 Text(l10n.settingsCookieHint)
             }
         }
-        .scrollContentBackground(.hidden)
+        .compatHiddenScrollBackground()
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(l10n.catAccount)
         .navigationBarTitleDisplayMode(.inline)
@@ -873,7 +875,7 @@ private struct ConnectionsSettingsPage: View {
                 Text(l10n.listenBrainzHint)
             }
         }
-        .scrollContentBackground(.hidden)
+        .compatHiddenScrollBackground()
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(l10n.catConnections)
         .navigationBarTitleDisplayMode(.inline)
@@ -906,7 +908,7 @@ private struct GeneralSettingsPage: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
+        .compatHiddenScrollBackground()
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(l10n.catGeneral)
         .navigationBarTitleDisplayMode(.inline)
@@ -968,7 +970,7 @@ private struct DownloadsSettingsPage: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
+        .compatHiddenScrollBackground()
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(l10n.catDownloads)
         .navigationBarTitleDisplayMode(.inline)
@@ -1036,7 +1038,7 @@ private struct UpdatesSettingsPage: View {
                 Text(l10n.updatesHint)
             }
         }
-        .scrollContentBackground(.hidden)
+        .compatHiddenScrollBackground()
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(l10n.catUpdates)
         .navigationBarTitleDisplayMode(.inline)
@@ -1099,7 +1101,7 @@ private struct AboutSettingsPage: View {
                     .foregroundStyle(AppTheme.textSecondary)
             }
         }
-        .scrollContentBackground(.hidden)
+        .compatHiddenScrollBackground()
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(l10n.catAbout)
         .navigationBarTitleDisplayMode(.inline)

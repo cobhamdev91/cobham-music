@@ -482,7 +482,7 @@ struct SpotifySyncView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
+        .compatHiddenScrollBackground()
         .background(AppTheme.obsidian.ignoresSafeArea())
         .navigationTitle(isVi ? "Đồng bộ Spotify" : "Spotify Sync")
         .navigationBarTitleDisplayMode(.inline)
@@ -555,7 +555,7 @@ private struct SpotifySignInSheet: View {
     let onCaptured: (String) -> Void
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             SpotifySignInWebView(onCaptured: onCaptured)
                 .navigationTitle("Spotify")
                 .navigationBarTitleDisplayMode(.inline)
@@ -565,6 +565,7 @@ private struct SpotifySignInSheet: View {
                     }
                 }
         }
+        .navigationViewStyle(.stack)
     }
 }
 

@@ -44,7 +44,7 @@ sealed class UpdateState {
 
 object AppUpdater {
     private const val MANIFEST_URL =
-        "https://github.com/cobhamdev91/cobham-music/releases/download/android-latest/android-version.json"
+        "https://github.com/cobhamdev91/cobham-music/releases/latest/download/android-version.json"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 

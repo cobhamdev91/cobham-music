@@ -239,7 +239,7 @@ private struct DownloadsContentView: View {
                         }
                     }
                     .listStyle(.insetGrouped)
-                    .scrollContentBackground(.hidden)
+                    .compatHiddenScrollBackground()
                     .searchable(text: $filterText, prompt: l10n.searchDownloadsPrompt)
                 }
             }
@@ -247,8 +247,8 @@ private struct DownloadsContentView: View {
         .navigationTitle(l10n.downloadsTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let selectedFolder {
-                ToolbarItem(placement: .primaryAction) {
+            ToolbarItem(placement: .primaryAction) {
+                if let selectedFolder {
                     Button(role: .destructive) {
                         player.removeFolderDownloads(folderName: selectedFolder)
                         self.selectedFolder = nil
